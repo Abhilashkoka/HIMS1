@@ -3498,12 +3498,24 @@ router.get(
       typeof rawSince === "string" && rawSince !== ""
         ? Number(rawSince)
         : undefined;
+    // Task #1298 — optional [from, to] window so admins can pull a tight
+    // incident slice instead of the rolling ~30-day default. `parseRangeIso`
+    // returns `undefined` only for *malformed* input (an empty/missing
+    // value yields `null`), which we surface as a 400 so a typo in the
+    // date picker doesn't silently fall through to the default window.
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      return res.status(400).json({ error: "invalid_date_range" });
+    }
     const events = await listPurgerAlertHistory({
       ...(purgerKey ? { purgerKey } : {}),
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
       ...(sinceDays !== undefined && Number.isFinite(sinceDays)
         ? { sinceDays }
         : {}),
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
     });
     return res.json({ events });
   }
@@ -3546,12 +3558,22 @@ router.get(
       typeof rawLimit === "string" && rawLimit !== ""
         ? Number(rawLimit)
         : undefined;
+    // Task #1298 — same [from, to] semantics as the JSON route above so
+    // the spreadsheet matches what's on screen byte-for-byte.
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      res.status(400).json({ error: "invalid_date_range" });
+      return;
+    }
     const events = await listPurgerAlertHistory({
       ...(purgerKey ? { purgerKey } : {}),
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
       ...(sinceDays !== undefined && Number.isFinite(sinceDays)
         ? { sinceDays }
         : {}),
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
     });
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     const stamp = new Date().toISOString().slice(0, 10);

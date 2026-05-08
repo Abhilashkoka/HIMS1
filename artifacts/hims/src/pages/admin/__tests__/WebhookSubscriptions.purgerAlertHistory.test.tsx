@@ -8,7 +8,12 @@ vi.mock("@/lib/authFetch", () => ({
 }));
 
 import { authFetch } from "@/lib/authFetch";
-import { PurgerAlertHistoryPanel } from "../WebhookSubscriptions";
+import {
+  PurgerAlertHistoryPanel,
+  resolvePurgerAlertHistoryRange,
+  defaultPurgerAlertHistoryFromInput,
+  defaultPurgerAlertHistoryToInput,
+} from "../WebhookSubscriptions";
 
 const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
 
@@ -124,6 +129,11 @@ describe("PurgerAlertHistoryPanel", () => {
     const url = calls[0][0] as string;
     expect(url).toContain("limit=200");
     expect(url).not.toContain("purgerKey=");
+    // Task #1298 — the panel pre-populates a 30-day from/to window so
+    // the visible pickers match the actual server query. The initial
+    // request must include both range params.
+    expect(url).toContain("from=");
+    expect(url).toContain("to=");
 
     const list = screen.getByTestId("list-purger-alert-history");
     expect(within(list).getByTestId("row-purger-alert-history-11")).toBeTruthy();
@@ -208,6 +218,128 @@ describe("PurgerAlertHistoryPanel", () => {
     });
     expect(screen.queryByTestId("list-purger-alert-history")).toBeNull();
     expect(screen.queryByTestId("text-purger-alert-history-error")).toBeNull();
+  });
+
+  it("threads the active from/to range into both the JSON query and the CSV download URL", async () => {
+    authFetchMock.mockImplementation(async (url) => {
+      if (typeof url === "string" && url.includes(".csv")) {
+        return {
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(["x"], { type: "text/csv" }),
+          json: async () => ({}),
+        } as unknown as Response;
+      }
+      return jsonResponse({ events: [] });
+    });
+    // jsdom doesn't implement these — stub them so the CSV click path
+    // doesn't throw on the programmatic anchor download.
+    const createObjectURLMock = vi.fn(() => "blob:fake");
+    const revokeObjectURLMock = vi.fn();
+    (URL as unknown as { createObjectURL: typeof createObjectURLMock })
+      .createObjectURL = createObjectURLMock;
+    (URL as unknown as { revokeObjectURL: typeof revokeObjectURLMock })
+      .revokeObjectURL = revokeObjectURLMock;
+
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(matchingHistoryCalls()).toHaveLength(1);
+    });
+
+    // Type a tight Apr 12 → Apr 12 window. Clear first because the
+    // panel pre-populates the pickers with a 30-day default range.
+    const fromInput = screen.getByTestId("input-purger-alert-history-from") as HTMLInputElement;
+    const toInput = screen.getByTestId("input-purger-alert-history-to") as HTMLInputElement;
+    await user.clear(fromInput);
+    await user.clear(toInput);
+    await user.type(fromInput, "2026-04-12");
+    await user.type(toInput, "2026-04-12");
+
+    await waitFor(() => {
+      const last = matchingHistoryCalls().slice(-1)[0]![0] as string;
+      expect(last).toContain("from=");
+      expect(last).toContain("to=");
+    });
+    const lastJson = matchingHistoryCalls().slice(-1)[0]![0] as string;
+    // No range error visible.
+    expect(screen.queryByTestId("text-purger-alert-history-range-error")).toBeNull();
+
+    // Trigger CSV download — the URL must include the same window.
+    await user.click(screen.getByTestId("btn-purger-alert-history-download-csv"));
+    await waitFor(() => {
+      const csvCall = authFetchMock.mock.calls.find(
+        ([u]) => typeof u === "string" && u.includes("/purger-alert-history.csv"),
+      );
+      expect(csvCall).toBeTruthy();
+      const csvUrl = csvCall![0] as string;
+      expect(csvUrl).toContain("from=");
+      expect(csvUrl).toContain("to=");
+    });
+    // Sanity: same encoded `from` value lands on both URLs.
+    const fromMatch = lastJson.match(/from=([^&]+)/);
+    expect(fromMatch).toBeTruthy();
+    const csvCall = authFetchMock.mock.calls.find(
+      ([u]) => typeof u === "string" && u.includes("/purger-alert-history.csv"),
+    )!;
+    expect(csvCall[0] as string).toContain(`from=${fromMatch![1]}`);
+  });
+
+  it("shows an inline range error and skips the request when 'to' precedes 'from'", async () => {
+    authFetchMock.mockImplementation(async () => jsonResponse({ events: [] }));
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(matchingHistoryCalls()).toHaveLength(1);
+    });
+
+    const fromInput = screen.getByTestId("input-purger-alert-history-from") as HTMLInputElement;
+    const toInput = screen.getByTestId("input-purger-alert-history-to") as HTMLInputElement;
+    await user.clear(fromInput);
+    await user.clear(toInput);
+    await user.type(fromInput, "2026-04-20");
+    await user.type(toInput, "2026-04-10");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("text-purger-alert-history-range-error")).toBeTruthy();
+    });
+    // Download button is disabled while the picker is invalid so the
+    // toast doesn't have to surface a 400 the inline error already
+    // explains.
+    const csvBtn = screen.getByTestId("btn-purger-alert-history-download-csv") as HTMLButtonElement;
+    expect(csvBtn.disabled).toBe(true);
+  });
+
+  it("defaults the from/to pickers to a rolling 30-day local-day window", () => {
+    const now = new Date(2026, 4, 8, 14, 30, 0); // 2026-05-08 14:30 local
+    expect(defaultPurgerAlertHistoryToInput(now)).toBe("2026-05-08");
+    expect(defaultPurgerAlertHistoryFromInput(now)).toBe("2026-04-08");
+  });
+
+  it("resolvePurgerAlertHistoryRange parses local-date inputs and detects bad ordering", () => {
+    expect(resolvePurgerAlertHistoryRange("", "")).toEqual({
+      fromIso: null,
+      toIso: null,
+      error: null,
+    });
+    const ok = resolvePurgerAlertHistoryRange("2026-04-12", "2026-04-12");
+    expect(ok.error).toBeNull();
+    expect(ok.fromIso).not.toBeNull();
+    expect(ok.toIso).not.toBeNull();
+    // Upper bound is exclusive (one day past `to`), so the window
+    // covers every alert on Apr 12 in local time.
+    expect(new Date(ok.toIso!).getTime()).toBeGreaterThan(
+      new Date(ok.fromIso!).getTime(),
+    );
+
+    const bad = resolvePurgerAlertHistoryRange("2026-04-20", "2026-04-10");
+    expect(bad.error).toBe("'to' must be on or after 'from'");
+    expect(bad.fromIso).toBeNull();
+    expect(bad.toIso).toBeNull();
   });
 
   it("shows the error state when the request fails", async () => {

@@ -1850,11 +1850,94 @@ type PurgerAlertHistoryEntry = {
   occurredAt: string;
 };
 
+// Task #1298 — translate the panel's two `<input type="date">` values
+// into the [fromIso, toIso] window the JSON + CSV endpoints expect.
+//
+// Both inputs are parsed at *local* midnight so picking "Apr 12" with
+// `from = to = 2026-04-12` covers every alert occurring on Apr 12 in
+// the admin's local timezone (the upper bound is shifted forward one
+// day, mirroring `resolveCsvExportRange` above which the purge-tick
+// CSV popover already uses). An invalid `to < from` ordering surfaces
+// as an inline error so the picker explains itself before the request
+// fires; an unparseable date short-circuits to "no override on that
+// side" so a half-typed value doesn't 400 the JSON query mid-keystroke.
+// Task #1298 — defaults for the panel's from/to inputs. Anchored to
+// the local timezone (not UTC) so an admin in IST opening the panel at
+// 00:30 local time sees today's date in the "to" picker rather than
+// yesterday's. Exported for the unit test that pins down the default
+// 30-day envelope.
+function formatLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+export function defaultPurgerAlertHistoryFromInput(now: Date = new Date()): string {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - 30);
+  return formatLocalYmd(d);
+}
+export function defaultPurgerAlertHistoryToInput(now: Date = new Date()): string {
+  return formatLocalYmd(now);
+}
+
+export function resolvePurgerAlertHistoryRange(
+  fromInput: string,
+  toInput: string,
+): { fromIso: string | null; toIso: string | null; error: string | null } {
+  const fromTrim = fromInput.trim();
+  const toTrim = toInput.trim();
+  if (fromTrim && Number.isNaN(Date.parse(fromTrim))) {
+    return { fromIso: null, toIso: null, error: "Invalid 'from' date" };
+  }
+  if (toTrim && Number.isNaN(Date.parse(toTrim))) {
+    return { fromIso: null, toIso: null, error: "Invalid 'to' date" };
+  }
+  const parseLocalDate = (raw: string): Date => {
+    const [y, m, d] = raw.split("-").map((n) => parseInt(n, 10));
+    return new Date(y, m - 1, d, 0, 0, 0, 0);
+  };
+  const fromIso = fromTrim ? parseLocalDate(fromTrim).toISOString() : null;
+  let toIso: string | null = null;
+  if (toTrim) {
+    const t = parseLocalDate(toTrim);
+    t.setDate(t.getDate() + 1);
+    toIso = t.toISOString();
+  }
+  if (
+    fromTrim &&
+    toTrim &&
+    parseLocalDate(toTrim).getTime() < parseLocalDate(fromTrim).getTime()
+  ) {
+    return { fromIso: null, toIso: null, error: "'to' must be on or after 'from'" };
+  }
+  return { fromIso, toIso, error: null };
+}
+
 export function PurgerAlertHistoryPanel() {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<
     "all" | "shared_view_events" | "delivery_body" | "filter_rescue"
   >("all");
+  // Task #1298 — pre-populate the from/to window with the same
+  // rolling 30-day envelope the panel previously used implicitly, so
+  // the visible controls match what's actually being queried (rather
+  // than appearing blank while the server quietly applies a default).
+  // Anchored to local-day boundaries via YYYY-MM-DD strings, the same
+  // shape `<input type="date">` round-trips, mirroring the date-input
+  // conventions used elsewhere on this page (see resolveCsvExportRange
+  // for the purge-tick CSV popover).
+  const [fromInput, setFromInput] = useState<string>(() =>
+    defaultPurgerAlertHistoryFromInput(),
+  );
+  const [toInput, setToInput] = useState<string>(() =>
+    defaultPurgerAlertHistoryToInput(),
+  );
+  const range = useMemo(
+    () => resolvePurgerAlertHistoryRange(fromInput, toInput),
+    [fromInput, toInput],
+  );
   const { toast } = useToast();
   // Task #1292 — disables the Download CSV button while the request
   // is in flight so a double-click can't kick off two downloads.
@@ -1862,15 +1945,26 @@ export function PurgerAlertHistoryPanel() {
   // Defer the network call until the admin opens the panel — most page
   // loads will leave it collapsed and we don't want to pay the query
   // cost just to render the chevron.
+  const historyUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set("limit", "200");
+    if (filter !== "all") params.set("purgerKey", filter);
+    if (range.fromIso) params.set("from", range.fromIso);
+    if (range.toIso) params.set("to", range.toIso);
+    return `/public-api/webhooks/purger-alert-history?${params.toString()}`;
+  }, [filter, range.fromIso, range.toIso]);
   const historyQuery = useQuery<{ events: PurgerAlertHistoryEntry[] }>({
-    queryKey: ["public-api-webhook-purger-alert-history", filter],
-    queryFn: () =>
-      jsonFetch(
-        filter === "all"
-          ? "/public-api/webhooks/purger-alert-history?limit=200"
-          : `/public-api/webhooks/purger-alert-history?limit=200&purgerKey=${filter}`,
-      ),
-    enabled: expanded,
+    queryKey: [
+      "public-api-webhook-purger-alert-history",
+      filter,
+      range.fromIso,
+      range.toIso,
+    ],
+    queryFn: () => jsonFetch(historyUrl),
+    // Skip the request entirely while the picker is in an invalid
+    // state (e.g. "to < from") so a typo doesn't burn a 400 and wipe
+    // the previous results.
+    enabled: expanded && range.error === null,
     staleTime: 30_000,
   });
   const events = historyQuery.data?.events ?? [];
@@ -1933,6 +2027,49 @@ export function PurgerAlertHistoryPanel() {
                 {opt.label}
               </Button>
             ))}
+            {/* Task #1298 — from/to date pickers. Empty by default so
+                the panel preserves the existing rolling ~30-day window
+                for admins who never touch them; a tight window
+                (e.g. "Apr 12") narrows both the JSON list and the CSV
+                download server-side. Mirrors the date input semantics
+                already used by the purge-tick CSV export popover above
+                (see resolveCsvExportRange). */}
+            <Label
+              htmlFor="purger-alert-history-from"
+              className="text-xs text-muted-foreground"
+            >
+              From
+            </Label>
+            <Input
+              id="purger-alert-history-from"
+              type="date"
+              value={fromInput}
+              onChange={(e) => setFromInput(e.target.value)}
+              className="h-7 w-[140px]"
+              data-testid="input-purger-alert-history-from"
+            />
+            <Label
+              htmlFor="purger-alert-history-to"
+              className="text-xs text-muted-foreground"
+            >
+              To
+            </Label>
+            <Input
+              id="purger-alert-history-to"
+              type="date"
+              value={toInput}
+              onChange={(e) => setToInput(e.target.value)}
+              className="h-7 w-[140px]"
+              data-testid="input-purger-alert-history-to"
+            />
+            {range.error ? (
+              <span
+                className="text-xs text-destructive"
+                data-testid="text-purger-alert-history-range-error"
+              >
+                {range.error}
+              </span>
+            ) : null}
             {historyQuery.data ? (
               <span
                 className="ml-auto text-xs text-muted-foreground"
@@ -1955,13 +2092,21 @@ export function PurgerAlertHistoryPanel() {
               variant="outline"
               size="sm"
               className={`h-7${historyQuery.data ? "" : " ml-auto"}`}
-              disabled={downloadingCsv}
+              // Task #1298 — also block the download while the from/to
+              // pickers are in an invalid state (e.g. "to < from") so
+              // we don't ship a 400 to the toast for an obviously bad
+              // request the inline error already explains.
+              disabled={downloadingCsv || range.error !== null}
               onClick={async () => {
                 setDownloadingCsv(true);
                 try {
                   const params = new URLSearchParams();
                   params.set("limit", "200");
                   if (filter !== "all") params.set("purgerKey", filter);
+                  // Task #1298 — thread the active range into the CSV
+                  // URL so the spreadsheet matches what's on screen.
+                  if (range.fromIso) params.set("from", range.fromIso);
+                  if (range.toIso) params.set("to", range.toIso);
                   const r = await authFetch(
                     `${API}/public-api/webhooks/purger-alert-history.csv?${params.toString()}`,
                   );

@@ -339,6 +339,15 @@ export async function listPurgerAlertHistory(opts?: {
   purgerKey?: PurgerKey;
   limit?: number;
   sinceDays?: number;
+  // Task #1298 — explicit window bounds, populated by the
+  // `/purger-alert-history` and `/purger-alert-history.csv` routes from
+  // user-supplied ?from/?to query params. When `fromIso` is provided
+  // it overrides the rolling sinceDays cutoff so an admin can pull a
+  // tight incident window (e.g. "Apr 12 14:00 → 18:00") that would
+  // otherwise fall partly outside the default ~30-day envelope.
+  // `toIso` is purely additive (open-ended on the right when omitted).
+  fromIso?: string | null;
+  toIso?: string | null;
 }): Promise<PurgerAlertHistoryEntry[]> {
   await ensureHistoryTable();
   const rawLimit = opts?.limit ?? HISTORY_DEFAULT_LIMIT;
@@ -346,34 +355,71 @@ export async function listPurgerAlertHistory(opts?: {
     Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : HISTORY_DEFAULT_LIMIT),
     HISTORY_MAX_LIMIT,
   );
-  const sinceDays = opts?.sinceDays ?? readHistoryRetentionDays();
-  const cutoffIso = new Date(
-    Date.now() - sinceDays * 24 * 60 * 60 * 1000,
-  ).toISOString();
+  // When the caller pinned an explicit `fromIso` we honour it as-is so
+  // a window that reaches further back than the default retention still
+  // returns whatever rows survived the prune. Otherwise fall back to
+  // the rolling sinceDays envelope used by the panel's "last ~30 days"
+  // default.
+  const effectiveFromIso =
+    opts?.fromIso != null
+      ? opts.fromIso
+      : new Date(
+          Date.now() -
+            (opts?.sinceDays ?? readHistoryRetentionDays()) *
+              24 * 60 * 60 * 1000,
+        ).toISOString();
+  const toIso = opts?.toIso ?? null;
   const r = opts?.purgerKey
-    ? await db.execute(sql`
-        SELECT id, purger_key, event_type, severity, streak_count,
-               streak_started_at, failure_hours_elapsed, latest_error,
-               email_attempted, email_sent, email_recipient_count,
-               slack_attempted, slack_sent,
-               webhook_attempted, webhook_sent, escalated, occurred_at
-          FROM purger_failure_alert_history
-         WHERE purger_key = ${opts.purgerKey}
-           AND occurred_at >= ${cutoffIso}::timestamptz
-         ORDER BY id DESC
-         LIMIT ${limit}
-      `)
-    : await db.execute(sql`
-        SELECT id, purger_key, event_type, severity, streak_count,
-               streak_started_at, failure_hours_elapsed, latest_error,
-               email_attempted, email_sent, email_recipient_count,
-               slack_attempted, slack_sent,
-               webhook_attempted, webhook_sent, escalated, occurred_at
-          FROM purger_failure_alert_history
-         WHERE occurred_at >= ${cutoffIso}::timestamptz
-         ORDER BY id DESC
-         LIMIT ${limit}
-      `);
+    ? toIso
+      ? await db.execute(sql`
+          SELECT id, purger_key, event_type, severity, streak_count,
+                 streak_started_at, failure_hours_elapsed, latest_error,
+                 email_attempted, email_sent, email_recipient_count,
+                 slack_attempted, slack_sent,
+                 webhook_attempted, webhook_sent, escalated, occurred_at
+            FROM purger_failure_alert_history
+           WHERE purger_key = ${opts.purgerKey}
+             AND occurred_at >= ${effectiveFromIso}::timestamptz
+             AND occurred_at <= ${toIso}::timestamptz
+           ORDER BY id DESC
+           LIMIT ${limit}
+        `)
+      : await db.execute(sql`
+          SELECT id, purger_key, event_type, severity, streak_count,
+                 streak_started_at, failure_hours_elapsed, latest_error,
+                 email_attempted, email_sent, email_recipient_count,
+                 slack_attempted, slack_sent,
+                 webhook_attempted, webhook_sent, escalated, occurred_at
+            FROM purger_failure_alert_history
+           WHERE purger_key = ${opts.purgerKey}
+             AND occurred_at >= ${effectiveFromIso}::timestamptz
+           ORDER BY id DESC
+           LIMIT ${limit}
+        `)
+    : toIso
+      ? await db.execute(sql`
+          SELECT id, purger_key, event_type, severity, streak_count,
+                 streak_started_at, failure_hours_elapsed, latest_error,
+                 email_attempted, email_sent, email_recipient_count,
+                 slack_attempted, slack_sent,
+                 webhook_attempted, webhook_sent, escalated, occurred_at
+            FROM purger_failure_alert_history
+           WHERE occurred_at >= ${effectiveFromIso}::timestamptz
+             AND occurred_at <= ${toIso}::timestamptz
+           ORDER BY id DESC
+           LIMIT ${limit}
+        `)
+      : await db.execute(sql`
+          SELECT id, purger_key, event_type, severity, streak_count,
+                 streak_started_at, failure_hours_elapsed, latest_error,
+                 email_attempted, email_sent, email_recipient_count,
+                 slack_attempted, slack_sent,
+                 webhook_attempted, webhook_sent, escalated, occurred_at
+            FROM purger_failure_alert_history
+           WHERE occurred_at >= ${effectiveFromIso}::timestamptz
+           ORDER BY id DESC
+           LIMIT ${limit}
+        `);
   const rows = (r as unknown as { rows: HistoryDbRow[] }).rows;
   const out: PurgerAlertHistoryEntry[] = [];
   for (const row of rows) {
