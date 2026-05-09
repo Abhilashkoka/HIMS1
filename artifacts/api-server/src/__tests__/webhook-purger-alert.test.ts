@@ -303,4 +303,131 @@ describe("formatPurgerAlertWebhookBody", () => {
     expect(out.provider).toBe("generic");
     expect(out.body).toBe(alertPayload);
   });
+
+  it("emits a PagerDuty Events v2 trigger payload for events.pagerduty.com URLs", () => {
+    // Routing key supplied as a query string.
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue?routing_key=R0123456789ABCDEF",
+      alertPayload,
+    );
+    expect(out.provider).toBe("pagerduty");
+    const body = out.body as {
+      routing_key: string;
+      event_action: string;
+      dedup_key: string;
+      payload: {
+        summary: string;
+        severity: string;
+        source: string;
+        component: string;
+        group: string;
+        class: string;
+        custom_details: Record<string, unknown>;
+      };
+      client: string;
+      client_url: string;
+    };
+    expect(body.routing_key).toBe("R0123456789ABCDEF");
+    expect(body.event_action).toBe("trigger");
+    expect(body.dedup_key).toBe("hims-purger-delivery_body");
+    expect(body.payload.summary).toContain("Delivery-body purger");
+    expect(body.payload.summary).toContain(alertPayload.message);
+    // stall maps to the highest severity so on-call gets paged hard.
+    expect(body.payload.severity).toBe("critical");
+    expect(body.payload.source).toBe("example.com");
+    expect(body.payload.component).toBe("delivery_body");
+    expect(body.payload.class).toBe("stall");
+    expect(body.payload.custom_details.purgerLabel).toBe(
+      "Delivery-body purger",
+    );
+    expect(body.payload.custom_details.since).toBe(alertPayload.since);
+    expect(body.client).toBe("HIMS Purger Alerts");
+    expect(body.client_url).toBe(alertPayload.dashboardUrl);
+  });
+
+  it("uses 'error' severity for PagerDuty consecutive_failures alerts", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue?routing_key=key",
+      { ...alertPayload, kind: "consecutive_failures" },
+    );
+    const body = out.body as { payload: { severity: string }; class?: string };
+    expect(body.payload.severity).toBe("error");
+  });
+
+  it("emits an event_action: 'resolve' with the matching dedup_key for PagerDuty recoveries", () => {
+    // Same purger as a hypothetical earlier trigger — the dedup_key
+    // must match so PagerDuty closes the existing incident.
+    const triggered = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue?routing_key=key",
+      { ...alertPayload, purger: "shared_view_events" },
+    );
+    const resolved = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue?routing_key=key",
+      recoveryPayload,
+    );
+    expect(resolved.provider).toBe("pagerduty");
+    const tBody = triggered.body as { dedup_key: string; event_action: string };
+    const rBody = resolved.body as {
+      event_action: string;
+      dedup_key: string;
+      payload: { severity: string };
+    };
+    expect(tBody.event_action).toBe("trigger");
+    expect(rBody.event_action).toBe("resolve");
+    expect(rBody.dedup_key).toBe(tBody.dedup_key);
+    expect(rBody.dedup_key).toBe("hims-purger-shared_view_events");
+    expect(rBody.payload.severity).toBe("info");
+  });
+
+  it("extracts the PagerDuty routing_key from a path suffix when no query string is present", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue/PATHKEY123",
+      alertPayload,
+    );
+    expect(out.provider).toBe("pagerduty");
+    const body = out.body as { routing_key: string };
+    expect(body.routing_key).toBe("PATHKEY123");
+  });
+
+  it("detects the EU PagerDuty endpoint", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.eu.pagerduty.com/v2/enqueue?routing_key=EUKEY",
+      alertPayload,
+    );
+    expect(out.provider).toBe("pagerduty");
+    const body = out.body as { routing_key: string };
+    expect(body.routing_key).toBe("EUKEY");
+  });
+
+  it("marks PagerDuty test posts with a [TEST] summary and a separate dedup_key", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue?routing_key=key",
+      { ...alertPayload, test: true },
+    );
+    const body = out.body as {
+      dedup_key: string;
+      payload: { summary: string; custom_details: { test: boolean } };
+    };
+    expect(body.dedup_key).toBe("hims-purger-delivery_body-test");
+    expect(body.payload.summary.startsWith("[TEST]")).toBe(true);
+    expect(body.payload.custom_details.test).toBe(true);
+  });
+
+  it("treats other pagerduty.com paths as generic (only /v2/enqueue is the events API)", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/some/other/path",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
+
+  it("does not match prefix-shaped paths like /v2/enqueue-foo", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://events.pagerduty.com/v2/enqueue-foo?routing_key=key",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
 });

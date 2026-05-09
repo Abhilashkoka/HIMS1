@@ -1045,7 +1045,7 @@ const WEBHOOK_TIMEOUT_MS = 5_000;
  * Both formatted shapes are POSTed as `application/json`, which is what
  * Slack and Teams incoming webhooks expect.
  */
-export type FormattedWebhookProvider = "slack" | "teams" | "generic";
+export type FormattedWebhookProvider = "slack" | "teams" | "pagerduty" | "generic";
 
 export interface FormattedWebhookBody {
   provider: FormattedWebhookProvider;
@@ -1071,7 +1071,106 @@ function detectWebhookProvider(url: string): FormattedWebhookProvider {
   if (host === "webhook.office.com" || host.endsWith(".webhook.office.com")) {
     return "teams";
   }
+  // PagerDuty Events API v2 — both the global and EU endpoints. The
+  // routing key is carried in the request body, but admins typically
+  // paste the integration's enqueue URL with the routing key appended
+  // either as a query string (`?routing_key=...`) or as the last path
+  // segment (`/v2/enqueue/<routing_key>`). Both shapes are accepted by
+  // `extractPagerDutyRoutingKey` below.
+  if (host === "events.pagerduty.com" || host === "events.eu.pagerduty.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    // Match exactly `/v2/enqueue` or `/v2/enqueue/<routing_key>` — but
+    // not unrelated paths like `/v2/enqueue-foo` that just happen to
+    // share a prefix.
+    if (path === "/v2/enqueue" || path.startsWith("/v2/enqueue/")) {
+      return "pagerduty";
+    }
+  }
   return "generic";
+}
+
+/**
+ * PagerDuty Events API v2 needs a `routing_key` (the integration key)
+ * in the request body. We accept it either as a `?routing_key=...`
+ * query parameter on the configured URL, or as a path suffix
+ * (`/v2/enqueue/<routing_key>`). Returns an empty string when neither
+ * is present — PagerDuty will reject the POST in that case, which is
+ * the right failure mode (the per-URL delivery row will surface the
+ * error to the admin so they can fix the URL).
+ */
+function extractPagerDutyRoutingKey(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "";
+  }
+  const q = parsed.searchParams.get("routing_key");
+  if (q && q.trim()) return q.trim();
+  const path = parsed.pathname.replace(/\/+$/, "");
+  const prefix = "/v2/enqueue";
+  if (path.length > prefix.length && path.startsWith(`${prefix}/`)) {
+    return path.slice(prefix.length + 1);
+  }
+  return "";
+}
+
+/** Map our internal alert kind to a PagerDuty Events v2 severity. */
+function pagerDutySeverity(
+  payload: PurgerAlertWebhookPayload,
+): "critical" | "error" | "info" {
+  if (payload.status === "healthy") return "info";
+  if (payload.kind === "stall") return "critical";
+  return "error";
+}
+
+function buildPagerDutyBody(
+  url: string,
+  payload: PurgerAlertWebhookPayload,
+): unknown {
+  const isAlert = payload.status === "alerting";
+  const eventAction = isAlert ? "trigger" : "resolve";
+  // Stable per-purger dedup key so the recovery `resolve` lines up with
+  // the original `trigger` and PagerDuty closes the same incident
+  // instead of opening a new one. Test posts get a separate suffix so
+  // synthetic incidents never clobber a real ongoing alert.
+  const dedupKey = payload.test
+    ? `hims-purger-${payload.purger}-test`
+    : `hims-purger-${payload.purger}`;
+  const summary = payload.test
+    ? `[TEST] ${payload.purgerLabel} — ${payload.message}`
+    : `${payload.purgerLabel} — ${payload.message}`;
+  let source = "hims";
+  try {
+    source = new URL(payload.dashboardUrl).hostname || "hims";
+  } catch {
+    // dashboardUrl can be a relative path in degraded environments;
+    // fall back to a sensible static value.
+  }
+  return {
+    routing_key: extractPagerDutyRoutingKey(url),
+    event_action: eventAction,
+    dedup_key: dedupKey,
+    payload: {
+      summary,
+      severity: pagerDutySeverity(payload),
+      source,
+      component: payload.purger,
+      group: "webhook-purgers",
+      class: payload.kind,
+      custom_details: {
+        purger: payload.purger,
+        purgerLabel: payload.purgerLabel,
+        kind: payload.kind,
+        status: payload.status,
+        message: payload.message,
+        since: payload.since,
+        test: !!payload.test,
+      },
+    },
+    client: "HIMS Purger Alerts",
+    client_url: payload.dashboardUrl,
+  };
 }
 
 function buildSlackBody(payload: PurgerAlertWebhookPayload): unknown {
@@ -1182,6 +1281,9 @@ export function formatPurgerAlertWebhookBody(
   }
   if (provider === "teams") {
     return { provider, body: buildTeamsBody(payload) };
+  }
+  if (provider === "pagerduty") {
+    return { provider, body: buildPagerDutyBody(url, payload) };
   }
   return { provider, body: payload };
 }
