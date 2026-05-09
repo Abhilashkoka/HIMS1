@@ -3152,7 +3152,7 @@ export function resolveCsvExportRange(
   return { fromIso: from.toISOString(), toIso: null, error: null };
 }
 
-function PurgeHistoryCsvExportButton(props: {
+export function PurgeHistoryCsvExportButton(props: {
   endpoint: "purge-history.csv" | "shared-view-events/purge-history.csv";
   filenamePrefix: string;
   disabled?: boolean;
