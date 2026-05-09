@@ -1933,6 +1933,33 @@ export function defaultPurgerAlertHistoryToInput(now: Date = new Date()): string
   return formatLocalYmd(now);
 }
 
+// Task #1338 — quick-pick preset row above the from/to inputs. The
+// purge-tick CSV popover (`resolveCsvExportRange`) already established
+// the same idiom — adding it here keeps the most common incident
+// windows one click instead of two manual date entries. Presets resolve
+// to a [from, to] pair of YYYY-MM-DD strings the existing
+// `<input type="date">` controls can render directly, so picking a
+// preset is indistinguishable from typing the dates by hand: it hits
+// the same `resolvePurgerAlertHistoryRange` path and the same JSON +
+// CSV refetch the manual pickers do. "24h" collapses to today's date
+// on both ends because the panel's pickers are day-resolution; this
+// covers the current calendar day, matching how on-call leads scope a
+// "last 24 hours" question during an incident.
+export type PurgerAlertHistoryPreset = "24h" | "7d" | "30d" | "custom";
+
+export function resolvePurgerAlertHistoryPresetInputs(
+  preset: Exclude<PurgerAlertHistoryPreset, "custom">,
+  now: Date = new Date(),
+): { fromInput: string; toInput: string } {
+  const to = new Date(now);
+  to.setHours(0, 0, 0, 0);
+  const from = new Date(to);
+  if (preset === "7d") from.setDate(from.getDate() - 7);
+  else if (preset === "30d") from.setDate(from.getDate() - 30);
+  // "24h" leaves `from` at the start of today.
+  return { fromInput: formatLocalYmd(from), toInput: formatLocalYmd(to) };
+}
+
 export function resolvePurgerAlertHistoryRange(
   fromInput: string,
   toInput: string,
@@ -1985,6 +2012,19 @@ export function PurgerAlertHistoryPanel() {
   const [toInput, setToInput] = useState<string>(() =>
     defaultPurgerAlertHistoryToInput(),
   );
+  // Task #1338 — quick-pick preset selector. The panel previously
+  // showed a rolling 30-day window so "30d" is the natural default;
+  // typing into either picker flips to "custom" so the highlight
+  // honestly reflects what's actually being queried.
+  const [preset, setPreset] = useState<PurgerAlertHistoryPreset>("30d");
+  const applyPreset = (
+    next: Exclude<PurgerAlertHistoryPreset, "custom">,
+  ) => {
+    const { fromInput: f, toInput: t } = resolvePurgerAlertHistoryPresetInputs(next);
+    setFromInput(f);
+    setToInput(t);
+    setPreset(next);
+  };
   const range = useMemo(
     () => resolvePurgerAlertHistoryRange(fromInput, toInput),
     [fromInput, toInput],
@@ -2082,6 +2122,50 @@ export function PurgerAlertHistoryPanel() {
                 {opt.label}
               </Button>
             ))}
+            {/* Task #1338 — quick-pick preset row. Mirrors the
+                grid-of-pills affordance the purge-tick CSV popover
+                uses (see PurgeHistoryCsvExportButton's "Quick range"
+                block), so the two date controls on this page feel
+                consistent. Picking a preset sets the from/to inputs
+                directly and reuses the existing JSON + CSV refetch
+                path. */}
+            <div
+              className="flex items-center gap-1"
+              role="group"
+              aria-label="Quick range"
+              data-testid="block-purger-alert-history-presets"
+            >
+              {(
+                [
+                  { v: "24h", label: "24h" },
+                  { v: "7d", label: "Last 7d" },
+                  { v: "30d", label: "Last 30d" },
+                  { v: "custom", label: "Custom" },
+                ] as const
+              ).map((opt) => (
+                <Button
+                  key={opt.v}
+                  type="button"
+                  size="sm"
+                  variant={preset === opt.v ? "default" : "outline"}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    if (opt.v === "custom") {
+                      // "Custom" just unlocks the manual pickers — leave
+                      // the current from/to alone so the admin can tweak
+                      // whichever side needs adjusting.
+                      setPreset("custom");
+                      return;
+                    }
+                    applyPreset(opt.v);
+                  }}
+                  aria-pressed={preset === opt.v}
+                  data-testid={`btn-purger-alert-history-preset-${opt.v}`}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
             {/* Task #1298 — from/to date pickers. Empty by default so
                 the panel preserves the existing rolling ~30-day window
                 for admins who never touch them; a tight window
@@ -2099,7 +2183,13 @@ export function PurgerAlertHistoryPanel() {
               id="purger-alert-history-from"
               type="date"
               value={fromInput}
-              onChange={(e) => setFromInput(e.target.value)}
+              onChange={(e) => {
+                setFromInput(e.target.value);
+                // Task #1338 — typing into either picker flips the
+                // preset highlight to "Custom" so the visible state
+                // matches what's actually being queried.
+                setPreset("custom");
+              }}
               className="h-7 w-[140px]"
               data-testid="input-purger-alert-history-from"
             />
@@ -2113,7 +2203,10 @@ export function PurgerAlertHistoryPanel() {
               id="purger-alert-history-to"
               type="date"
               value={toInput}
-              onChange={(e) => setToInput(e.target.value)}
+              onChange={(e) => {
+                setToInput(e.target.value);
+                setPreset("custom");
+              }}
               className="h-7 w-[140px]"
               data-testid="input-purger-alert-history-to"
             />

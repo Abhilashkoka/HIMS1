@@ -18,6 +18,7 @@ import {
   resolvePurgerAlertHistoryRange,
   defaultPurgerAlertHistoryFromInput,
   defaultPurgerAlertHistoryToInput,
+  resolvePurgerAlertHistoryPresetInputs,
 } from "../WebhookSubscriptions";
 
 const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
@@ -454,6 +455,96 @@ describe("PurgerAlertHistoryPanel", () => {
       typeof arg === "object" && arg && "title" in arg && arg.title === "CSV truncated",
     );
     expect(truncatedCall).toBeUndefined();
+  });
+
+  // Task #1338 — quick-pick presets row above the from/to inputs.
+  it("resolvePurgerAlertHistoryPresetInputs maps each preset to a local-day window", () => {
+    const now = new Date(2026, 4, 8, 14, 30, 0); // 2026-05-08 14:30 local
+    expect(resolvePurgerAlertHistoryPresetInputs("24h", now)).toEqual({
+      fromInput: "2026-05-08",
+      toInput: "2026-05-08",
+    });
+    expect(resolvePurgerAlertHistoryPresetInputs("7d", now)).toEqual({
+      fromInput: "2026-05-01",
+      toInput: "2026-05-08",
+    });
+    expect(resolvePurgerAlertHistoryPresetInputs("30d", now)).toEqual({
+      fromInput: "2026-04-08",
+      toInput: "2026-05-08",
+    });
+  });
+
+  it("clicking a preset populates the from/to inputs and refetches", async () => {
+    authFetchMock.mockImplementation(async () => jsonResponse({ events: [] }));
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(matchingHistoryCalls()).toHaveLength(1);
+    });
+
+    const fromInput = screen.getByTestId("input-purger-alert-history-from") as HTMLInputElement;
+    const toInput = screen.getByTestId("input-purger-alert-history-to") as HTMLInputElement;
+    const initialFrom = fromInput.value;
+
+    // The 30d preset is the default — click 24h to flip the window.
+    await user.click(screen.getByTestId("btn-purger-alert-history-preset-24h"));
+
+    await waitFor(() => {
+      expect(fromInput.value).not.toBe(initialFrom);
+    });
+    // 24h collapses both pickers to today's local date.
+    expect(fromInput.value).toBe(toInput.value);
+    // The aria-pressed state moves to the clicked preset.
+    expect(
+      (screen.getByTestId("btn-purger-alert-history-preset-24h") as HTMLButtonElement)
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      (screen.getByTestId("btn-purger-alert-history-preset-30d") as HTMLButtonElement)
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    // The query refetched against the new window.
+    await waitFor(() => {
+      expect(matchingHistoryCalls().length).toBeGreaterThanOrEqual(2);
+    });
+    const last = matchingHistoryCalls().slice(-1)[0]![0] as string;
+    expect(last).toContain("from=");
+    expect(last).toContain("to=");
+  });
+
+  it("typing into a date input flips the active preset to Custom", async () => {
+    authFetchMock.mockImplementation(async () => jsonResponse({ events: [] }));
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(matchingHistoryCalls()).toHaveLength(1);
+    });
+
+    // 30d preset is highlighted by default.
+    expect(
+      (screen.getByTestId("btn-purger-alert-history-preset-30d") as HTMLButtonElement)
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    const fromInput = screen.getByTestId("input-purger-alert-history-from") as HTMLInputElement;
+    await user.clear(fromInput);
+    await user.type(fromInput, "2026-04-12");
+
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("btn-purger-alert-history-preset-custom") as HTMLButtonElement)
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    });
+    expect(
+      (screen.getByTestId("btn-purger-alert-history-preset-30d") as HTMLButtonElement)
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("shows the error state when the request fails", async () => {
