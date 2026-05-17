@@ -18,7 +18,26 @@ interface Prescription {
 
 interface Investigation {
   test_name: string; urgency: string; notes: string;
+  category?: "pathology" | "radiology";
 }
+
+interface AiRxSuggestion extends Prescription { _id: string; }
+interface AiInvSuggestion extends Investigation { _id: string; category: "pathology" | "radiology"; }
+
+const RADIOLOGY_KEYWORDS = [
+  "x-ray", "xray", " ct ", "ct scan", "ct ", "mri", "ultrasound", "usg",
+  "doppler", "mammogram", "mammography", "fluoroscopy", "dexa", "bone density",
+  "pet ", "pet-ct", "pet scan", "angiogram", "angiography", "ivp", "barium",
+  "hsg", "echo ", "echocardiogram", "tee", "cect", "mrcp", "ercp scan",
+];
+
+function classifyInvestigation(name: string): "pathology" | "radiology" {
+  const n = ` ${(name || "").toLowerCase()} `;
+  return RADIOLOGY_KEYWORDS.some(k => n.includes(k)) ? "radiology" : "pathology";
+}
+
+let _suggIdCounter = 0;
+const nextSuggId = () => `s${Date.now()}_${++_suggIdCounter}`;
 
 interface ConsultationForm {
   subjective: string; objective: string; assessment: string; plan: string;
@@ -39,6 +58,11 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const [form, setForm] = useState<ConsultationForm>(emptyForm);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
+  const [aiRxQueue, setAiRxQueue] = useState<AiRxSuggestion[]>([]);
+  const [aiInvQueue, setAiInvQueue] = useState<AiInvSuggestion[]>([]);
+  const [aiDxQueue, setAiDxQueue] = useState<string[]>([]);
+  const [finalizing, setFinalizing] = useState(false);
+  const [finalized, setFinalized] = useState<{ rx: number; path: number; rad: number } | null>(null);
   const [diagnosisCodes, setDiagnosisCodes] = useState<string[]>([]);
   const [newDiagnosis, setNewDiagnosis] = useState("");
   const [loading, setLoading] = useState(false);
@@ -143,11 +167,15 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
           follow_up_date: data.follow_up_date || prev.follow_up_date,
           follow_up_notes: data.follow_up_notes || prev.follow_up_notes,
         }));
-        if (data.diagnosis_codes?.length) setDiagnosisCodes(data.diagnosis_codes);
+        if (data.diagnosis_codes?.length) {
+          const newDx = data.diagnosis_codes.filter((c: string) => !diagnosisCodes.includes(c));
+          if (newDx.length) setAiDxQueue(prev => Array.from(new Set([...prev, ...newDx])));
+        }
         if (data.prescriptions?.length) {
-          const validRx = data.prescriptions
+          const validRx: AiRxSuggestion[] = data.prescriptions
             .filter((rx: any) => rx.drug_name)
             .map((rx: any) => ({
+              _id: nextSuggId(),
               drug_name: rx.drug_name || "",
               dosage: rx.dosage || "",
               frequency: ["OD", "BD", "TDS", "QID", "SOS", "STAT", "HS"].includes(rx.frequency) ? rx.frequency : "BD",
@@ -155,24 +183,25 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
               route: ["oral", "iv", "im", "sc", "topical", "inhaled"].includes(rx.route) ? rx.route : "oral",
               instructions: rx.instructions || "",
             }));
-          if (validRx.length) setPrescriptions(validRx);
+          if (validRx.length) setAiRxQueue(prev => [...prev, ...validRx]);
         }
         if (data.investigations?.length) {
-          const validInv = data.investigations
+          const validInv: AiInvSuggestion[] = data.investigations
             .filter((inv: any) => inv.test_name)
             .map((inv: any) => ({
+              _id: nextSuggId(),
               test_name: inv.test_name || "",
               urgency: ["routine", "urgent", "stat"].includes(inv.urgency) ? inv.urgency : "routine",
               notes: inv.notes || "",
+              category: classifyInvestigation(inv.test_name || ""),
             }));
-          if (validInv.length) setInvestigations(validInv);
+          if (validInv.length) setAiInvQueue(prev => [...prev, ...validInv]);
         }
         const parts = [];
-        if (data.subjective || data.objective || data.assessment || data.plan) parts.push("SOAP notes");
-        if (data.prescriptions?.length) parts.push(`${data.prescriptions.length} prescription(s)`);
-        if (data.investigations?.length) parts.push(`${data.investigations.length} investigation(s)`);
-        if (data.diagnosis_codes?.length) parts.push("diagnosis codes");
-        setMessage({ type: "success", text: `AI auto-filled: ${parts.join(", ")}` });
+        if (data.subjective || data.objective || data.assessment || data.plan) parts.push("SOAP notes auto-filled");
+        if (data.prescriptions?.length) parts.push(`${data.prescriptions.length} Rx suggested — review needed`);
+        if (data.investigations?.length) parts.push(`${data.investigations.length} test(s) suggested — review needed`);
+        setMessage({ type: "success", text: `AI: ${parts.join(", ")}` });
       } else {
         setMessage({ type: "error", text: "AI summarization unavailable" });
       }
@@ -292,12 +321,132 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
     setForm(emptyForm);
     setPrescriptions([]);
     setInvestigations([]);
+    setAiRxQueue([]);
+    setAiInvQueue([]);
+    setAiDxQueue([]);
+    setFinalized(null);
     setDiagnosisCodes([]);
     setNewDiagnosis("");
     setShowClearConfirm(false);
     setMessage({ type: "success", text: "Recording and AI-filled SOAP data cleared." });
     setTimeout(() => setMessage(null), 3000);
   }, []);
+
+  const acceptRxSuggestion = useCallback((id: string) => {
+    setAiRxQueue(prev => {
+      const item = prev.find(x => x._id === id);
+      if (item) {
+        const { _id, ...rx } = item;
+        setPrescriptions(p => [...p, rx]);
+      }
+      return prev.filter(x => x._id !== id);
+    });
+  }, []);
+
+  const rejectRxSuggestion = useCallback((id: string) => {
+    setAiRxQueue(prev => prev.filter(x => x._id !== id));
+  }, []);
+
+  const acceptInvSuggestion = useCallback((id: string) => {
+    setAiInvQueue(prev => {
+      const item = prev.find(x => x._id === id);
+      if (item) {
+        const { _id, ...inv } = item;
+        setInvestigations(p => [...p, inv]);
+      }
+      return prev.filter(x => x._id !== id);
+    });
+  }, []);
+
+  const rejectInvSuggestion = useCallback((id: string) => {
+    setAiInvQueue(prev => prev.filter(x => x._id !== id));
+  }, []);
+
+  const updateRxSuggestion = useCallback((id: string, field: keyof Prescription, value: string) => {
+    setAiRxQueue(prev => prev.map(x => x._id === id ? { ...x, [field]: value } : x));
+  }, []);
+
+  const updateInvSuggestion = useCallback((id: string, field: keyof Investigation | "category", value: string) => {
+    setAiInvQueue(prev => prev.map(x => x._id === id ? { ...x, [field]: value } as AiInvSuggestion : x));
+  }, []);
+
+  const acceptAllSuggestions = useCallback(() => {
+    setPrescriptions(p => [...p, ...aiRxQueue.map(({ _id, ...rx }) => rx)]);
+    setInvestigations(p => [...p, ...aiInvQueue.map(({ _id, ...inv }) => inv)]);
+    setDiagnosisCodes(p => Array.from(new Set([...p, ...aiDxQueue])));
+    setAiRxQueue([]);
+    setAiInvQueue([]);
+    setAiDxQueue([]);
+    setMessage({ type: "success", text: "All AI suggestions accepted." });
+    setTimeout(() => setMessage(null), 2500);
+  }, [aiRxQueue, aiInvQueue, aiDxQueue]);
+
+  const rejectAllSuggestions = useCallback(() => {
+    setAiRxQueue([]);
+    setAiInvQueue([]);
+    setAiDxQueue([]);
+  }, []);
+
+  const handleFinalize = useCallback(async () => {
+    if (prescriptions.length === 0 && investigations.length === 0) {
+      setMessage({ type: "error", text: "Add or accept at least one prescription or investigation before finalizing." });
+      setTimeout(() => setMessage(null), 4000);
+      return;
+    }
+    setFinalizing(true);
+    try {
+      // Save the consultation first so the latest accepted items are persisted on the visit.
+      // If this fails we must NOT dispatch orders — otherwise the departments receive work
+      // that has no corresponding consultation record on the visit.
+      const saveRes = await authFetch(`${API}/api/opd/visits/${visitId}/consultation`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({
+          ...form, prescriptions, investigations_ordered: investigations,
+          diagnosis_codes: diagnosisCodes,
+          follow_up_date: form.follow_up_date || null,
+          asr_transcript: asrText || null,
+        }),
+      });
+      if (!saveRes.ok) {
+        const d = await saveRes.json().catch(() => ({} as any));
+        setMessage({ type: "error", text: d.error || "Could not save consultation — orders were not dispatched." });
+        return;
+      }
+      // Use the explicit category the doctor chose in the AI review panel (carried on each Investigation);
+      // only fall back to the keyword heuristic for items added manually without a category.
+      const categoryOf = (inv: Investigation): "pathology" | "radiology" =>
+        inv.category ?? classifyInvestigation(inv.test_name);
+      const pathologyTests = investigations.filter(inv => categoryOf(inv) === "pathology").map(inv => inv.test_name);
+      const radiologyTests = investigations.filter(inv => categoryOf(inv) === "radiology").map(inv => inv.test_name);
+      const r = await authFetch(`${API}/api/opd/visits/${visitId}/finalize-orders`, {
+        method: "POST", headers: headers(),
+        body: JSON.stringify({
+          medications: prescriptions,
+          pathology_tests: pathologyTests,
+          radiology_tests: radiologyTests,
+          diagnosis_codes: diagnosisCodes,
+        }),
+      });
+      if (r.ok) {
+        const data = await r.json();
+        setFinalized({
+          rx: prescriptions.length,
+          path: pathologyTests.length,
+          rad: radiologyTests.length,
+        });
+        setMessage({ type: "success", text: `Finalized: ${prescriptions.length} Rx, ${pathologyTests.length} pathology, ${radiologyTests.length} radiology sent to departments. Payment workflow will be triggered before service.` });
+        onConsultationSaved();
+      } else {
+        const data = await r.json().catch(() => ({} as any));
+        setMessage({ type: "error", text: data.error || "Finalize failed" });
+      }
+    } catch {
+      setMessage({ type: "error", text: "Network error while finalizing" });
+    } finally {
+      setFinalizing(false);
+      setTimeout(() => setMessage(null), 5000);
+    }
+  }, [visitId, form, prescriptions, investigations, diagnosisCodes, asrText, onConsultationSaved]);
 
   const set = (field: keyof ConsultationForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(prev => ({ ...prev, [field]: e.target.value }));
@@ -431,6 +580,135 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
         <div className={`mb-4 px-3 py-2 rounded text-sm ${
           message.type === "success" ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"
         }`}>{message.text}</div>
+      )}
+
+      {(aiRxQueue.length > 0 || aiInvQueue.length > 0 || aiDxQueue.length > 0) && canEdit && (
+        <div className="mb-4 rounded-lg border-2 border-purple-200 bg-purple-50/40 p-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-purple-600 text-white text-xs font-bold">AI</span>
+              <h5 className="font-semibold text-purple-900 text-sm">AI Suggestions — review before sending to departments</h5>
+              <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">
+                {aiRxQueue.length + aiInvQueue.length + (aiDxQueue.length ? 1 : 0)} pending
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={acceptAllSuggestions}
+                className="px-3 py-1 bg-purple-600 text-white text-xs font-medium rounded hover:bg-purple-700">
+                Accept all
+              </button>
+              <button onClick={rejectAllSuggestions}
+                className="px-3 py-1 bg-white border border-gray-300 text-gray-700 text-xs font-medium rounded hover:bg-gray-50">
+                Reject all
+              </button>
+            </div>
+          </div>
+
+          {aiDxQueue.length > 0 && (
+            <div className="mb-3">
+              <div className="text-xs font-medium text-purple-800 mb-1">Suggested diagnoses (ICD-10)</div>
+              <div className="flex flex-wrap gap-1">
+                {aiDxQueue.map((code) => (
+                  <span key={code} className="bg-white border border-purple-300 text-purple-700 px-2 py-0.5 rounded text-xs flex items-center gap-1.5">
+                    {code}
+                    <button onClick={() => { setDiagnosisCodes(p => Array.from(new Set([...p, code]))); setAiDxQueue(p => p.filter(c => c !== code)); }}
+                      className="text-green-600 hover:text-green-800 font-bold" title={`Accept ${code}`} aria-label={`Accept diagnosis ${code}`}>✓</button>
+                    <button onClick={() => setAiDxQueue(p => p.filter(c => c !== code))}
+                      className="text-red-500 hover:text-red-700 font-bold" title={`Reject ${code}`} aria-label={`Reject diagnosis ${code}`}>×</button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {aiRxQueue.length > 0 && (
+            <div className="mb-3">
+              <div className="text-xs font-medium text-purple-800 mb-1">Suggested medications ({aiRxQueue.length})</div>
+              <div className="space-y-2">
+                {aiRxQueue.map((rx) => (
+                  <div key={rx._id} className="bg-white border border-purple-200 rounded p-2.5">
+                    <div className="grid grid-cols-2 md:grid-cols-6 gap-2 mb-2">
+                      <input value={rx.drug_name} onChange={e => updateRxSuggestion(rx._id, "drug_name", e.target.value)}
+                        className="col-span-2 border rounded px-2 py-1 text-sm font-medium" placeholder="Drug name" />
+                      <input value={rx.dosage} onChange={e => updateRxSuggestion(rx._id, "dosage", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm" placeholder="Dosage" />
+                      <select value={rx.frequency} onChange={e => updateRxSuggestion(rx._id, "frequency", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm">
+                        <option value="OD">OD</option><option value="BD">BD</option><option value="TDS">TDS</option>
+                        <option value="QID">QID</option><option value="SOS">SOS</option><option value="STAT">STAT</option><option value="HS">HS</option>
+                      </select>
+                      <input value={rx.duration} onChange={e => updateRxSuggestion(rx._id, "duration", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm" placeholder="Duration" />
+                      <select value={rx.route} onChange={e => updateRxSuggestion(rx._id, "route", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm">
+                        <option value="oral">Oral</option><option value="iv">IV</option><option value="im">IM</option>
+                        <option value="sc">SC</option><option value="topical">Topical</option><option value="inhaled">Inhaled</option>
+                      </select>
+                    </div>
+                    {rx.instructions && (
+                      <div className="text-xs text-gray-600 mb-2 italic">"{rx.instructions}"</div>
+                    )}
+                    <div className="flex gap-2 justify-end">
+                      <button onClick={() => rejectRxSuggestion(rx._id)}
+                        className="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50">Reject</button>
+                      <button onClick={() => acceptRxSuggestion(rx._id)}
+                        className="px-3 py-1 text-xs bg-green-600 text-white rounded hover:bg-green-700">Accept</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {aiInvQueue.length > 0 && (
+            <div>
+              <div className="text-xs font-medium text-purple-800 mb-1">Suggested investigations ({aiInvQueue.length})</div>
+              <div className="space-y-2">
+                {aiInvQueue.map((inv) => (
+                  <div key={inv._id} className="bg-white border border-purple-200 rounded p-2.5">
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-2 items-center">
+                      <input value={inv.test_name} onChange={e => updateInvSuggestion(inv._id, "test_name", e.target.value)}
+                        className="col-span-2 border rounded px-2 py-1 text-sm font-medium" placeholder="Test name" />
+                      <select value={inv.category} onChange={e => updateInvSuggestion(inv._id, "category", e.target.value)}
+                        className={`border rounded px-2 py-1 text-xs font-medium ${inv.category === "radiology" ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                        <option value="pathology">Pathology / Lab</option>
+                        <option value="radiology">Radiology</option>
+                      </select>
+                      <select value={inv.urgency} onChange={e => updateInvSuggestion(inv._id, "urgency", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm">
+                        <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">STAT</option>
+                      </select>
+                      <input value={inv.notes} onChange={e => updateInvSuggestion(inv._id, "notes", e.target.value)}
+                        className="border rounded px-2 py-1 text-sm" placeholder="Notes" />
+                    </div>
+                    <div className="flex gap-2 justify-end">
+                      <button onClick={() => rejectInvSuggestion(inv._id)}
+                        className="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50">Reject</button>
+                      <button onClick={() => acceptInvSuggestion(inv._id)}
+                        className="px-3 py-1 text-xs bg-green-600 text-white rounded hover:bg-green-700">Accept</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-3 text-xs text-purple-700/80 italic">
+            AI suggestions are not saved until you accept them. Click "Finalize & Send to Departments" below once your review is complete.
+          </div>
+        </div>
+      )}
+
+      {finalized && (
+        <div className="mb-4 rounded-lg border-2 border-green-200 bg-green-50 p-3 text-sm text-green-800">
+          <div className="font-semibold mb-1">Orders dispatched to departments</div>
+          <div className="text-xs">
+            {finalized.rx > 0 && <span className="mr-3">• {finalized.rx} prescription(s) → Pharmacy</span>}
+            {finalized.path > 0 && <span className="mr-3">• {finalized.path} test(s) → Pathology</span>}
+            {finalized.rad > 0 && <span className="mr-3">• {finalized.rad} study(ies) → Radiology</span>}
+          </div>
+          <div className="text-xs mt-1 text-green-700/80 italic">Patient must clear payment (or staff override) before sample collection / scan / dispensing.</div>
+        </div>
       )}
 
       <div className="flex gap-1 mb-4 border-b">
@@ -608,10 +886,17 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
             {loading ? "Saving..." : existing ? "Update Consultation" : "Start Consultation"}
           </button>
           {visitStatus === "in_consultation" && (
-            <button onClick={handleCompleteConsultation} disabled={loading}
-              className="px-6 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 disabled:opacity-50">
-              Complete Consultation
-            </button>
+            <>
+              <button onClick={handleFinalize} disabled={finalizing || loading || !!finalized || (prescriptions.length === 0 && investigations.length === 0)}
+                className="px-6 py-2 bg-purple-600 text-white rounded text-sm font-medium hover:bg-purple-700 disabled:opacity-50"
+                title={finalized ? "Orders for this visit have already been dispatched." : "Save the consultation and dispatch accepted prescriptions, lab tests and radiology studies to the respective departments. Payment will be required before service."}>
+                {finalized ? "Orders dispatched" : finalizing ? "Finalizing..." : "Finalize & Send to Departments"}
+              </button>
+              <button onClick={handleCompleteConsultation} disabled={loading || finalizing}
+                className="px-6 py-2 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 disabled:opacity-50">
+                Complete Consultation
+              </button>
+            </>
           )}
         </div>
       )}

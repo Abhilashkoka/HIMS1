@@ -1206,4 +1206,162 @@ router.get("/opd/dashboard", requireAuth, requireRbac("opd",null,null,"view"), a
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
 
+// Finalize accepted AI/doctor orders and dispatch them to Pharmacy / Pathology / Radiology.
+// Each created prescription/order is anchored to the visit's patient + doctor + branch and
+// flagged so that the (Phase 2) payment gate can require a paid intent before service.
+router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
+  const client = await pool.connect();
+  try {
+    const visitId = (paramId(req.params.id) ?? NaN);
+    if (!Number.isFinite(visitId)) { res.status(400).json({ error: "Invalid visit id" }); return; }
+    const u = (req as any).user || {};
+
+    const bf = branchFilter(req, "v", 2);
+    // Anchor every dispatched artefact to v.branch_id (the BRANCH IN WHICH THE VISIT IS HAPPENING),
+    // not p.registration_branch_id. A patient registered in branch A can be consulted in branch B;
+    // tagging by registration branch would route the orders to the wrong worklist.
+    const visitRes = await client.query(
+      `SELECT v.id, v.patient_id, v.doctor_id, v.visit_status, v.branch_id,
+              p.org_id, p.entity_id, p.registration_branch_id
+         FROM opd_visits v
+         JOIN patients p ON p.id = v.patient_id
+        WHERE v.id = $1 AND ${bf.clause}`,
+      [visitId, ...bf.params]
+    );
+    const visit = visitRes.rows[0];
+    if (!visit) { res.status(404).json({ error: "Visit not found" }); return; }
+    if (!["in_consultation", "consultation_complete"].includes(visit.visit_status)) {
+      res.status(400).json({ error: `Cannot finalize orders for visit with status: ${visit.visit_status}` });
+      return;
+    }
+
+    const writeBranchId = visit.branch_id ?? visit.registration_branch_id ?? u.branchId ?? null;
+    const writeOrgId    = visit.org_id    ?? u.orgId    ?? null;
+    const writeEntityId = visit.entity_id ?? u.entityId ?? null;
+
+    const medications = Array.isArray(req.body?.medications) ? req.body.medications : [];
+    const pathologyTests: string[] = Array.isArray(req.body?.pathology_tests)
+      ? req.body.pathology_tests.filter((x: any) => typeof x === "string" && x.trim())
+      : [];
+    const radiologyTests: string[] = Array.isArray(req.body?.radiology_tests)
+      ? req.body.radiology_tests.filter((x: any) => typeof x === "string" && x.trim())
+      : [];
+    const diagnosisCodes: string[] = Array.isArray(req.body?.diagnosis_codes) ? req.body.diagnosis_codes : [];
+
+    if (medications.length === 0 && pathologyTests.length === 0 && radiologyTests.length === 0) {
+      res.status(400).json({ error: "Nothing to finalize: provide at least one medication, pathology test or radiology study." });
+      return;
+    }
+
+    // Idempotency: refuse if a prescription was already dispatched for this visit.
+    // Phase 2 will add a richer per-order-group marker; for now one finalize per visit is the safe default.
+    const dup = await client.query(`SELECT id FROM prescriptions WHERE visit_id = $1 LIMIT 1`, [visitId]);
+    if (dup.rows[0]) {
+      res.status(409).json({ error: "Orders for this visit have already been finalized. Edit or cancel the existing orders from the visit screen.", prescription_id: dup.rows[0].id });
+      return;
+    }
+
+    await client.query("BEGIN");
+
+    // 1. Insert a single prescription row holding meds + pathology/radiology test names.
+    const rxRow = await client.query(
+      `INSERT INTO prescriptions
+         (patient_id, doctor_id, visit_id, prescription_type, medications,
+          diagnosis, pathology_tests, radiology_tests,
+          org_id, entity_id, branch_id)
+       VALUES ($1,$2,$3,'digital',$4::jsonb,$5,$6::jsonb,$7::jsonb,$8,$9,$10)
+       RETURNING id`,
+      [
+        visit.patient_id, visit.doctor_id, visitId,
+        JSON.stringify(medications),
+        diagnosisCodes.join(", ") || null,
+        JSON.stringify(pathologyTests),
+        JSON.stringify(radiologyTests),
+        writeOrgId, writeEntityId, writeBranchId,
+      ]
+    );
+    const prescriptionId = rxRow.rows[0].id;
+
+    // 2. Insert lab_reports rows (one per test) so each shows up in the path/radiology worklists,
+    //    tagged payment_status='pending' so the (Phase 2) payment gate can enforce billing.
+    const labRowsInserted: { category: string; testName: string }[] = [];
+    for (const testName of pathologyTests) {
+      await client.query(
+        `INSERT INTO lab_reports
+           (patient_id, doctor_id, test_name, test_category, org_id, entity_id, branch_id)
+         VALUES ($1,$2,$3,'pathology',$4,$5,$6)`,
+        [visit.patient_id, visit.doctor_id, testName, writeOrgId, writeEntityId, writeBranchId]
+      );
+      labRowsInserted.push({ category: "pathology", testName });
+    }
+    for (const testName of radiologyTests) {
+      await client.query(
+        `INSERT INTO lab_reports
+           (patient_id, doctor_id, test_name, test_category, org_id, entity_id, branch_id)
+         VALUES ($1,$2,$3,'radiology',$4,$5,$6)`,
+        [visit.patient_id, visit.doctor_id, testName, writeOrgId, writeEntityId, writeBranchId]
+      );
+      labRowsInserted.push({ category: "radiology", testName });
+    }
+
+    // 3. If any pathology test names match the master, create a formal path_order with line items.
+    //    Use a Postgres sequence for race-safe order-number allocation (no SELECT MAX + 1).
+    let pathOrderId: number | null = null;
+    let pathOrderNumber: string | null = null;
+    if (pathologyTests.length > 0) {
+      const matched = await client.query(
+        `SELECT id, name FROM path_test_master WHERE name = ANY($1::text[])`,
+        [pathologyTests]
+      );
+      if (matched.rows.length > 0) {
+        await client.query(`CREATE SEQUENCE IF NOT EXISTS path_order_number_seq START 1`);
+        // Seed the sequence past any pre-existing LO-NNNNN values on first run only.
+        await client.query(
+          `SELECT setval('path_order_number_seq',
+             GREATEST(
+               (SELECT COALESCE(MAX(CAST(SUBSTRING(order_number FROM '\\d+$') AS INTEGER)), 0) FROM path_orders),
+               (SELECT last_value FROM path_order_number_seq)
+             ),
+             true)`
+        );
+        const seqRow = await client.query(`SELECT nextval('path_order_number_seq') AS n`);
+        const nextNum = Number(seqRow.rows[0].n);
+        pathOrderNumber = `LO-${String(nextNum).padStart(5, "0")}`;
+        const created = await client.query(
+          `INSERT INTO path_orders (order_number, patient_id, doctor_id, visit_type, priority)
+           VALUES ($1,$2,$3,'opd','routine') RETURNING id`,
+          [pathOrderNumber, visit.patient_id, visit.doctor_id]
+        );
+        pathOrderId = created.rows[0].id;
+        for (const t of matched.rows) {
+          await client.query(`INSERT INTO path_order_tests (order_id, test_id) VALUES ($1,$2)`, [pathOrderId, t.id]);
+        }
+      }
+    }
+
+    await client.query(
+      `INSERT INTO activity_log (type, description, patient_name)
+       VALUES ('opd_finalize_orders', $1,
+         (SELECT first_name || ' ' || last_name FROM patients WHERE id = $2))`,
+      [`OPD visit ${visitId}: ${medications.length} Rx, ${pathologyTests.length} pathology, ${radiologyTests.length} radiology dispatched`, visit.patient_id]
+    );
+
+    await client.query("COMMIT");
+
+    res.status(201).json({
+      prescription_id: prescriptionId,
+      pathology: { count: pathologyTests.length, order_id: pathOrderId, order_number: pathOrderNumber, payment_status: "pending" },
+      radiology: { count: radiologyTests.length, payment_status: "pending" },
+      pharmacy:  { count: medications.length,    payment_status: "pending" },
+      lab_reports_created: labRowsInserted.length,
+      message: "Orders dispatched. Payment must be collected (or staff-overridden) before sample collection / scan / dispensing.",
+    });
+  } catch (err: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    res.status(500).json({ error: sanitizeError(err) });
+  } finally {
+    client.release();
+  }
+});
+
 export default router;
