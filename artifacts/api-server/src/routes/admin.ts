@@ -1403,6 +1403,100 @@ router.get(
   },
 );
 
+// Task #1350 — CSV companion to the per-delivery audit log above so
+// on-call leads can attach proof-of-delivery (full signature + full
+// response snippet, not the UI's truncated preview) to incident
+// tickets without scraping the panel. Mirrors the public-api
+// purger-alert-history.csv pattern: same role gate, same query
+// params as the JSON list (purger + success filters), UTF-8 BOM so
+// Excel on Windows opens it cleanly, and an empty result still
+// writes the header row so the download is always a well-formed
+// file. The export caps at DEFAULT_DELIVERY_MAX_ROWS (10k) — the
+// audit table is pruned to that size anyway, so a full export is
+// always the whole retained window.
+router.get(
+  "/admin/webhook-purger-alert-deliveries.csv",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const rawPurger = String(req.query.purger ?? "").trim();
+      const purger =
+        rawPurger === "delivery_body" ||
+        rawPurger === "shared_view_events" ||
+        rawPurger === "filter_rescue"
+          ? rawPurger
+          : undefined;
+      const rawUrl = req.query.url;
+      const url =
+        typeof rawUrl === "string" && rawUrl.trim() ? rawUrl.trim() : undefined;
+      const rawSuccess = String(req.query.success ?? "").trim();
+      const success =
+        rawSuccess === "true" ? true : rawSuccess === "false" ? false : undefined;
+      const fromRaw = req.query.from;
+      const toRaw = req.query.to;
+      const from =
+        typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
+      const to =
+        typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
+      const page = await listWebhookAlertDeliveries({
+        limit: 10_000,
+        maxLimit: 10_000,
+        ...(purger ? { purger } : {}),
+        ...(url ? { url } : {}),
+        ...(typeof success === "boolean" ? { success } : {}),
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      });
+      const csvEscape = (val: unknown): string => {
+        const s = val == null ? "" : String(val);
+        if (
+          s.includes(",") ||
+          s.includes('"') ||
+          s.includes("\n") ||
+          s.includes("\r")
+        ) {
+          return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+      };
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="webhook-purger-alert-deliveries-${stamp}.csv"`,
+      );
+      const headers = [
+        "sent_at",
+        "purger",
+        "kind",
+        "url",
+        "success",
+        "status_code",
+        "signature",
+        "response_snippet",
+        "error",
+      ];
+      res.write("\uFEFF" + headers.join(",") + "\n");
+      for (const row of page.rows) {
+        res.write(
+          [
+            row.sentAt,
+            row.purger,
+            row.kind,
+            csvEscape(row.url),
+            row.success ? "true" : "false",
+            row.statusCode == null ? "" : String(row.statusCode),
+            csvEscape(row.signature),
+            csvEscape(row.responseSnippet),
+            csvEscape(row.error),
+          ].join(",") + "\n",
+        );
+      }
+      res.end();
+    } catch (err) { dbError(res, err); }
+  },
+);
+
 // Task #263 — configurable thresholds for the rolling stall-count
 // alert (delivery-body purger only). The state is read-only and is
 // surfaced via the parent `/admin/webhook-purger-alert-settings` GET.

@@ -1758,10 +1758,19 @@ export async function listWebhookAlertDeliveries(
     success?: boolean;
     from?: string | Date;
     to?: string | Date;
+    // Task #1350 — CSV export route opts into a higher per-call cap so
+    // an incident-ticket export can include the full retention window
+    // (bounded by DEFAULT_DELIVERY_MAX_ROWS so the audit table can't
+    // OOM the response). The interactive panel keeps the 200-row cap.
+    maxLimit?: number;
   } = {},
 ): Promise<PurgerWebhookDeliveryAuditPage> {
   await ensureAlertDeliveryTable();
-  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+  const cap = Math.max(
+    1,
+    Math.min(DEFAULT_DELIVERY_MAX_ROWS, Number(opts.maxLimit) || 200),
+  );
+  const limit = Math.min(cap, Math.max(1, Number(opts.limit) || 50));
   const offset = Math.max(0, Number(opts.offset) || 0);
   const conds: ReturnType<typeof sql>[] = [];
   if (typeof opts.url === "string" && opts.url.trim()) {

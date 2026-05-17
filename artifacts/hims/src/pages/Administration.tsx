@@ -18,7 +18,7 @@ import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
   Check, X, ChevronRight, ChevronDown, Mail, Send, AlertTriangle, Trash2,
-  Copy, RefreshCw,
+  Copy, RefreshCw, Download,
 } from "lucide-react";
 import { AdminSubNav } from "@/pages/admin/components/AdminSubNav";
 
@@ -2444,7 +2444,57 @@ function PurgerAlertDeliveriesTable() {
             </SelectContent>
           </Select>
         </div>
-        <p className="text-xs text-muted-foreground ml-auto self-center">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 ml-auto"
+          onClick={async () => {
+            // Task #1350 — incident-ticket export. Honors the active
+            // purger/outcome filters so the spreadsheet matches what's
+            // on screen, and includes the full untruncated signature
+            // and response snippet (the panel only shows previews).
+            try {
+              const params = new URLSearchParams();
+              if (purgerFilter !== "all") params.set("purger", purgerFilter);
+              if (successFilter !== "all") params.set("success", successFilter);
+              const qs = params.toString();
+              const r = await authFetch(
+                `${API}/admin/webhook-purger-alert-deliveries.csv${
+                  qs ? "?" + qs : ""
+                }`,
+              );
+              if (!r.ok) {
+                const body = await r.json().catch(() => ({}));
+                throw new Error(
+                  body?.error || `Download failed (HTTP ${r.status}).`,
+                );
+              }
+              const blob = await r.blob();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              const stamp = new Date().toISOString().slice(0, 10);
+              a.download = `webhook-purger-alert-deliveries-${stamp}.csv`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+            } catch (e) {
+              toast({
+                title: "Download failed",
+                description:
+                  e instanceof Error ? e.message : "Could not export CSV.",
+                variant: "destructive",
+              });
+            }
+          }}
+          data-testid="button-purger-alert-deliveries-csv"
+        >
+          <Download className="h-3 w-3 mr-1.5" />
+          Download CSV
+        </Button>
+        <p className="text-xs text-muted-foreground self-center">
           Showing the most recent {data?.rows.length ?? 0} deliveries. Older
           rows are pruned automatically.
         </p>
