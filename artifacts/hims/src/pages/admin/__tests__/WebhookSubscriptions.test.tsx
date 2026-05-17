@@ -554,6 +554,33 @@ let purgerDigestActivityOverride:
     }
   | null = null;
 
+// Task #1328: per-test override for the org-admin "Last digest sent"
+// line + its Task #1285 amber "Digest overdue" chip. The default
+// catch-all returns `{}` which leaves `lastPurgerDigestEntry` null
+// (so the chip never renders) — these overrides let the new tests
+// drive a stale-vs-recent `sentAt` and a schedule that the tooltip
+// can quote back.
+let purgerDigestLogOverride:
+  | {
+      entries: Array<{
+        digestDate: string;
+        periodId: string;
+        status: string;
+        recipients: number;
+        sentAt: string;
+      }>;
+    }
+  | null = null;
+let purgerDigestSettingsOverride:
+  | {
+      enabled: boolean;
+      frequency: "daily";
+      hourOfDay: number;
+      minuteOfHour: number;
+      timezone: string;
+    }
+  | null = null;
+
 // Task #1313: per-test fixture for the org-admin only delivery alert
 // thresholds card (`GET /public-api/webhooks/delivery-alert-thresholds`,
 // added in Task #1289). The page reads
@@ -1091,6 +1118,26 @@ vi.mock("@/lib/authFetch", () => ({
         sharedViewEvents: empty,
       });
     }
+    // Task #1328: org-admin "Last digest sent" line — log + settings.
+    // Defaults to an empty entries list (so the line falls back to
+    // "no digest has been sent yet" and the overdue chip cannot
+    // render) and a benign 07:00 UTC schedule. Per-test overrides
+    // drive the stale-vs-recent `sentAt` the chip's regression suite
+    // pivots on.
+    if (url.includes("/admin/webhook-purger-digest-log")) {
+      return json(purgerDigestLogOverride ?? { entries: [] });
+    }
+    if (url.includes("/admin/webhook-purger-digest-settings")) {
+      return json(
+        purgerDigestSettingsOverride ?? {
+          enabled: true,
+          frequency: "daily",
+          hourOfDay: 7,
+          minuteOfHour: 0,
+          timezone: "UTC",
+        },
+      );
+    }
     // Task #1289 / #1309: org-admin only delivery-alert thresholds card
     // reads `data.thresholds.envDefaults` + `data.thresholds.effective`
     // unconditionally (the card is only gated on `data` being truthy).
@@ -1308,6 +1355,12 @@ describe("WebhookSubscriptions retention staleness", () => {
     // delta-arrow tests' `previous` block doesn't bleed into the
     // dozens of other tests that rely on the empty catch-all fixture.
     purgerDigestActivityOverride = null;
+    // Task #1328: matching reset for the digest log + settings
+    // overrides so the overdue-chip suite's stale `sentAt` cannot
+    // bleed into the dozens of other tests that rely on the
+    // "no digest sent yet" default branch.
+    purgerDigestLogOverride = null;
+    purgerDigestSettingsOverride = null;
     // Task #881: reset the noisiest-subscriptions fixture so the new
     // link-target test's non-empty rows payload doesn't leak into
     // any unrelated tests that happen to trip the bytesHeld
@@ -14340,5 +14393,150 @@ describe("Task #1309: baseline selector on the purger activity card", () => {
       );
       expect(deltaAfter.getAttribute("title")).toContain("7-day avg");
     });
+  });
+});
+
+// Task #1328 — pin the regression-vs-healthy semantics of the amber
+// "Digest overdue" chip Task #1285 added to the "Last digest sent"
+// line on the org-admin purger activity card. The chip is the only
+// signal an admin gets that the daily digest hasn't gone out, so a
+// silent refactor of the line could quietly remove the warning; the
+// three cases below cover: stale `sentAt` → chip with a tooltip
+// quoting the next-expected send time, recent `sentAt` → no chip,
+// and the missing-settings fallback tooltip.
+describe("Task #1328: purger activity card 'Digest overdue' chip", () => {
+  // File-wide afterEach is scoped inside the very first describe, so
+  // mirror the surrounding suites and stand up our own cleanup hooks
+  // so the DOM, role override, and per-test digest fixtures don't
+  // bleed across cases.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    purgerDigestLogOverride = null;
+    purgerDigestSettingsOverride = null;
+  });
+
+  const makeLogEntry = (sentAt: string) => ({
+    digestDate: sentAt.slice(0, 10),
+    periodId: sentAt.slice(0, 10),
+    status: "sent",
+    recipients: 3,
+    sentAt,
+  });
+
+  it("renders the amber 'Digest overdue' chip when the most recent send is older than 26h", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // 27h ago — past the 24h cadence + 2h grace.
+    const staleSentAt = new Date(NOW - 27 * 3600_000).toISOString();
+    purgerDigestLogOverride = { entries: [makeLogEntry(staleSentAt)] };
+    purgerDigestSettingsOverride = {
+      enabled: true,
+      frequency: "daily",
+      hourOfDay: 7,
+      minuteOfHour: 0,
+      timezone: "UTC",
+    };
+
+    renderPage();
+
+    const chip = await screen.findByTestId("chip-purger-digest-overdue");
+    expect(chip).toBeInTheDocument();
+    expect(chip.textContent).toContain("Digest overdue");
+    expect(chip).toHaveAttribute("role", "status");
+    // Tooltip + aria-label must quote the next-expected send time
+    // (computed from the configured hour/minute/timezone) so admins
+    // can tell at a glance both that something is late and when it
+    // should have run. The aria-label and title carry the same copy.
+    const tooltip = chip.getAttribute("aria-label") ?? "";
+    expect(tooltip).toContain("Last send was");
+    expect(tooltip).toContain("h ago");
+    expect(tooltip).toContain("Next send was expected");
+    expect(tooltip).toContain("Daily at 07:00 UTC");
+    expect(chip.getAttribute("title")).toBe(tooltip);
+  });
+
+  it("does NOT render the 'Digest overdue' chip when the most recent send is recent", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // 1h ago — well within the 24h cadence + 2h grace, so the chip
+    // must stay hidden.
+    const recentSentAt = new Date(NOW - 1 * 3600_000).toISOString();
+    purgerDigestLogOverride = { entries: [makeLogEntry(recentSentAt)] };
+
+    renderPage();
+
+    // Anchor on the "Last digest sent" line so we know the card
+    // actually mounted before asserting the chip is absent — a bare
+    // queryByTestId on a card that failed to render would also be
+    // null and silently pass.
+    const lastSent = await screen.findByTestId("text-purger-digest-last-sent");
+    expect(lastSent).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("chip-purger-digest-overdue"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to the schedule-less tooltip when digest settings are missing but the send is overdue", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    const staleSentAt = new Date(NOW - 30 * 3600_000).toISOString();
+    purgerDigestLogOverride = { entries: [makeLogEntry(staleSentAt)] };
+    // Settings endpoint replies 500 so the schedule query resolves
+    // to no data — the chip must still render, but the tooltip
+    // must take the schedule-less branch.
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+    const originalImpl = authFetchMock.getMockImplementation();
+    authFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (
+        typeof url === "string" &&
+        url.includes("/admin/webhook-purger-digest-settings")
+      ) {
+        return new Response(JSON.stringify({ error: "boom" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalImpl!(url, init);
+    });
+
+    renderPage();
+
+    const chip = await screen.findByTestId("chip-purger-digest-overdue");
+    const tooltip = chip.getAttribute("aria-label") ?? "";
+    expect(tooltip).toContain("Last send was");
+    expect(tooltip).toContain("more than the daily cadence + 2h grace");
+    expect(tooltip).not.toContain("Next send was expected");
   });
 });
