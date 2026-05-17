@@ -28,6 +28,7 @@ import {
   PlayCircle,
   Calendar,
   Stethoscope,
+  Check,
   CheckCircle2,
   XCircle,
   Video,
@@ -181,6 +182,15 @@ export default function OpdQueue() {
     nurseNotes: "",
   };
   const [vitalsForm, setVitalsForm] = useState(emptyVitals);
+  // Snapshot of the last persisted vitals (server-loaded OR just-saved).
+  // null means nothing has been saved yet for this patient — used to drive
+  // the Save Assessment button label: null → "Save Assessment",
+  // equal to current form → "Saved" (disabled),
+  // differs from current form → "Update Assessment".
+  const [savedVitalsSnapshot, setSavedVitalsSnapshot] = useState<string | null>(null);
+  const currentVitalsSnapshot = JSON.stringify(vitalsForm);
+  const vitalsDirty = savedVitalsSnapshot !== null && savedVitalsSnapshot !== currentVitalsSnapshot;
+  const vitalsJustSaved = savedVitalsSnapshot !== null && savedVitalsSnapshot === currentVitalsSnapshot;
 
   const computedBmi = (() => {
     const h = parseFloat(vitalsForm.height);
@@ -214,7 +224,7 @@ export default function OpdQueue() {
       });
       const a: any = existingAssessment;
       if (a && a.id) {
-        setVitalsForm({
+        const loaded = {
           bpSystolic: a.bp_systolic != null ? String(a.bp_systolic) : "",
           bpDiastolic: a.bp_diastolic != null ? String(a.bp_diastolic) : "",
           heartRate: a.pulse != null ? String(a.pulse) : "",
@@ -227,9 +237,15 @@ export default function OpdQueue() {
           painScore: a.pain_score != null ? String(a.pain_score) : "",
           triageCategory: a.triage_category || "routine",
           nurseNotes: a.nurse_notes || "",
-        });
+        };
+        setVitalsForm(loaded);
+        // Server-loaded assessment is a persisted snapshot — start the
+        // button in the "Saved" state so editing flips it to
+        // "Update Assessment".
+        setSavedVitalsSnapshot(JSON.stringify(loaded));
       } else {
         setVitalsForm(emptyVitals);
+        setSavedVitalsSnapshot(null);
       }
     }
   }, [selectedEntry, selected?.id, (existingAssessment as any)?.id]);
@@ -946,11 +962,21 @@ export default function OpdQueue() {
 
                   <Button
                     className="w-full"
-                    variant="outline"
-                    disabled={saveNurseAssessment.isPending}
+                    variant={vitalsJustSaved ? "default" : "outline"}
+                    disabled={saveNurseAssessment.isPending || vitalsJustSaved}
                     data-testid="button-save-vitals"
+                    aria-label={
+                      saveNurseAssessment.isPending
+                        ? "Saving assessment"
+                        : vitalsJustSaved
+                          ? "Assessment saved"
+                          : vitalsDirty
+                            ? "Update assessment"
+                            : "Save assessment"
+                    }
                     onClick={() => {
                       if (!selected) return;
+                      const snapshotAtSubmit = JSON.stringify(vitalsForm);
                       const body: Record<string, any> = {
                         bp_systolic: vitalsForm.bpSystolic ? parseInt(vitalsForm.bpSystolic) : null,
                         bp_diastolic: vitalsForm.bpDiastolic ? parseInt(vitalsForm.bpDiastolic) : null,
@@ -965,13 +991,18 @@ export default function OpdQueue() {
                         triage_category: vitalsForm.triageCategory || "routine",
                         nurse_notes: vitalsForm.nurseNotes || null,
                       };
+                      const wasUpdate = vitalsDirty;
                       saveNurseAssessment.mutate(
                         { id: selected.id, data: body },
                         {
                           onSuccess: () => {
                             queryClient.invalidateQueries({ queryKey: getGetQueueNurseAssessmentQueryKey(selected.id) });
                             queryClient.invalidateQueries({ queryKey: getGetPatientVitalsQueryKey(selected.patientId) });
-                            toast({ title: "Nurse assessment saved" });
+                            // Record the just-saved snapshot so the
+                            // button flips to "Saved" and back to
+                            // "Update Assessment" on the next edit.
+                            setSavedVitalsSnapshot(snapshotAtSubmit);
+                            toast({ title: wasUpdate ? "Nurse assessment updated" : "Nurse assessment saved" });
                           },
                           onError: (e: any) => {
                             toast({ title: "Failed to save assessment", description: e?.message || "Please try again", variant: "destructive" });
@@ -980,8 +1011,18 @@ export default function OpdQueue() {
                       );
                     }}
                   >
-                    <Heart className="mr-2 h-4 w-4" />
-                    {saveNurseAssessment.isPending ? "Saving..." : "Save Assessment"}
+                    {vitalsJustSaved ? (
+                      <Check className="mr-2 h-4 w-4" />
+                    ) : (
+                      <Heart className="mr-2 h-4 w-4" />
+                    )}
+                    {saveNurseAssessment.isPending
+                      ? "Saving..."
+                      : vitalsJustSaved
+                        ? "Saved"
+                        : vitalsDirty
+                          ? "Update Assessment"
+                          : "Save Assessment"}
                   </Button>
                 </div>
               </div>
