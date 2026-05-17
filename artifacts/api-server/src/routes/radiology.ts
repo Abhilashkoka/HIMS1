@@ -10,6 +10,7 @@ import {
 } from "../lib/branch-scope";
 import { emitRadiologyResultFinalised } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
+import { assertPaidOrOverridden } from "../lib/payment-gate";
 
 const router = Router();
 
@@ -1319,6 +1320,21 @@ router.patch("/radiology/orders/:id/status", requireAuth, requireRbac("radiology
     const orderId = parseInt(String(id));
     if (!(await radOrderInScope(req, res, orderId))) return;
     const { status, cancelled_reason } = req.body;
+
+    // Phase 2 payment gate (HARD): block the transition into 'in_progress'
+    // until the radiology_order is paid or a billing override is on file.
+    // Other transitions (cancellation, completion bookkeeping) are NOT gated.
+    if (status === "in_progress") {
+      const gate = await assertPaidOrOverridden(req, res, {
+        module: "radiology",
+        referenceType: "radiology_order",
+        referenceId: orderId,
+        mode: "hard",
+        orgId: (req as any).user?.orgId ?? null,
+      });
+      if (!gate.ok) return;
+    }
+
     const user = (req as any).user;
     const result = await db.execute(
       status === "cancelled" && cancelled_reason
@@ -2018,6 +2034,17 @@ router.post("/radiology/acquisition/start", requireAuth, requireRbac("radiology"
     const orderRes = await db.execute(sql`SELECT * FROM radiology_orders WHERE id = ${order_id}`);
     if (!orderRes.rows[0]) return res.status(404).json({ error: "Order not found" });
     const order: any = orderRes.rows[0];
+
+    // Phase 2 payment gate (HARD): a tech cannot begin an acquisition for an
+    // unpaid radiology order. Same escape hatch as the status-PATCH gate above.
+    const gate = await assertPaidOrOverridden(req, res, {
+      module: "radiology",
+      referenceType: "radiology_order",
+      referenceId: order_id,
+      mode: "hard",
+      orgId: (req as any).user?.orgId ?? null,
+    });
+    if (!gate.ok) return;
 
     const existingRes = await db.execute(sql`SELECT id FROM radiology_acquisitions WHERE order_id = ${order_id} AND status NOT IN ('cancelled','quality_rejected')`);
     if (existingRes.rows.length > 0) return res.status(400).json({ error: "Acquisition already exists for this order" });

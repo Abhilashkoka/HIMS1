@@ -1,5 +1,6 @@
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { assertPaidOrOverridden } from "../lib/payment-gate";
 import { Router, type IRouter } from "express";
 import { eq, desc, sql, and, count, max, lte, gte, inArray } from "drizzle-orm";
 import { generateLabReportPdf } from "../services/labReportPdf";
@@ -487,6 +488,18 @@ router.post("/pathology/samples", requireAuth, requireRbac("lab",null,null,"crea
       .where(eq(pathOrdersTable.id, body.data.orderId));
     if (!ord) { res.status(404).json({ error: "Order not found" }); return; }
     if (ord.branchId != null && !assertBranchAllowed(req, res, ord.branchId)) return;
+
+    // Phase 2 payment gate (HARD): block sample collection unless this path_order
+    // has been paid (succeeded intent with metadata.source_module='pathology')
+    // OR a billing-staff override is on file.
+    const gate = await assertPaidOrOverridden(req, res, {
+      module: "pathology",
+      referenceType: "path_order",
+      referenceId: body.data.orderId,
+      mode: "hard",
+      orgId: (req as any).user?.orgId ?? null,
+    });
+    if (!gate.ok) return;
 
     const result = await db.transaction(async (tx) => {
       const orderTests = await tx

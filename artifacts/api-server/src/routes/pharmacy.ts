@@ -1,4 +1,5 @@
 import { paramId } from "../lib/query";
+import { assertPaidOrOverridden } from "../lib/payment-gate";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
@@ -942,6 +943,19 @@ router.post("/pharmacy/prescriptions/:id/dispense", requireAuth, requireRbac("ph
     const rx = await db.execute(sql`SELECT * FROM pharm_prescriptions WHERE id = ${rxId}`);
     if (!rx.rows.length) { res.status(404).json({ error: "Prescription not found" }); return; }
     const patientId = (rx.rows[0] as any).patient_id;
+
+    // Phase 2 payment gate (SOFT): never blocks the dispense — the patient is
+    // standing at the counter and we don't want to deny meds — but if no
+    // succeeded intent / override is on file we surface a warning in the
+    // response so the pharmacist can route them back to billing.
+    const gate = await assertPaidOrOverridden(req, res, {
+      module: "pharmacy",
+      referenceType: "pharm_prescription",
+      referenceId: rxId,
+      mode: "soft",
+      orgId: (req as any).user?.orgId ?? null,
+    });
+    const paymentWarning = gate.warning ?? null;
     for (const item of body.data.items) {
       if (item.qty_dispensed <= 0) continue;
       const pi = await db.execute(sql`SELECT * FROM pharm_prescription_items WHERE id = ${item.item_id} AND prescription_id = ${rxId}`);
@@ -967,7 +981,7 @@ router.post("/pharmacy/prescriptions/:id/dispense", requireAuth, requireRbac("ph
     const anyDone = allItems.rows.some((r: any) => r.status === 'fully_dispensed' || r.status === 'partially_dispensed');
     const rxStatus = allDone ? 'fully_dispensed' : anyDone ? 'partially_dispensed' : 'verified';
     await db.execute(sql`UPDATE pharm_prescriptions SET status = ${rxStatus}, updated_at = now() WHERE id = ${rxId}`);
-    res.json({ success: true, prescription_status: rxStatus });
+    res.json({ success: true, prescription_status: rxStatus, payment_warning: paymentWarning });
   } catch (err) { dbError(res, err); }
 });
 
