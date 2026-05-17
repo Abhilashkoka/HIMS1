@@ -3549,18 +3549,51 @@ if not hmac.compare_digest(v1, expected):
                     </tr>
                   </thead>
                   <tbody>
-                    {historyQuery.data.rows.map((row) => (
+                    {historyQuery.data.rows.map((row) => {
+                      // Task #1345 — friendly kind label matching the
+                      // signed delivery audit log's `kindBadge` so admins
+                      // see "Stall" / "Consecutive failures" / "Recovery"
+                      // / "Test" rather than the raw enum value.
+                      const kindLabel =
+                        row.kind === "recovery"
+                          ? "Recovery"
+                          : row.kind === "test"
+                            ? "Test"
+                            : row.kind === "consecutive_failures"
+                              ? "Consecutive failures"
+                              : "Stall";
+                      const kindVariant: "outline" | "destructive" =
+                        row.kind === "recovery" || row.kind === "test"
+                          ? "outline"
+                          : "destructive";
+                      const kindClass =
+                        row.kind === "recovery"
+                          ? "text-emerald-700 border-emerald-300 text-[10px]"
+                          : "text-[10px]";
+                      let absTimestamp = row.sentAt;
+                      try {
+                        const d = new Date(row.sentAt);
+                        if (!Number.isNaN(d.getTime())) {
+                          absTimestamp = d.toLocaleString();
+                        }
+                      } catch {
+                        // fall back to raw ISO string in the title
+                      }
+                      return (
                       <tr
                         key={row.id}
                         className="border-t first:border-t-0 align-top"
                         data-testid={"row-purger-alert-webhook-history-" + row.id}
                       >
-                        <td className="px-3 py-2 text-xs whitespace-nowrap">
+                        <td
+                          className="px-3 py-2 text-xs whitespace-nowrap"
+                          title={absTimestamp}
+                        >
                           {fmtSince(row.sentAt)}
                         </td>
                         <td className="px-3 py-2 text-xs">
-                          <Badge variant="outline" className="text-[10px]">
-                            {row.kind}
+                          <Badge variant={kindVariant} className={kindClass}>
+                            {kindLabel}
                           </Badge>
                         </td>
                         <td className="px-3 py-2 text-xs whitespace-nowrap">
@@ -3590,7 +3623,8 @@ if not hmac.compare_digest(v1, expected):
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
