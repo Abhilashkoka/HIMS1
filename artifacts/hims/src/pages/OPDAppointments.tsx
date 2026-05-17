@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import PatientRegistrationForm from "../components/PatientRegistrationForm";
 import { useBranch } from "@/contexts/BranchContext";
 
@@ -86,6 +86,9 @@ export default function OPDAppointments() {
   const [actionMsg, setActionMsg] = useState("");
   const [rescheduleAppt, setRescheduleAppt] = useState<any>(null);
   const [rescheduleData, setRescheduleData] = useState<any>({ date: "", slot_start: "", slot_end: "" });
+  const [bookedPatientIds, setBookedPatientIds] = useState<Set<number>>(new Set());
+  const [justBooked, setJustBooked] = useState(false);
+  const bookInFlightRef = useRef(false);
 
   const branchQS = selectedBranchId ? `&branch_id=${selectedBranchId}` : "";
 
@@ -185,9 +188,24 @@ export default function OPDAppointments() {
     } catch {}
   };
 
-  const bookAppointment = async () => {
+  const bookAppointment = async (overrideType?: string) => {
+    // Guard against double-booking the same patient in this session — the
+    // "Confirm Appointment" button is also disabled in this state, but we
+    // defend against programmatic callers too.
+    const patientId = bookData.patient?.id;
+    if (patientId && bookedPatientIds.has(patientId) && !overrideType) {
+      setActionMsg("Appointment already booked for this patient");
+      setTimeout(() => setActionMsg(""), 4000);
+      return;
+    }
+    // In-flight guard: prevents same-tick double-submits before React
+    // re-renders the `loading` state on the button. Allow recursive
+    // review-retry calls (overrideType set) to pass through.
+    if (bookInFlightRef.current && !overrideType) return;
+    if (!overrideType) bookInFlightRef.current = true;
     try {
       setLoading(true);
+      const effectiveType = overrideType || bookData.appointment_type;
       const body = {
         patient_id: bookData.patient.id,
         doctor_id: parseInt(bookData.doctor_id),
@@ -196,7 +214,7 @@ export default function OPDAppointments() {
         appointment_date: bookData.date,
         slot_start: bookData.slot.slot_start,
         slot_end: bookData.slot.slot_end,
-        appointment_type: bookData.appointment_type,
+        appointment_type: effectiveType,
         booking_source: "walk_in",
         priority: bookData.priority,
         notes: bookData.notes,
@@ -206,18 +224,78 @@ export default function OPDAppointments() {
       const r = await authFetch(`${API}/api/opd/appointments/book`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json();
       if (r.ok) {
-        setActionMsg(`Appointment booked: ${d.appointment_number} | Token #${d.token_number}`);
-        setBookStep("dept");
-        setBookData({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "", referral_partner: null });
-        setReferralSearch(""); setReferralResults([]);
-        setAvailableSlots(null);
-        setSubTab("today");
+        const label = effectiveType === "review" ? "Review appointment" : "Appointment";
+        setActionMsg(`${label} booked: ${d.appointment_number} | Token #${d.token_number}`);
+        if (effectiveType === "review" && overrideType) {
+          // Reflect the auto-classification in the form so the confirm
+          // panel and the "Appointment Booked" state are consistent.
+          setBookData((bd: any) => ({ ...bd, appointment_type: "review" }));
+        }
+        setBookedPatientIds(prev => {
+          const next = new Set(prev);
+          next.add(patientId);
+          return next;
+        });
+        setJustBooked(true);
         loadAppointments(); loadStats();
         setTimeout(() => setActionMsg(""), 5000);
+      } else if (r.status === 409 && d.existing?.id) {
+        // Backend rejected because the patient already has an active
+        // appointment with this doctor today. Classify what to do next
+        // based on whether the patient has actually visited yet.
+        try {
+          const er = await authFetch(`${API}/api/opd/appointments/${d.existing.id}`);
+          if (er.ok) {
+            const existing = await er.json();
+            const visited = ["in_progress", "completed"].includes(existing.status);
+            if (visited) {
+              // Patient already saw the doctor → this is a Review, not a
+              // new appointment. Retry the booking with type=review (the
+              // backend allows a second same-day booking once the first
+              // is completed; for in_progress we surface a clear message
+              // since the backend still blocks it).
+              if (existing.status === "completed") {
+                // Bounded retry: only retry once. If we are already
+                // attempting a review (overrideType set) and still hit
+                // 409 + completed, surface an error instead of recursing.
+                if (overrideType === "review") {
+                  setActionMsg("Could not book review — please refresh and try again.");
+                } else {
+                  setActionMsg("Patient already visited today — booking as a Review");
+                  await bookAppointment("review");
+                }
+                return;
+              }
+              setActionMsg(`Patient is currently with the doctor (${existing.appointment_number}). Mark that visit complete before booking a Review.`);
+            } else {
+              // Patient has not visited yet → this should be a Reschedule
+              // of the existing appointment, not a brand-new booking.
+              setRescheduleAppt({
+                ...existing,
+                patient_first_name: bookData.patient?.first_name,
+                patient_last_name: bookData.patient?.last_name,
+              });
+              setRescheduleData({ date: bookData.date, slot_start: bookData.slot.slot_start, slot_end: bookData.slot.slot_end });
+              setActionMsg(`Existing appointment ${existing.appointment_number} found — opening reschedule`);
+            }
+          } else {
+            setActionMsg(d.error || "Patient already has an appointment with this doctor today");
+          }
+        } catch {
+          setActionMsg(d.error || "Patient already has an appointment with this doctor today");
+        }
       } else {
         setActionMsg(d.error || "Booking failed");
       }
-    } catch { setActionMsg("Network error"); } finally { setLoading(false); }
+    } catch { setActionMsg("Network error"); } finally { setLoading(false); if (!overrideType) bookInFlightRef.current = false; }
+  };
+
+  const resetBookingForm = () => {
+    setBookStep("dept");
+    setBookData({ department_id: "", doctor_id: "", date: new Date().toISOString().split("T")[0], slot: null, patient: null, appointment_type: "new", priority: "normal", notes: "", referral_partner: null });
+    setReferralSearch(""); setReferralResults([]);
+    setAvailableSlots(null);
+    setJustBooked(false);
   };
 
   const saveSchedule = async () => {
@@ -322,10 +400,15 @@ export default function OPDAppointments() {
         slots={availableSlots} loadSlots={loadAvailability}
         patientSearch={patientSearch} setPatientSearch={setPatientSearch}
         patientResults={patientResults} setPatientResults={setPatientResults} searchPatients={searchPatients}
-        onBook={bookAppointment} loading={loading}
+        onBook={() => bookAppointment()} loading={loading}
         referralSearch={referralSearch} setReferralSearch={setReferralSearch}
         referralResults={referralResults} setReferralResults={setReferralResults}
         searchReferralPartners={searchReferralPartners}
+        bookedPatientIds={bookedPatientIds}
+        justBooked={justBooked}
+        clearJustBooked={() => setJustBooked(false)}
+        onResetBookingForm={resetBookingForm}
+        onGoToToday={() => setSubTab("today")}
       />}
 
       {subTab === "schedules" && <DoctorSchedules
@@ -487,7 +570,8 @@ function TodayAppointments({ appointments, doctors, loading, filterDate, filterD
 
 function BookAppointment({ step, setStep, data, setData, departments, doctors, slots, loadSlots,
   patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading,
-  referralSearch, setReferralSearch, referralResults, setReferralResults, searchReferralPartners }: any) {
+  referralSearch, setReferralSearch, referralResults, setReferralResults, searchReferralPartners,
+  bookedPatientIds, justBooked, clearJustBooked, onResetBookingForm, onGoToToday }: any) {
   const [showInlineRegistration, setShowInlineRegistration] = useState(false);
   const [showAddReferrer, setShowAddReferrer] = useState(false);
   const [newReferrer, setNewReferrer] = useState({ doctor_name: "", phone: "", city: "", specialisation: "", registration_number: "", is_rmp: false });
@@ -671,7 +755,7 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
                   <div className="font-medium text-blue-900">{data.patient.first_name} {data.patient.last_name}</div>
                   <div className="text-xs text-blue-700 mt-1">UHID: {data.patient.uhid} | Phone: {data.patient.phone}</div>
                 </div>
-                <button onClick={() => setData({ ...data, patient: null })} className="text-xs text-blue-600 hover:underline">Change</button>
+                <button onClick={() => { clearJustBooked?.(); setData({ ...data, patient: null }); }} className="text-xs text-blue-600 hover:underline">Change</button>
               </div>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 <div>
@@ -829,7 +913,7 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-semibold text-gray-800">Confirm Appointment</h3>
-            <button onClick={() => setStep("patient")} className="text-sm text-blue-600 hover:underline">Back</button>
+            <button onClick={() => { clearJustBooked?.(); setStep("patient"); }} className="text-sm text-blue-600 hover:underline">Back</button>
           </div>
           <div className="bg-gray-50 rounded-xl p-6 space-y-4">
             <div className="grid grid-cols-2 gap-4 text-sm">
@@ -846,11 +930,44 @@ function BookAppointment({ step, setStep, data, setData, departments, doctors, s
             </div>
             {data.notes && <div className="text-sm"><span className="text-gray-500">Notes:</span> {data.notes}</div>}
             <div className="flex gap-3 pt-2">
-              <button onClick={() => setStep("patient")} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">Go Back</button>
-              <button onClick={onBook} disabled={loading}
-                className="px-6 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
-                {loading ? "Booking..." : "Confirm Appointment"}
-              </button>
+              <button onClick={() => { clearJustBooked?.(); setStep("patient"); }} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">Go Back</button>
+              {(() => {
+                const alreadyBooked = data.patient?.id != null && bookedPatientIds?.has(data.patient.id);
+                if (justBooked) {
+                  return (
+                    <>
+                      <button disabled
+                        className="px-6 py-2 bg-green-600 text-white rounded-lg text-sm font-medium opacity-90 cursor-default flex items-center gap-2"
+                        aria-label="Appointment booked">
+                        <span aria-hidden>✓</span> Appointment Booked
+                      </button>
+                      <button onClick={onResetBookingForm}
+                        className="px-4 py-2 border border-blue-300 rounded-lg text-sm text-blue-700 hover:bg-blue-50">
+                        Book Another
+                      </button>
+                      <button onClick={onGoToToday}
+                        className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">
+                        View Today's Appointments
+                      </button>
+                    </>
+                  );
+                }
+                if (alreadyBooked) {
+                  return (
+                    <button disabled
+                      className="px-6 py-2 bg-gray-300 text-gray-600 rounded-lg text-sm font-medium cursor-not-allowed"
+                      aria-label="Appointment already booked">
+                      Appointment Already Booked
+                    </button>
+                  );
+                }
+                return (
+                  <button onClick={onBook} disabled={loading}
+                    className="px-6 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
+                    {loading ? "Booking..." : "Confirm Appointment"}
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>
