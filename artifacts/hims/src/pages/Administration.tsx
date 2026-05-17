@@ -2039,6 +2039,8 @@ interface PurgerAlertSettingsResponse {
   webhookUrls: string[];
   /** Task #1288 — HMAC secret used to sign every outbound POST. */
   signingSecret: string;
+  /** Task #1303 — retention window (days) for the per-URL delivery log. */
+  deliveryRetentionDays: number;
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
   /** Task #1286 — last-success / last-error per configured webhook URL. */
@@ -3040,6 +3042,20 @@ export function PurgerAlertTab() {
               data-testid="input-purger-alert-consecutive"
             />
             <p className="text-xs text-muted-foreground">Alert also fires when this many ticks in a row fail.</p>
+          </div>
+          <div className="space-y-2">
+            <Label>Delivery log retention (days)</Label>
+            <Input
+              type="number" min={1} max={365}
+              value={merged.deliveryRetentionDays ?? 30}
+              onChange={(e) => setForm((p) => ({ ...p, deliveryRetentionDays: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-alert-delivery-retention-days"
+            />
+            <p className="text-xs text-muted-foreground">
+              How long per-URL webhook POST attempts are kept before automatic
+              cleanup. The latest success and latest error per URL are always
+              preserved so this panel still works after long quiet periods.
+            </p>
           </div>
         </div>
 

@@ -65,6 +65,17 @@ const PURGER_LABELS: Record<PurgerType, string> = {
 
 const DEFAULT_STALL_MINUTES = 180;
 const DEFAULT_CONSECUTIVE_FAILURES = 3;
+/**
+ * Task #1303 — default retention window for the per-URL webhook
+ * delivery log (`webhook_purger_alert_delivery`). The UI only needs
+ * the most recent success and most recent error per URL, but with a
+ * tick-per-minute scheduler the table accumulates thousands of rows
+ * per month per URL. 30 days is enough headroom to debug recent
+ * incidents without letting the table grow unbounded.
+ */
+export const DEFAULT_ALERT_DELIVERY_RETENTION_DAYS = 30;
+const MIN_ALERT_DELIVERY_RETENTION_DAYS = 1;
+const MAX_ALERT_DELIVERY_RETENTION_DAYS = 365;
 
 let alertColumnsReady: Promise<void> | null = null;
 let alertStateTableReady: Promise<void> | null = null;
@@ -445,6 +456,14 @@ function ensureAlertColumns(): Promise<void> {
         ALTER TABLE webhook_purger_digest_settings
           ADD COLUMN IF NOT EXISTS alert_extra_recipients TEXT[] NOT NULL DEFAULT '{}'
       `);
+      // Task #1303 — retention window (days) for the per-URL webhook
+      // delivery log. Configurable so noisy installs can tighten and
+      // compliance-heavy installs can extend, without redeploying.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_delivery_retention_days INTEGER NOT NULL
+            DEFAULT ${sql.raw(String(DEFAULT_ALERT_DELIVERY_RETENTION_DAYS))}
+      `);
       // Task #512 — outbound webhook destinations (Slack incoming webhooks,
       // PagerDuty/Opsgenie generic events, MS Teams connectors, etc.) so
       // alert/recovery transitions page on-call instantly. Stored alongside
@@ -531,6 +550,14 @@ export interface PurgerAlertSettings {
    * via `rotatePurgerAlertSigningSecret`.
    */
   signingSecret: string;
+  /**
+   * Task #1303 — retention window (days) for the per-URL webhook
+   * delivery log. Rows older than this are pruned by the scheduler
+   * tick, except the latest success and latest error per URL which
+   * are always preserved so the panel still works after long quiet
+   * periods.
+   */
+  deliveryRetentionDays: number;
 }
 
 interface AlertSettingsRow {
@@ -540,6 +567,7 @@ interface AlertSettingsRow {
   alert_extra_recipients: string[] | null;
   alert_webhook_urls: string[] | null;
   alert_signing_secret: string | null;
+  alert_delivery_retention_days: number | string | null;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -597,7 +625,8 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
   await ensureAlertColumns();
   const r = await db.execute(sql`
     SELECT alert_enabled, alert_stall_minutes, alert_consecutive_failures,
-           alert_extra_recipients, alert_webhook_urls, alert_signing_secret
+           alert_extra_recipients, alert_webhook_urls, alert_signing_secret,
+           alert_delivery_retention_days
       FROM webhook_purger_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as AlertSettingsRow | undefined;
@@ -609,6 +638,7 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       extraRecipients: [],
       webhookUrls: [],
       signingSecret: "",
+      deliveryRetentionDays: DEFAULT_ALERT_DELIVERY_RETENTION_DAYS,
     };
   }
   // The webhook URL list was already validated on write, so we don't
@@ -649,7 +679,20 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
     extraRecipients: normalizeRecipients(row.alert_extra_recipients),
     webhookUrls,
     signingSecret,
+    deliveryRetentionDays: clampDeliveryRetentionDays(
+      Number(row.alert_delivery_retention_days),
+    ),
   };
+}
+
+function clampDeliveryRetentionDays(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_ALERT_DELIVERY_RETENTION_DAYS;
+  }
+  const n = Math.floor(raw);
+  if (n < MIN_ALERT_DELIVERY_RETENTION_DAYS) return MIN_ALERT_DELIVERY_RETENTION_DAYS;
+  if (n > MAX_ALERT_DELIVERY_RETENTION_DAYS) return MAX_ALERT_DELIVERY_RETENTION_DAYS;
+  return n;
 }
 
 /**
@@ -675,6 +718,8 @@ export interface PurgerAlertSettingsUpdate {
   consecutiveFailures?: number;
   extraRecipients?: string[];
   webhookUrls?: string[];
+  /** Task #1303 — retention window (days) for the per-URL delivery log. */
+  deliveryRetentionDays?: number;
 }
 
 export async function updatePurgerAlertSettings(
@@ -700,10 +745,23 @@ export async function updatePurgerAlertSettings(
         ? normalizeWebhookUrls(patch.webhookUrls)
         : cur.webhookUrls,
     signingSecret: cur.signingSecret,
+    deliveryRetentionDays:
+      patch.deliveryRetentionDays !== undefined
+        ? Number(patch.deliveryRetentionDays)
+        : cur.deliveryRetentionDays,
   };
 
   if (next.webhookUrls.length > 50) {
     throw new Error("webhookUrls cannot exceed 50 entries");
+  }
+  if (
+    !Number.isInteger(next.deliveryRetentionDays) ||
+    next.deliveryRetentionDays < MIN_ALERT_DELIVERY_RETENTION_DAYS ||
+    next.deliveryRetentionDays > MAX_ALERT_DELIVERY_RETENTION_DAYS
+  ) {
+    throw new Error(
+      `deliveryRetentionDays must be an integer between ${MIN_ALERT_DELIVERY_RETENTION_DAYS} and ${MAX_ALERT_DELIVERY_RETENTION_DAYS}`,
+    );
   }
 
   if (
@@ -728,6 +786,7 @@ export async function updatePurgerAlertSettings(
             alert_consecutive_failures = $3,
             alert_extra_recipients = $4::text[],
             alert_webhook_urls = $5::text[],
+            alert_delivery_retention_days = $6,
             updated_at = NOW()
       WHERE id = 1`,
     [
@@ -736,6 +795,7 @@ export async function updatePurgerAlertSettings(
       next.consecutiveFailures,
       next.extraRecipients,
       next.webhookUrls,
+      next.deliveryRetentionDays,
     ],
   );
   return await getPurgerAlertSettings();
@@ -2070,11 +2130,24 @@ export async function resendWebhookDelivery(
 }
 
 /**
- * Task #1332 — periodic prune of the per-delivery audit log so the
- * append-only table stays bounded over years of operation. Two knobs
- * (env-overridable) bound the table:
- *   - WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS (default 90)
- *   - WEBHOOK_PURGER_ALERT_DELIVERY_MAX_ROWS       (default 10000)
+ * Task #1332 + Task #1303 — periodic prune of the per-delivery audit
+ * log so the append-only table stays bounded over years of operation.
+ *
+ * Two retention sources are merged:
+ *   - The DB setting `webhook_purger_digest_settings.delivery_retention_days`
+ *     (default 30, configurable in the Administration panel — Task #1303).
+ *   - The env override WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS
+ *     (default 90 when no env is set) — Task #1332.
+ *
+ * When the env override is explicitly set it wins, otherwise the DB
+ * setting wins. A hard max-rows cap
+ * (WEBHOOK_PURGER_ALERT_DELIVERY_MAX_ROWS, default 10000) then bounds
+ * the table independent of age.
+ *
+ * Rows older than the cutoff are deleted, EXCEPT the latest success
+ * and latest error per URL — those are always preserved so the
+ * Administration panel can render last-success / last-error per URL
+ * even after long quiet periods.
  *
  * Best-effort — failures are logged and the next scheduler tick retries.
  */
@@ -2109,11 +2182,34 @@ export async function pruneOldWebhookDeliveries(
   };
   try {
     await ensureAlertDeliveryTable();
-    const days = readDeliveryRetentionDays();
+    // Env override wins when explicitly set (preserves the Task #1332
+    // ops contract). Otherwise the Administration-panel setting from
+    // `webhook_purger_digest_settings` drives retention (Task #1303).
+    const envRaw =
+      process.env["WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS"];
+    let days: number;
+    if (envRaw != null && envRaw !== "") {
+      days = readDeliveryRetentionDays();
+    } else {
+      try {
+        const settings = await getPurgerAlertSettings();
+        days = clampDeliveryRetentionDays(settings.deliveryRetentionDays);
+      } catch {
+        days = readDeliveryRetentionDays();
+      }
+    }
     const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    // Latest success + latest error per URL are preserved even if they
+    // fall outside the retention window, so the panel can still render
+    // last-success / last-error per URL after long quiet periods.
     const expired = await db.execute(sql`
       DELETE FROM webhook_purger_alert_delivery
        WHERE sent_at < ${cutoff.toISOString()}::timestamptz
+         AND id NOT IN (
+           SELECT DISTINCT ON (url, success) id
+             FROM webhook_purger_alert_delivery
+            ORDER BY url, success, sent_at DESC, id DESC
+         )
     `);
     stats.expiredRemoved = Number(
       (expired as unknown as { rowCount?: number | null }).rowCount ?? 0,

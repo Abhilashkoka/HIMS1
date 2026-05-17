@@ -275,6 +275,11 @@ describe("Task #1351 — pruneOldWebhookDeliveries honors env knobs", () => {
     delete process.env[MAX_ROWS_ENV];
   });
 
+  // All retention-test rows share a URL so the "preserve latest
+  // success+error per URL" rule in pruneOldWebhookDeliveries only
+  // preserves one error row per call — keeping the env-driven
+  // retention assertion meaningful. The cap test seeds separately and
+  // can use unique URLs (overflow ignores preservation).
   async function seedAuditRow(daysAgo: number, idx: number) {
     await pool.query(
       `INSERT INTO webhook_purger_alert_delivery
@@ -287,16 +292,31 @@ describe("Task #1351 — pruneOldWebhookDeliveries honors env knobs", () => {
     );
   }
 
+  async function seedSharedAuditRow(daysAgo: number) {
+    await pool.query(
+      `INSERT INTO webhook_purger_alert_delivery
+         (url, purger, kind, success, status_code, error,
+          signature, response_snippet, sent_at)
+       VALUES
+         ($1, 'delivery_body', 'stall', false, 500, 'HTTP 500: boom',
+          't=1,v1=aa', 'snippet', NOW() - ($2 || ' days')::interval)`,
+      [`http://127.0.0.1:0/${TAG}/prune-shared`, daysAgo],
+    );
+  }
+
   it("deletes rows older than WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS", async () => {
     process.env[RETENTION_ENV] = "7";
     process.env[MAX_ROWS_ENV] = "10000"; // out of the way
 
-    // 3 rows older than 7 days, 2 rows well within retention.
-    await seedAuditRow(30, 0);
-    await seedAuditRow(15, 1);
-    await seedAuditRow(8, 2);
-    await seedAuditRow(1, 3);
-    await seedAuditRow(0, 4);
+    // 3 rows older than 7 days, 2 rows well within retention. Rows
+    // share a URL so the "preserve latest error per URL" rule keeps
+    // exactly one ancient row (daysAgo=0, which is already within
+    // retention) without inflating the survivor count.
+    await seedSharedAuditRow(30);
+    await seedSharedAuditRow(15);
+    await seedSharedAuditRow(8);
+    await seedSharedAuditRow(1);
+    await seedSharedAuditRow(0);
 
     const stats = await pruneOldWebhookDeliveries();
     expect(stats.expiredRemoved).toBe(3);
@@ -304,8 +324,8 @@ describe("Task #1351 — pruneOldWebhookDeliveries honors env knobs", () => {
 
     const r = await pool.query(
       `SELECT COUNT(*)::int AS n FROM webhook_purger_alert_delivery
-        WHERE url LIKE $1`,
-      [`http://127.0.0.1:0/${TAG}/prune-%`],
+        WHERE url = $1`,
+      [`http://127.0.0.1:0/${TAG}/prune-shared`],
     );
     expect(Number((r.rows[0] as { n: number }).n)).toBe(2);
   });

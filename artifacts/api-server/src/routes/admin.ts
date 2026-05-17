@@ -1258,6 +1258,10 @@ const purgerAlertUpdateSchema = z.object({
     .array(z.string().url().max(2048).regex(/^https?:\/\//i))
     .max(50)
     .optional(),
+  // Task #1303 — retention window (days) for the per-URL webhook
+  // delivery log. Bounded so a typo can't either disable retention
+  // (0) or keep rows forever.
+  deliveryRetentionDays: z.number().int().min(1).max(365).optional(),
 }).strict();
 
 router.patch("/admin/webhook-purger-alert-settings", ...adminOnly, async (req, res) => {

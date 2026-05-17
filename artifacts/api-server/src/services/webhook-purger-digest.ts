@@ -928,8 +928,12 @@ export async function runPurgerSchedulerTick(): Promise<void> {
           `(expired=${pruned.expiredRemoved}, overflow=${pruned.overflowRemoved}).`,
       );
     }
-    // Task #1332 — keep the per-delivery audit log bounded too. Same
-    // best-effort semantics as the alert history prune above.
+    // Task #1332 + #1303 — keep the per-delivery audit log bounded.
+    // Two knobs apply: a retention window (configurable via the
+    // Administration UI or env override) and a hard max-rows cap. The
+    // latest success + latest error per URL are always preserved so
+    // the panel still shows useful history after long quiet periods.
+    // Best-effort: never throws.
     const prunedDel = await pruneOldWebhookDeliveries();
     if (prunedDel.expiredRemoved > 0 || prunedDel.overflowRemoved > 0) {
       console.log(

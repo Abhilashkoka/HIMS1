@@ -18,6 +18,7 @@ import {
   listPurgerAlertState,
   listWebhookDeliverySummaries,
   pruneOldAlertHistory,
+  pruneOldWebhookDeliveries,
   runPurgerAlertTest,
   tickPurgerAlerts,
   updatePurgerAlertSettings,
@@ -747,6 +748,73 @@ describe("pruneOldAlertHistory (Task #1311)", () => {
     } finally {
       delete process.env.WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS;
     }
+  });
+});
+
+describe("pruneOldWebhookDeliveries (Task #1303)", () => {
+  beforeEach(async () => {
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery`);
+  });
+
+  it("removes rows older than the configured retention window but keeps the latest success and latest error per URL", async () => {
+    await updatePurgerAlertSettings({ deliveryRetentionDays: 30 });
+    const now = new Date();
+    const old = (daysAgo: number) =>
+      new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000).toISOString();
+    const url = "https://hooks.example.com/1";
+    // 3 ancient successes, 2 ancient errors, plus 2 recent rows
+    const seeds: Array<[string, boolean, number, string]> = [
+      [url, true, 200, old(200)],
+      [url, true, 200, old(150)],
+      [url, true, 201, old(100)], // newest old success → must survive
+      [url, false, 500, old(180)],
+      [url, false, 502, old(120)], // newest old error → must survive
+      [url, true, 200, old(5)],     // recent → survives via cutoff
+      [url, false, 503, old(2)],    // recent → survives via cutoff
+    ];
+    for (const [u, ok, code, ts] of seeds) {
+      await db.execute(sql`
+        INSERT INTO webhook_purger_alert_delivery
+          (url, purger, kind, success, status_code, error, sent_at)
+        VALUES (${u}, 'delivery_body', 'stall', ${ok}, ${code}, NULL, ${ts}::timestamptz)
+      `);
+    }
+
+    const stats = await pruneOldWebhookDeliveries(now);
+    // Of the 5 ancient rows, the newest success and newest error per URL
+    // must be preserved → only 3 should be removed.
+    expect(stats.expiredRemoved).toBe(3);
+    expect(stats.overflowRemoved).toBe(0);
+
+    const after = await db.execute(sql`
+      SELECT success, status_code, sent_at
+        FROM webhook_purger_alert_delivery
+       WHERE url = ${url}
+       ORDER BY sent_at ASC
+    `);
+    const rows = (after.rows ?? []) as Array<{ success: boolean; status_code: number }>;
+    // 4 rows survive: preserved old success (201), preserved old error (502),
+    // recent success (200), recent error (503).
+    expect(rows.length).toBe(4);
+    const preservedOld = rows.find(r => r.status_code === 201);
+    const preservedOldErr = rows.find(r => r.status_code === 502);
+    expect(preservedOld?.success).toBe(true);
+    expect(preservedOldErr?.success).toBe(false);
+  });
+
+  it("rejects out-of-range deliveryRetentionDays via updatePurgerAlertSettings", async () => {
+    await expect(
+      updatePurgerAlertSettings({ deliveryRetentionDays: 0 }),
+    ).rejects.toThrow(/deliveryRetentionDays/);
+    await expect(
+      updatePurgerAlertSettings({ deliveryRetentionDays: 1000 }),
+    ).rejects.toThrow(/deliveryRetentionDays/);
+  });
+
+  it("round-trips deliveryRetentionDays via getPurgerAlertSettings", async () => {
+    await updatePurgerAlertSettings({ deliveryRetentionDays: 7 });
+    const s = await getPurgerAlertSettings();
+    expect(s.deliveryRetentionDays).toBe(7);
   });
 });
 
