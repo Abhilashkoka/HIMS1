@@ -1974,7 +1974,34 @@ interface WebhookDeliverySummary {
   lastErrorStatusCode: number | null;
   lastErrorMessage: string | null;
   lastAttemptAt: string | null;
+  /** Task #1355 — which formatted payload shape this URL will receive. */
+  provider?: "slack" | "teams" | "pagerduty" | "generic";
+  /** Task #1355 — PagerDuty URLs missing a routing_key fail every POST. */
+  pagerDutyRoutingKeyMissing?: boolean;
 }
+
+/** Task #1355 — small badge label + tone for each detected provider. */
+const WEBHOOK_PROVIDER_BADGE: Record<
+  NonNullable<WebhookDeliverySummary["provider"]>,
+  { label: string; className: string }
+> = {
+  slack: {
+    label: "Slack",
+    className: "text-violet-700 border-violet-300 bg-violet-50",
+  },
+  teams: {
+    label: "Teams",
+    className: "text-indigo-700 border-indigo-300 bg-indigo-50",
+  },
+  pagerduty: {
+    label: "PagerDuty",
+    className: "text-amber-800 border-amber-300 bg-amber-50",
+  },
+  generic: {
+    label: "Generic",
+    className: "text-slate-700 border-slate-300 bg-slate-50",
+  },
+};
 
 /** Task #1302 - trailing per-attempt log row for a single webhook URL. */
 interface WebhookDeliveryAttempt {
@@ -2984,7 +3011,7 @@ export function PurgerAlertTab() {
                       data-testid={`row-purger-alert-webhook-delivery-${d.url}`}
                     >
                       <td className="px-3 py-2 font-mono text-xs break-all max-w-[260px]">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           {failingNow ? (
                             <Badge variant="destructive" className="text-[10px]">
                               Failing
@@ -3001,6 +3028,20 @@ export function PurgerAlertTab() {
                               OK
                             </Badge>
                           )}
+                          {d.provider && WEBHOOK_PROVIDER_BADGE[d.provider] && (
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] ${WEBHOOK_PROVIDER_BADGE[d.provider].className}`}
+                              title={
+                                d.provider === "generic"
+                                  ? "POSTs the generic JSON payload — receiver must parse the fields manually."
+                                  : `Auto-formatted ${WEBHOOK_PROVIDER_BADGE[d.provider].label} payload.`
+                              }
+                              data-testid={`badge-purger-alert-webhook-provider-${d.url}`}
+                            >
+                              {WEBHOOK_PROVIDER_BADGE[d.provider].label}
+                            </Badge>
+                          )}
                           <button
                             type="button"
                             onClick={() => setHistoryUrl(d.url)}
@@ -3011,6 +3052,16 @@ export function PurgerAlertTab() {
                             {d.url}
                           </button>
                         </div>
+                        {d.pagerDutyRoutingKeyMissing && (
+                          <div
+                            className="mt-1 text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1"
+                            data-testid={`warning-purger-alert-pagerduty-routing-key-${d.url}`}
+                          >
+                            Missing PagerDuty <code>routing_key</code>. Append it as
+                            {" "}<code>?routing_key=&lt;integration-key&gt;</code> or
+                            {" "}<code>/v2/enqueue/&lt;integration-key&gt;</code> — POSTs will be rejected otherwise.
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-xs whitespace-nowrap">
                         {d.lastSuccessAt ? (

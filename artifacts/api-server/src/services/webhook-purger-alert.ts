@@ -1057,7 +1057,7 @@ const SEVERITY_COLOR_HEX = {
   healthy: "#2FA84F", // green
 } as const;
 
-function detectWebhookProvider(url: string): FormattedWebhookProvider {
+export function detectWebhookProvider(url: string): FormattedWebhookProvider {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1098,7 +1098,7 @@ function detectWebhookProvider(url: string): FormattedWebhookProvider {
  * the right failure mode (the per-URL delivery row will surface the
  * error to the admin so they can fix the URL).
  */
-function extractPagerDutyRoutingKey(url: string): string {
+export function extractPagerDutyRoutingKey(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1505,6 +1505,16 @@ export interface PurgerWebhookDeliverySummary {
   /** Most recent attempt of any outcome — useful so admins can spot
    *  URLs that haven't been exercised since they were added. */
   lastAttemptAt: string | null;
+  /** Task #1355 — which formatted payload shape this URL will receive,
+   *  derived from the same hostname detection used at POST time so the
+   *  Purger Alerts settings UI can render a "Slack" / "Teams" /
+   *  "PagerDuty" / "Generic" badge per row. */
+  provider: FormattedWebhookProvider;
+  /** Task #1355 — true only when `provider === "pagerduty"` AND the
+   *  URL is missing a `routing_key` (no query param, no path suffix).
+   *  PagerDuty will reject every POST in that state, so the UI surfaces
+   *  an inline warning before the next incident fires. */
+  pagerDutyRoutingKeyMissing: boolean;
 }
 
 interface DeliveryRowDb {
@@ -1568,6 +1578,9 @@ export async function listWebhookDeliverySummaries(
   }
   return urls.map((u) => {
     const slot = byUrl.get(u)!;
+    const provider = detectWebhookProvider(u);
+    const pagerDutyRoutingKeyMissing =
+      provider === "pagerduty" && extractPagerDutyRoutingKey(u) === "";
     return {
       url: u,
       lastSuccessAt: slot.lastSuccess ? toIso(slot.lastSuccess.sent_at) : null,
@@ -1576,6 +1589,8 @@ export async function listWebhookDeliverySummaries(
       lastErrorStatusCode: slot.lastError?.status_code ?? null,
       lastErrorMessage: slot.lastError?.error ?? null,
       lastAttemptAt: slot.lastAttempt ? toIso(slot.lastAttempt.sent_at) : null,
+      provider,
+      pagerDutyRoutingKeyMissing,
     };
   });
 }
