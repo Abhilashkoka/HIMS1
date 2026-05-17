@@ -33,7 +33,32 @@ vi.mock("@workspace/api-client-react", () => ({
 
 import { PurgeHistoryCsvExportButton } from "../pages/admin/WebhookSubscriptions";
 
-const TREND_KEY = ["public-api-webhook-purge-history"] as const;
+type PurgerEndpoint =
+  | "purge-history.csv"
+  | "shared-view-events/purge-history.csv";
+
+type Variant = {
+  label: string;
+  endpoint: PurgerEndpoint;
+  trendKey: readonly [string];
+  countPath: string;
+};
+
+const VARIANTS: ReadonlyArray<Variant> = [
+  {
+    label: "delivery-body purger",
+    endpoint: "purge-history.csv",
+    trendKey: ["public-api-webhook-purge-history"] as const,
+    countPath: "/public-api/webhooks/purge-history.count",
+  },
+  {
+    label: "shared-view-events purger",
+    endpoint: "shared-view-events/purge-history.csv",
+    trendKey: ["public-api-shared-view-events-purge-history"] as const,
+    countPath:
+      "/public-api/webhooks/shared-view-events/purge-history.count",
+  },
+];
 
 function makeClient() {
   return new QueryClient({
@@ -44,11 +69,11 @@ function makeClient() {
   });
 }
 
-function mountButton(qc: QueryClient) {
+function mountButton(qc: QueryClient, endpoint: PurgerEndpoint) {
   return render(
     <QueryClientProvider client={qc}>
       <PurgeHistoryCsvExportButton
-        endpoint="purge-history.csv"
+        endpoint={endpoint}
         filenamePrefix="purge-history"
         testIdPrefix="purger"
       />
@@ -100,177 +125,161 @@ function installFetchStub() {
   };
 }
 
-describe("Task #1331 — purger CSV export count auto-updates on a new tick", () => {
-  let originalFetch: typeof fetch;
+// Task #1331 / Task #1356 — pin the auto-refresh wiring for BOTH
+// PurgeHistoryCsvExportButton mounts. The component is rendered with
+// `endpoint="purge-history.csv"` (delivery-body purger, trend key
+// `public-api-webhook-purge-history`) and
+// `endpoint="shared-view-events/purge-history.csv"` (shared-view-events
+// purger, trend key `public-api-shared-view-events-purge-history`). A
+// rename of either trend key — or a missed branch in the
+// endpoint→count-route map — would silently break the popover's
+// "≈ N ticks" auto-refresh, so we run the same suite against both
+// variants.
+describe.each(VARIANTS)(
+  "Task #1331 — purger CSV export count auto-updates on a new tick ($label)",
+  ({ endpoint, trendKey, countPath }) => {
+    let originalFetch: typeof fetch;
 
-  beforeEach(() => {
-    originalFetch = globalThis.fetch;
-    // Avoid stale localStorage across tests.
-    try {
-      window.localStorage.clear();
-    } catch {
-      /* ignore */
-    }
-  });
-
-  afterEach(() => {
-    cleanup();
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  it("re-fetches the count when a fresh tick appears in the trend-chart query cache", async () => {
-    const qc = makeClient();
-    // Seed the trend-chart cache with an initial tick so the popover's
-    // baseline ref starts at this timestamp on open.
-    qc.setQueryData(TREND_KEY, {
-      runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
+    beforeEach(() => {
+      originalFetch = globalThis.fetch;
+      // Avoid stale localStorage across tests.
+      try {
+        window.localStorage.clear();
+      } catch {
+        /* ignore */
+      }
     });
 
-    const stub = installFetchStub();
-    stub.enqueue("/public-api/webhooks/purge-history.count", {
-      count: 5,
-      cap: 1000,
+    afterEach(() => {
+      cleanup();
+      globalThis.fetch = originalFetch;
+      vi.restoreAllMocks();
+      vi.useRealTimers();
     });
 
-    const { getByTestId, findByTestId } = mountButton(qc);
-
-    // Open the popover — this enables the count query.
-    fireEvent.click(getByTestId("button-purger-export-csv"));
-
-    // Initial preview reflects the first response.
-    await waitFor(() => {
-      expect(getByTestId("text-purger-export-count").textContent).toMatch(
-        /≈ 5 ticks/,
-      );
-    });
-    const initialCalls = stub.countCalls(
-      "/public-api/webhooks/purge-history.count",
-    );
-    expect(initialCalls).toBeGreaterThanOrEqual(1);
-
-    // Queue the post-tick response and simulate a new tick landing in
-    // the trend cache (this is exactly what the parent's refetchInterval
-    // would do when a fresh purger run is observed).
-    stub.enqueue("/public-api/webhooks/purge-history.count", {
-      count: 7,
-      cap: 1000,
-    });
-    act(() => {
-      qc.setQueryData(TREND_KEY, {
-        runs: [
-          { ranAt: "2026-01-02T00:00:00.000Z" },
-          { ranAt: "2026-01-01T00:00:00.000Z" },
-        ],
-      });
-    });
-
-    // The effect must invalidate the count cache and trigger a refetch.
-    await waitFor(() => {
-      expect(
-        stub.countCalls("/public-api/webhooks/purge-history.count"),
-      ).toBeGreaterThan(initialCalls);
-    });
-    await findByTestId("text-purger-export-count");
-    await waitFor(() => {
-      expect(getByTestId("text-purger-export-count").textContent).toMatch(
-        /≈ 7 ticks/,
-      );
-    });
-  });
-
-  it("does not re-fetch when the trend cache updates with the same latest tick", async () => {
-    const qc = makeClient();
-    qc.setQueryData(TREND_KEY, {
-      runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
-    });
-    const stub = installFetchStub();
-    stub.enqueue("/public-api/webhooks/purge-history.count", {
-      count: 3,
-      cap: 1000,
-    });
-
-    const { getByTestId } = mountButton(qc);
-    fireEvent.click(getByTestId("button-purger-export-csv"));
-
-    await waitFor(() => {
-      expect(getByTestId("text-purger-export-count").textContent).toMatch(
-        /≈ 3 ticks/,
-      );
-    });
-    const before = stub.countCalls(
-      "/public-api/webhooks/purge-history.count",
-    );
-
-    // Same `ranAt` — should be a no-op for the count subscription.
-    act(() => {
-      qc.setQueryData(TREND_KEY, {
+    it("re-fetches the count when a fresh tick appears in the trend-chart query cache", async () => {
+      const qc = makeClient();
+      // Seed the trend-chart cache with an initial tick so the popover's
+      // baseline ref starts at this timestamp on open.
+      qc.setQueryData(trendKey, {
         runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
       });
+
+      const stub = installFetchStub();
+      stub.enqueue(countPath, { count: 5, cap: 1000 });
+
+      const { getByTestId, findByTestId } = mountButton(qc, endpoint);
+
+      // Open the popover — this enables the count query.
+      fireEvent.click(getByTestId("button-purger-export-csv"));
+
+      // Initial preview reflects the first response.
+      await waitFor(() => {
+        expect(getByTestId("text-purger-export-count").textContent).toMatch(
+          /≈ 5 ticks/,
+        );
+      });
+      const initialCalls = stub.countCalls(countPath);
+      expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+      // Queue the post-tick response and simulate a new tick landing in
+      // the trend cache (this is exactly what the parent's refetchInterval
+      // would do when a fresh purger run is observed).
+      stub.enqueue(countPath, { count: 7, cap: 1000 });
+      act(() => {
+        qc.setQueryData(trendKey, {
+          runs: [
+            { ranAt: "2026-01-02T00:00:00.000Z" },
+            { ranAt: "2026-01-01T00:00:00.000Z" },
+          ],
+        });
+      });
+
+      // The effect must invalidate the count cache and trigger a refetch.
+      await waitFor(() => {
+        expect(stub.countCalls(countPath)).toBeGreaterThan(initialCalls);
+      });
+      await findByTestId("text-purger-export-count");
+      await waitFor(() => {
+        expect(getByTestId("text-purger-export-count").textContent).toMatch(
+          /≈ 7 ticks/,
+        );
+      });
     });
 
-    // Give react-query a tick to propagate; we expect no additional
-    // fetch since the latest tick hasn't moved.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(
-      stub.countCalls("/public-api/webhooks/purge-history.count"),
-    ).toBe(before);
-  });
+    it("does not re-fetch when the trend cache updates with the same latest tick", async () => {
+      const qc = makeClient();
+      qc.setQueryData(trendKey, {
+        runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
+      });
+      const stub = installFetchStub();
+      stub.enqueue(countPath, { count: 3, cap: 1000 });
 
-  it("still debounces custom-range typing (no fetch storm per keystroke)", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const qc = makeClient();
-    qc.setQueryData(TREND_KEY, {
-      runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
-    });
-    const stub = installFetchStub();
-    stub.enqueue("/public-api/webhooks/purge-history.count", {
-      count: 1,
-      cap: 1000,
+      const { getByTestId } = mountButton(qc, endpoint);
+      fireEvent.click(getByTestId("button-purger-export-csv"));
+
+      await waitFor(() => {
+        expect(getByTestId("text-purger-export-count").textContent).toMatch(
+          /≈ 3 ticks/,
+        );
+      });
+      const before = stub.countCalls(countPath);
+
+      // Same `ranAt` — should be a no-op for the count subscription.
+      act(() => {
+        qc.setQueryData(trendKey, {
+          runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
+        });
+      });
+
+      // Give react-query a tick to propagate; we expect no additional
+      // fetch since the latest tick hasn't moved.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(stub.countCalls(countPath)).toBe(before);
     });
 
-    const { getByTestId } = mountButton(qc);
-    fireEvent.click(getByTestId("button-purger-export-csv"));
+    it("still debounces custom-range typing (no fetch storm per keystroke)", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const qc = makeClient();
+      qc.setQueryData(trendKey, {
+        runs: [{ ranAt: "2026-01-01T00:00:00.000Z" }],
+      });
+      const stub = installFetchStub();
+      stub.enqueue(countPath, { count: 1, cap: 1000 });
 
-    await waitFor(() => {
-      expect(getByTestId("text-purger-export-count").textContent).toMatch(
-        /≈ 1 tick/,
-      );
-    });
-    const baseline = stub.countCalls(
-      "/public-api/webhooks/purge-history.count",
-    );
+      const { getByTestId } = mountButton(qc, endpoint);
+      fireEvent.click(getByTestId("button-purger-export-csv"));
 
-    // Type three custom-range "from" dates rapid-fire. Without the 250ms
-    // debounce, each keystroke would re-key the count query and fire a
-    // fresh request. With it, only the final value should fetch.
-    const fromInput = getByTestId("input-purger-from") as HTMLInputElement;
-    fireEvent.change(fromInput, { target: { value: "2025-12-01" } });
-    fireEvent.change(fromInput, { target: { value: "2025-12-15" } });
-    fireEvent.change(fromInput, { target: { value: "2025-12-31" } });
+      await waitFor(() => {
+        expect(getByTestId("text-purger-export-count").textContent).toMatch(
+          /≈ 1 tick/,
+        );
+      });
+      const baseline = stub.countCalls(countPath);
 
-    // Less than the 250ms debounce — still no extra fetch.
-    await act(async () => {
-      vi.advanceTimersByTime(100);
-    });
-    expect(
-      stub.countCalls("/public-api/webhooks/purge-history.count"),
-    ).toBe(baseline);
+      // Type three custom-range "from" dates rapid-fire. Without the 250ms
+      // debounce, each keystroke would re-key the count query and fire a
+      // fresh request. With it, only the final value should fetch.
+      const fromInput = getByTestId("input-purger-from") as HTMLInputElement;
+      fireEvent.change(fromInput, { target: { value: "2025-12-01" } });
+      fireEvent.change(fromInput, { target: { value: "2025-12-15" } });
+      fireEvent.change(fromInput, { target: { value: "2025-12-31" } });
 
-    // Past the debounce — exactly one additional fetch (for the final
-    // value), not three.
-    stub.enqueue("/public-api/webhooks/purge-history.count", {
-      count: 9,
-      cap: 1000,
+      // Less than the 250ms debounce — still no extra fetch.
+      await act(async () => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(stub.countCalls(countPath)).toBe(baseline);
+
+      // Past the debounce — exactly one additional fetch (for the final
+      // value), not three.
+      stub.enqueue(countPath, { count: 9, cap: 1000 });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      await waitFor(() => {
+        expect(stub.countCalls(countPath)).toBe(baseline + 1);
+      });
     });
-    await act(async () => {
-      vi.advanceTimersByTime(300);
-    });
-    await waitFor(() => {
-      expect(
-        stub.countCalls("/public-api/webhooks/purge-history.count"),
-      ).toBe(baseline + 1);
-    });
-  });
-});
+  },
+);
