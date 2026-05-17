@@ -273,42 +273,33 @@ export default function Login() {
           <div className="mt-6 pt-6 border-t">
             <p className="text-xs text-muted-foreground text-center mb-3">{t("auth.demoCredentials")}</p>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Admin (All Branches)</p>
-                <p className="text-muted-foreground">admin / admin123</p>
-              </div>
-              <div className="bg-emerald-50 rounded p-2 border border-emerald-200">
-                <p className="font-medium text-emerald-800">Branch Admin · North Wing</p>
-                <p className="text-emerald-700">branch.admin / admin123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Doctor</p>
-                <p className="text-muted-foreground">dr.sharma / doctor123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Receptionist</p>
-                <p className="text-muted-foreground">reception.raj / reception123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Lab Tech</p>
-                <p className="text-muted-foreground">lab.anita / lab123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Store Keeper</p>
-                <p className="text-muted-foreground">store.mohan / store123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Pharmacist</p>
-                <p className="text-muted-foreground">pharma.vikram / pharma123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Nurse</p>
-                <p className="text-muted-foreground">nurse.priya / nurse123</p>
-              </div>
-              <div className="bg-gray-50 rounded p-2">
-                <p className="font-medium">Accountant</p>
-                <p className="text-muted-foreground">acc.deepa / acc123</p>
-              </div>
+              {[
+                { label: "Admin (All Branches)", u: "admin", p: "admin123" },
+                { label: "Branch Admin · North Wing", u: "branch.admin", p: "admin123", accent: true },
+                { label: "Doctor", u: "dr.sharma", p: "doctor123" },
+                { label: "Receptionist", u: "reception.raj", p: "reception123" },
+                { label: "Lab Tech", u: "lab.anita", p: "lab123" },
+                { label: "Store Keeper", u: "store.mohan", p: "store123" },
+                { label: "Pharmacist", u: "pharma.vikram", p: "pharma123" },
+                { label: "Nurse", u: "nurse.priya", p: "nurse123" },
+                { label: "Accountant", u: "acc.deepa", p: "acc123" },
+              ].map(c => (
+                <button
+                  key={c.u}
+                  type="button"
+                  onClick={() => { setUsername(c.u); setPassword(c.p); }}
+                  data-testid={`demo-cred-${c.u}`}
+                  aria-label={`Fill credentials for ${c.label}`}
+                  className={`rounded p-2 text-left transition-colors ${
+                    c.accent
+                      ? "bg-emerald-50 border border-emerald-200 hover:bg-emerald-100"
+                      : "bg-gray-50 hover:bg-gray-100"
+                  }`}
+                >
+                  <p className={`font-medium ${c.accent ? "text-emerald-800" : ""}`}>{c.label}</p>
+                  <p className={c.accent ? "text-emerald-700" : "text-muted-foreground"}>{c.u} / {c.p}</p>
+                </button>
+              ))}
             </div>
 
             <div className="mt-3 pt-3 border-t border-dashed">
