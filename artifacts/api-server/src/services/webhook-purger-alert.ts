@@ -1045,7 +1045,12 @@ const WEBHOOK_TIMEOUT_MS = 5_000;
  * Both formatted shapes are POSTed as `application/json`, which is what
  * Slack and Teams incoming webhooks expect.
  */
-export type FormattedWebhookProvider = "slack" | "teams" | "pagerduty" | "generic";
+export type FormattedWebhookProvider =
+  | "slack"
+  | "teams"
+  | "pagerduty"
+  | "opsgenie"
+  | "generic";
 
 export interface FormattedWebhookBody {
   provider: FormattedWebhookProvider;
@@ -1086,7 +1091,93 @@ export function detectWebhookProvider(url: string): FormattedWebhookProvider {
       return "pagerduty";
     }
   }
+  // Opsgenie Alert API — both the global and EU endpoints. Admins paste
+  // their integration's `/v2/alerts` URL (the create-alert endpoint),
+  // along with the API key carried separately as an Authorization
+  // header by the receiving Opsgenie integration. We only emit the
+  // shaped body — auth headers stay the responsibility of the receiver
+  // (Opsgenie supports per-integration tokens, so the URL alone is
+  // enough to identify the destination).
+  if (host === "api.opsgenie.com" || host === "api.eu.opsgenie.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path === "/v2/alerts" || path.startsWith("/v2/alerts/")) {
+      return "opsgenie";
+    }
+  }
   return "generic";
+}
+
+/** Map our internal alert kind to an Opsgenie priority. Stall is the
+ *  loudest (P1) so on-call gets paged immediately; consecutive-failure
+ *  spirals are P2; recoveries close at P5 (informational). */
+function opsgeniePriority(
+  payload: PurgerAlertWebhookPayload,
+): "P1" | "P2" | "P3" | "P5" {
+  if (payload.status === "healthy") return "P5";
+  if (payload.kind === "stall") return "P1";
+  if (payload.kind === "consecutive_failures") return "P2";
+  return "P3";
+}
+
+function opsgenieAlias(payload: PurgerAlertWebhookPayload): string {
+  // Test posts get their own alias so a synthetic incident never
+  // clobbers (or auto-closes) a real ongoing alert.
+  return payload.test
+    ? `hims-purger-${payload.purger}-test`
+    : `hims-purger-${payload.purger}`;
+}
+
+function buildOpsgenieBody(payload: PurgerAlertWebhookPayload): unknown {
+  let source = "hims";
+  try {
+    source = new URL(payload.dashboardUrl).hostname || "hims";
+  } catch {
+    // dashboardUrl can be relative in degraded environments.
+  }
+  const alias = opsgenieAlias(payload);
+  if (payload.status === "healthy") {
+    // Recovery transition — POST a `close` action keyed by the same
+    // alias as the original alert so Opsgenie closes the existing
+    // incident instead of opening a new one. Mirrors the PagerDuty
+    // `event_action: resolve` pattern above.
+    return {
+      action: "close",
+      alias,
+      source,
+      note: payload.message,
+      user: "HIMS Purger Alerts",
+    };
+  }
+  const summary = payload.test
+    ? `[TEST] ${payload.purgerLabel} — ${payload.message}`
+    : `${payload.purgerLabel} — ${payload.message}`;
+  // Opsgenie caps `message` at 130 chars — anything longer goes in
+  // `description` instead.
+  const message = summary.length > 130 ? `${summary.slice(0, 127)}...` : summary;
+  return {
+    message,
+    alias,
+    description: payload.message,
+    priority: opsgeniePriority(payload),
+    source,
+    tags: [
+      "hims",
+      "webhook-purger",
+      payload.purger,
+      payload.kind,
+      ...(payload.test ? ["test"] : []),
+    ],
+    details: {
+      purger: payload.purger,
+      purgerLabel: payload.purgerLabel,
+      kind: payload.kind,
+      status: payload.status,
+      since: payload.since,
+      dashboardUrl: payload.dashboardUrl,
+      test: !!payload.test,
+    },
+    entity: payload.purger,
+  };
 }
 
 /**
@@ -1284,6 +1375,9 @@ export function formatPurgerAlertWebhookBody(
   }
   if (provider === "pagerduty") {
     return { provider, body: buildPagerDutyBody(url, payload) };
+  }
+  if (provider === "opsgenie") {
+    return { provider, body: buildOpsgenieBody(payload) };
   }
   return { provider, body: payload };
 }

@@ -430,4 +430,133 @@ describe("formatPurgerAlertWebhookBody", () => {
     expect(out.provider).toBe("generic");
     expect(out.body).toBe(alertPayload);
   });
+
+  it("emits an Opsgenie create-alert payload for api.opsgenie.com URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      alertPayload,
+    );
+    expect(out.provider).toBe("opsgenie");
+    const body = out.body as {
+      message: string;
+      alias: string;
+      description: string;
+      priority: string;
+      source: string;
+      tags: string[];
+      details: Record<string, unknown>;
+      entity: string;
+    };
+    expect(body.message).toContain("Delivery-body purger");
+    expect(body.message).toContain(alertPayload.message);
+    expect(body.alias).toBe("hims-purger-delivery_body");
+    expect(body.description).toBe(alertPayload.message);
+    // stall → P1 so on-call gets paged immediately.
+    expect(body.priority).toBe("P1");
+    expect(body.source).toBe("example.com");
+    expect(body.tags).toEqual(
+      expect.arrayContaining(["hims", "webhook-purger", "delivery_body", "stall"]),
+    );
+    expect(body.tags).not.toContain("test");
+    expect(body.details.purgerLabel).toBe("Delivery-body purger");
+    expect(body.details.since).toBe(alertPayload.since);
+    expect(body.details.dashboardUrl).toBe(alertPayload.dashboardUrl);
+    expect(body.details.test).toBe(false);
+    expect(body.entity).toBe("delivery_body");
+  });
+
+  it("uses P2 priority for Opsgenie consecutive_failures alerts", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      { ...alertPayload, kind: "consecutive_failures" },
+    );
+    const body = out.body as { priority: string };
+    expect(body.priority).toBe("P2");
+  });
+
+  it("emits a close action with the matching alias for Opsgenie recoveries", () => {
+    const triggered = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      { ...alertPayload, purger: "shared_view_events" },
+    );
+    const resolved = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      recoveryPayload,
+    );
+    expect(resolved.provider).toBe("opsgenie");
+    const tBody = triggered.body as { alias: string };
+    const rBody = resolved.body as {
+      action: string;
+      alias: string;
+      source: string;
+      note: string;
+      user: string;
+      message?: unknown;
+    };
+    expect(rBody.action).toBe("close");
+    expect(rBody.alias).toBe(tBody.alias);
+    expect(rBody.alias).toBe("hims-purger-shared_view_events");
+    expect(rBody.note).toBe(recoveryPayload.message);
+    expect(rBody.source).toBe("example.com");
+    expect(rBody.user).toBe("HIMS Purger Alerts");
+    // Close payloads must NOT carry a `message` field — that would
+    // trigger a new alert instead of closing the existing one.
+    expect(rBody.message).toBeUndefined();
+  });
+
+  it("detects the EU Opsgenie endpoint", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.eu.opsgenie.com/v2/alerts",
+      alertPayload,
+    );
+    expect(out.provider).toBe("opsgenie");
+  });
+
+  it("marks Opsgenie test posts with a [TEST] prefix and separate alias", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      { ...alertPayload, test: true },
+    );
+    const body = out.body as {
+      message: string;
+      alias: string;
+      tags: string[];
+      details: { test: boolean };
+    };
+    expect(body.alias).toBe("hims-purger-delivery_body-test");
+    expect(body.message.startsWith("[TEST]")).toBe(true);
+    expect(body.tags).toContain("test");
+    expect(body.details.test).toBe(true);
+  });
+
+  it("truncates the Opsgenie message to fit the 130 char limit", () => {
+    const longMessage = "x".repeat(500);
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts",
+      { ...alertPayload, message: longMessage },
+    );
+    const body = out.body as { message: string; description: string };
+    expect(body.message.length).toBeLessThanOrEqual(130);
+    expect(body.message.endsWith("...")).toBe(true);
+    // Full text is preserved in description for the on-call reader.
+    expect(body.description).toBe(longMessage);
+  });
+
+  it("treats other opsgenie.com paths as generic (only /v2/alerts is supported)", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v1/json/integration",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
+
+  it("does not match prefix-shaped Opsgenie paths like /v2/alerts-foo", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://api.opsgenie.com/v2/alerts-foo",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
 });
