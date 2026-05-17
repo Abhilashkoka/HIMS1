@@ -843,4 +843,60 @@ describe("runPurgerSchedulerTick", () => {
     expect(dbState?.state).toBe("alerting");
     expect(sentMail.mock.calls.length).toBeGreaterThan(0);
   });
+
+  it("invokes pruneOldWebhookDeliveries so the delivery audit log gets trimmed (Task #1346)", async () => {
+    // Regression for Task #1303 wiring: the scheduler tick must call
+    // pruneOldWebhookDeliveries on every run, not just exercise the
+    // alert evaluator. A future refactor could silently drop the call;
+    // this test catches that by seeding rows the prune *should* delete
+    // and asserting they are gone after a single tick.
+    await updatePurgerAlertSettings({ deliveryRetentionDays: 30 });
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery`);
+
+    const url = `https://hooks.example.com/${TAG}/scheduler-prune`;
+    const daysAgoIso = (d: number) =>
+      new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
+
+    // Old rows (outside the 30-day retention window) + one recent row.
+    // Within the expired set, the prune preserves the latest success AND
+    // the latest error per URL, so only the *older* old success and the
+    // *older* old error are eligible for deletion. Distinct status codes
+    // let us identify each row in the assertion below.
+    const seeds: Array<[boolean, number, number]> = [
+      [true,  200, 200], // oldest old success → must be pruned
+      [true,  201, 100], // newest old success → preserved (latest success per URL)
+      [false, 500, 180], // oldest old error   → must be pruned
+      [false, 502, 120], // newest old error   → preserved (latest error per URL)
+      [true,  202, 1],   // recent             → preserved (inside retention window)
+    ];
+    for (const [ok, code, days] of seeds) {
+      await db.execute(sql`
+        INSERT INTO webhook_purger_alert_delivery
+          (url, purger, kind, success, status_code, error, sent_at)
+        VALUES (${url}, 'delivery_body', 'stall', ${ok}, ${code}, NULL,
+                ${daysAgoIso(days)}::timestamptz)
+      `);
+    }
+
+    await runPurgerSchedulerTick();
+
+    const after = await db.execute(sql`
+      SELECT status_code FROM webhook_purger_alert_delivery
+       WHERE url = ${url}
+       ORDER BY sent_at ASC
+    `);
+    const codes = (after.rows ?? []).map(
+      (r) => Number((r as { status_code: number | string }).status_code),
+    );
+    // Proof the prune actually ran from inside the tick: the oldest old
+    // success (200) and oldest old error (500) are gone, while the
+    // latest old success (201), latest old error (502), and the recent
+    // row (202) all survive.
+    expect(codes).not.toContain(200);
+    expect(codes).not.toContain(500);
+    expect(codes).toContain(201);
+    expect(codes).toContain(502);
+    expect(codes).toContain(202);
+    expect(codes.length).toBe(3);
+  });
 });
