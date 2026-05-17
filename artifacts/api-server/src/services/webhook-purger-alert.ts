@@ -368,6 +368,19 @@ function ensureAlertDeliveryTable(): Promise<void> {
         ALTER TABLE webhook_purger_alert_delivery
           ADD COLUMN IF NOT EXISTS response_snippet TEXT
       `);
+      // Task #1349 — persist the JSON payload we POSTed so admins can
+      // "Resend" a failed delivery from the audit log. The original
+      // payload (purger label, kind, message, since, dashboardUrl, …)
+      // is required to re-POST the same body to the same URL with a
+      // fresh signature/timestamp. Stored as TEXT (the exact bytes we
+      // serialized) so we can re-send them verbatim without re-running
+      // the provider-specific formatter. Added IF NOT EXISTS so older
+      // rows simply have NULL and the resend endpoint rejects them
+      // with a clear "legacy row, no payload" message.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_alert_delivery
+          ADD COLUMN IF NOT EXISTS request_body TEXT
+      `);
       // Index by sent_at so the audit log can paginate efficiently
       // across all URLs (the per-URL index above only helps the
       // last-success/last-error summary query).
@@ -1508,17 +1521,26 @@ async function recordWebhookDelivery(
   kind: PurgerAlertWebhookPayload["kind"] | "test",
   result: PurgerWebhookPostResult,
   sentAt: Date,
+  /** Task #1349 — JSON payload we attempted to POST (already-serialized
+   *  string). Persisted so a failed row can be "resent" later with a
+   *  fresh signature/timestamp. */
+  requestBody?: PurgerAlertWebhookPayload | null,
 ): Promise<void> {
   try {
     await ensureAlertDeliveryTable();
+    const requestBodyJson =
+      requestBody === undefined || requestBody === null
+        ? null
+        : JSON.stringify(requestBody);
     await db.execute(sql`
       INSERT INTO webhook_purger_alert_delivery
         (url, purger, kind, success, status_code, error,
-         signature, response_snippet, sent_at)
+         signature, response_snippet, request_body, sent_at)
       VALUES
         (${url}, ${purger}, ${kind}, ${result.ok},
          ${result.statusCode}, ${result.error},
          ${result.signature}, ${result.responseSnippet},
+         ${requestBodyJson},
          ${sentAt.toISOString()}::timestamptz)
     `);
   } catch {
@@ -1576,6 +1598,9 @@ async function sendToWebhooks(
           responseSnippet: r.responseSnippet,
         },
           recordCtx.sentAt,
+          // Task #1349 — persist the JSON payload so a failed row can
+          // be re-POSTed verbatim from the audit log later.
+          payload,
         ),
       ),
     );
@@ -1895,6 +1920,153 @@ export async function listWebhookAlertDeliveries(
     windowAttempts,
     windowFailures,
   };
+}
+
+/**
+ * Task #1349 — resend a single failed webhook delivery from the audit
+ * log. Admins click "Resend" on a failed row in the Administration →
+ * Webhook Purger Alerts panel to recover from a downstream outage
+ * without waiting for the next scheduler tick.
+ *
+ * Behaviour:
+ *   - The original row must exist, must be a failure (success=false),
+ *     and must have a persisted request body (rows from before this
+ *     task shipped will be NULL and produce a clear error).
+ *   - The original JSON payload is re-POSTed to the original URL with
+ *     a fresh signature/timestamp (the current signing secret is used,
+ *     so a rotated secret applies to the resend automatically).
+ *   - A NEW audit row is appended for the resend attempt — the
+ *     original row is left untouched so the history of "we tried, it
+ *     failed, then we resent" is preserved.
+ *   - The resend row's `kind` matches the original row's `kind` so
+ *     filters and metrics keep their existing meaning.
+ */
+export type ResendDeliveryFailure =
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "not_failed" }
+  | { ok: false; reason: "no_payload" }
+  | { ok: false; reason: "no_signing_secret" };
+
+export interface ResendDeliverySuccess {
+  ok: true;
+  /** Newly-appended audit row for the resend attempt. */
+  delivery: PurgerWebhookDeliveryAuditRow;
+}
+
+export type ResendDeliveryResult =
+  | ResendDeliverySuccess
+  | ResendDeliveryFailure;
+
+export async function resendWebhookDelivery(
+  id: number,
+): Promise<ResendDeliveryResult> {
+  await ensureAlertDeliveryTable();
+  const r = await db.execute(sql`
+    SELECT id, url, purger, kind, success, request_body
+      FROM webhook_purger_alert_delivery
+     WHERE id = ${id}
+     LIMIT 1
+  `);
+  const row = r.rows[0] as
+    | {
+        id: number | string;
+        url: string;
+        purger: string;
+        kind: string;
+        success: boolean;
+        request_body: string | null;
+      }
+    | undefined;
+  if (!row) return { ok: false, reason: "not_found" };
+  if (row.success) return { ok: false, reason: "not_failed" };
+  if (!row.request_body) return { ok: false, reason: "no_payload" };
+
+  let payload: PurgerAlertWebhookPayload;
+  try {
+    payload = JSON.parse(row.request_body) as PurgerAlertWebhookPayload;
+  } catch {
+    return { ok: false, reason: "no_payload" };
+  }
+
+  const settings = await getPurgerAlertSettings();
+  const signingSecret = settings.signingSecret;
+  if (!signingSecret) return { ok: false, reason: "no_signing_secret" };
+
+  const purger: PurgerType =
+    row.purger === "shared_view_events" || row.purger === "filter_rescue"
+      ? row.purger
+      : "delivery_body";
+  const kind: PurgerAlertWebhookPayload["kind"] | "test" =
+    row.kind === "recovery" ||
+    row.kind === "consecutive_failures" ||
+    row.kind === "test"
+      ? (row.kind as PurgerAlertWebhookPayload["kind"] | "test")
+      : "stall";
+
+  const sentAt = new Date();
+  const result = await postPurgerAlertWebhook(
+    row.url,
+    payload,
+    signingSecret,
+  );
+  await recordWebhookDelivery(
+    row.url,
+    purger,
+    kind,
+    result,
+    sentAt,
+    payload,
+  );
+
+  // Return the freshly-appended row so the UI can render the new entry
+  // immediately without a second round-trip. We fetch by (url, sent_at)
+  // to pick up the autogenerated id/serial.
+  const inserted = await db.execute(sql`
+    SELECT id, url, purger, kind, success, status_code, signature,
+           response_snippet, error, sent_at
+      FROM webhook_purger_alert_delivery
+     WHERE url = ${row.url}
+       AND sent_at = ${sentAt.toISOString()}::timestamptz
+     ORDER BY id DESC
+     LIMIT 1
+  `);
+  const ins = inserted.rows[0] as unknown as DeliveryAuditRowDb | undefined;
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  const delivery: PurgerWebhookDeliveryAuditRow = ins
+    ? {
+        id: Number(ins.id),
+        url: ins.url,
+        purger,
+        kind:
+          ins.kind === "recovery" ||
+          ins.kind === "consecutive_failures" ||
+          ins.kind === "test"
+            ? (ins.kind as PurgerWebhookDeliveryAuditRow["kind"])
+            : "stall",
+        success: !!ins.success,
+        statusCode: ins.status_code === null ? null : Number(ins.status_code),
+        signature: ins.signature ?? null,
+        responseSnippet: ins.response_snippet ?? null,
+        error: ins.error ?? null,
+        sentAt: toIso(ins.sent_at),
+      }
+    : {
+        id: 0,
+        url: row.url,
+        purger,
+        kind:
+          kind === "test" || kind === "recovery" || kind === "consecutive_failures"
+            ? kind
+            : "stall",
+        success: result.ok,
+        statusCode: result.statusCode,
+        signature: result.signature,
+        responseSnippet: result.responseSnippet,
+        error: result.error,
+        sentAt: sentAt.toISOString(),
+      };
+  return { ok: true, delivery };
 }
 
 /**

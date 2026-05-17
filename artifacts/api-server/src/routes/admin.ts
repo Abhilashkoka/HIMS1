@@ -40,6 +40,7 @@ import {
   listWebhookDeliverySummaries,
   listWebhookAlertDeliveries,
   listPurgerAlertHistory,
+  resendWebhookDelivery,
 } from "../services/webhook-purger-alert";
 import {
   getStallCountAlertSettings,
@@ -1494,6 +1495,55 @@ router.get(
       }
       res.end();
     } catch (err) { dbError(res, err); }
+  },
+);
+
+// Task #1349 — resend a single failed webhook delivery from the audit
+// log. Admins click "Resend" on a failed row in the Administration →
+// Webhook Purger Alerts panel to recover from a downstream outage
+// without waiting for the next scheduler tick. The original row is
+// untouched; a fresh audit row is appended for the resend attempt and
+// returned in the response so the UI can render it immediately.
+router.post(
+  "/admin/webhook-purger-alert-deliveries/:id/resend",
+  ...adminOnly,
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid delivery id" });
+      return;
+    }
+    try {
+      const result = await resendWebhookDelivery(id);
+      if (result.ok) {
+        res.json({ ok: true, delivery: result.delivery });
+        return;
+      }
+      const messages: Record<string, { status: number; message: string }> = {
+        not_found: { status: 404, message: "Delivery not found." },
+        not_failed: {
+          status: 409,
+          message: "Only failed deliveries can be resent.",
+        },
+        no_payload: {
+          status: 409,
+          message:
+            "This delivery has no stored payload (recorded before resend was supported).",
+        },
+        no_signing_secret: {
+          status: 409,
+          message:
+            "No signing secret is configured — rotate or set one before resending.",
+        },
+      };
+      const m = messages[result.reason] ?? {
+        status: 500,
+        message: "Resend failed.",
+      };
+      res.status(m.status).json({ error: m.message, reason: result.reason });
+    } catch (err) {
+      dbError(res, err);
+    }
   },
 );
 

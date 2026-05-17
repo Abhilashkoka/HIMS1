@@ -2334,6 +2334,7 @@ interface PurgerAlertDeliveryPage {
 
 function PurgerAlertDeliveriesTable() {
   const { toast } = useToast();
+  const qc = useQueryClient();
   const [purgerFilter, setPurgerFilter] = useState<string>("all");
   const [successFilter, setSuccessFilter] = useState<string>("all");
 
@@ -2354,6 +2355,50 @@ function PurgerAlertDeliveriesTable() {
     },
     refetchInterval: 60_000,
     retry: false,
+  });
+
+  // Task #1349 — re-POST a failed delivery's original payload to its
+  // URL with a fresh signature/timestamp. Backend appends a new audit
+  // row for the attempt, so we invalidate the deliveries query to pull
+  // the resend row into view.
+  const resend = useMutation({
+    mutationFn: async (id: number) => {
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-deliveries/${id}/resend`,
+        { method: "POST", headers: getAuthHeaders() },
+      );
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(body?.error || `Resend failed (HTTP ${r.status}).`);
+      }
+      return body as {
+        ok: true;
+        delivery: PurgerAlertDeliveryRow;
+      };
+    },
+    onSuccess: (body) => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-deliveries"] });
+      if (body.delivery.success) {
+        toast({
+          title: "Resent",
+          description: `Webhook delivered (HTTP ${body.delivery.statusCode ?? "OK"}).`,
+        });
+      } else {
+        toast({
+          title: "Resend attempted",
+          description:
+            body.delivery.error ||
+            `Receiver still rejected the POST (HTTP ${body.delivery.statusCode ?? "—"}).`,
+          variant: "destructive",
+        });
+      }
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Resend failed",
+        description: e.message,
+        variant: "destructive",
+      }),
   });
 
   const fmtTime = (iso: string) => {
@@ -2533,6 +2578,9 @@ function PurgerAlertDeliveriesTable() {
                 Status
               </th>
               <th className="px-3 py-2 text-left font-medium">Signature</th>
+              <th className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Actions
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -2620,6 +2668,27 @@ function PurgerAlertDeliveriesTable() {
                     <span className="text-muted-foreground">
                       (unsigned)
                     </span>
+                  )}
+                </td>
+                <td className="px-3 py-2 text-xs whitespace-nowrap">
+                  {!row.success ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2"
+                      onClick={() => resend.mutate(row.id)}
+                      disabled={
+                        resend.isPending && resend.variables === row.id
+                      }
+                      data-testid={`button-purger-alert-delivery-resend-${row.id}`}
+                    >
+                      {resend.isPending && resend.variables === row.id
+                        ? "Resending…"
+                        : "Resend"}
+                    </Button>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
                   )}
                 </td>
               </tr>
