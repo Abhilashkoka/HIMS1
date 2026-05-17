@@ -31,6 +31,7 @@ const REQUIRED_GLOB_FILES = [
   "assets/radix-vendor-abc123.js",
   "assets/icons-vendor-abc123.js",
   "assets/style-utils-vendor-abc123.js",
+  "assets/i18n-vendor-abc123.js",
   "assets/portal-abc123.js",
 ];
 
