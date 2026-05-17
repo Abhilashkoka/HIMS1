@@ -1719,6 +1719,16 @@ export interface PurgerWebhookDeliveryAuditPage {
   hasMore: boolean;
   limit: number;
   offset: number;
+  /**
+   * Task #1352 — totals for the trailing window of `limit` most-recent
+   * attempts that match the same url/purger/date filters, **ignoring**
+   * the `success` toggle so the dialog header can show "X failures /
+   * Y attempts" even when the visible page is narrowed to failures only.
+   * Only populated when `offset === 0`; null otherwise to avoid
+   * misleading counts on deep-paginated views.
+   */
+  windowAttempts: number | null;
+  windowFailures: number | null;
 }
 
 interface DeliveryAuditRowDb {
@@ -1793,6 +1803,55 @@ export async function listWebhookAlertDeliveries(
   const raw = (r.rows as unknown as DeliveryAuditRowDb[]) ?? [];
   const hasMore = raw.length > limit;
   const slice = hasMore ? raw.slice(0, limit) : raw;
+  // Task #1352 — compute "X failures / Y attempts" totals for the trailing
+  // `limit` window using the same filters EXCEPT `success`, so the dialog
+  // header shows the at-a-glance health of the recent window regardless
+  // of whether the "Failures only" toggle is on.
+  let windowAttempts: number | null = null;
+  let windowFailures: number | null = null;
+  if (offset === 0) {
+    const totalsConds: ReturnType<typeof sql>[] = [];
+    if (typeof opts.url === "string" && opts.url.trim()) {
+      totalsConds.push(sql`url = ${opts.url.trim()}`);
+    }
+    if (
+      opts.purger === "delivery_body" ||
+      opts.purger === "shared_view_events" ||
+      opts.purger === "filter_rescue"
+    ) {
+      totalsConds.push(sql`purger = ${opts.purger}`);
+    }
+    if (fromD) totalsConds.push(sql`sent_at >= ${fromD.toISOString()}::timestamptz`);
+    if (toD) totalsConds.push(sql`sent_at <= ${toD.toISOString()}::timestamptz`);
+    const totalsWhere =
+      totalsConds.length === 0
+        ? sql``
+        : sql`WHERE ${sql.join(totalsConds, sql` AND `)}`;
+    const totalsRes = await db.execute(sql`
+      SELECT
+        COUNT(*)::int AS attempts,
+        COUNT(*) FILTER (WHERE success = false)::int AS failures
+      FROM (
+        SELECT success
+          FROM webhook_purger_alert_delivery
+         ${totalsWhere}
+         ORDER BY sent_at DESC, id DESC
+         LIMIT ${limit}
+      ) AS recent
+    `);
+    const totalsRow =
+      (totalsRes.rows as unknown as Array<{
+        attempts: number | string | null;
+        failures: number | string | null;
+      }>)[0] ?? null;
+    if (totalsRow) {
+      windowAttempts = Number(totalsRow.attempts ?? 0);
+      windowFailures = Number(totalsRow.failures ?? 0);
+    } else {
+      windowAttempts = 0;
+      windowFailures = 0;
+    }
+  }
   const toIso = (v: string | Date): string =>
     v instanceof Date ? v.toISOString() : new Date(v).toISOString();
   const rows: PurgerWebhookDeliveryAuditRow[] = slice.map((row) => {
@@ -1819,7 +1878,14 @@ export async function listWebhookAlertDeliveries(
       sentAt: toIso(row.sent_at),
     };
   });
-  return { rows, hasMore, limit, offset };
+  return {
+    rows,
+    hasMore,
+    limit,
+    offset,
+    windowAttempts,
+    windowFailures,
+  };
 }
 
 /**

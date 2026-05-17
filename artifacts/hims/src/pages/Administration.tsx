@@ -2021,6 +2021,13 @@ interface WebhookDeliveryHistoryResponse {
   limit: number;
   /** Task #1340 — echoes the success filter the server applied (null = both). */
   success?: boolean | null;
+  /**
+   * Task #1352 — totals for the trailing `limit` attempts (ignoring the
+   * "Failures only" toggle) so the dialog can show "X failures / Y
+   * attempts" at a glance. Server returns null on deep-paginated views.
+   */
+  windowAttempts?: number | null;
+  windowFailures?: number | null;
 }
 
 interface PurgerAlertSettingsResponse {
@@ -3340,6 +3347,31 @@ if not hmac.compare_digest(v1, expected):
               >
                 Failures only
               </Label>
+              {/* Task #1352 — at-a-glance "X failures / Y attempts" counter
+                  for the trailing window. Computed server-side so it stays
+                  stable when the "Failures only" toggle hides green rows
+                  client-side, and refreshes whenever the query refetches. */}
+              {historyQuery.data &&
+                typeof historyQuery.data.windowAttempts === "number" &&
+                typeof historyQuery.data.windowFailures === "number" &&
+                historyQuery.data.windowAttempts > 0 && (
+                  <span
+                    className={
+                      "ml-auto text-xs tabular-nums " +
+                      (historyQuery.data.windowFailures > 0
+                        ? "text-destructive font-medium"
+                        : "text-muted-foreground")
+                    }
+                    data-testid="text-purger-alert-webhook-history-counter"
+                    title="Totals for the trailing window of attempts (alerts, recoveries, and tests)."
+                  >
+                    {historyQuery.data.windowFailures} failure
+                    {historyQuery.data.windowFailures === 1 ? "" : "s"}
+                    {" / "}
+                    {historyQuery.data.windowAttempts} attempt
+                    {historyQuery.data.windowAttempts === 1 ? "" : "s"}
+                  </span>
+                )}
             </div>
             {historyQuery.isLoading && (
               <div
