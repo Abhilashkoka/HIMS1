@@ -607,7 +607,30 @@ function ConfigTab() {
 
 function DashboardTab() {
   const [data, setData] = useState<any>(null);
-  useEffect(() => { apiFetch("/roster/dashboard").then(setData); }, []);
+  const [loadError, setLoadError] = useState<string>("");
+  useEffect(() => {
+    apiFetch("/roster/dashboard")
+      .then((d) => { setData(d); setLoadError(""); })
+      .catch((e: any) => setLoadError(e?.message || "Failed to load roster dashboard"));
+  }, []);
+
+  if (loadError) {
+    const isBranchIssue = /no allowed branch/i.test(loadError);
+    return (
+      <Card>
+        <CardContent className="p-6 text-center space-y-2">
+          <p className="text-sm font-medium text-gray-800">
+            {isBranchIssue ? "No branch selected" : "Couldn't load the roster dashboard"}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {isBranchIssue
+              ? "Your account isn't pinned to a branch yet. Pick a branch from the top-bar branch switcher, or ask an admin to assign one to your user."
+              : loadError}
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (!data) return <div className="text-center py-8 text-muted-foreground">Loading...</div>;
 

@@ -17,16 +17,28 @@ async function loadBranchAndAssert(req: Request, res: Response, table: string, i
 
 /**
  * Fail-closed branch resolver for roster writes.
- * - scope === null (org/super admin): use bodyBranchId or user.branchId; null if neither resolves.
+ * - scope === null (org/super admin): use bodyBranchId or user.branchId; if neither
+ *   resolves, fall back to the first active branch of the user's org so that
+ *   freshly-provisioned org-admin accounts (no pinned branch) can still operate.
  * - scoped users: bodyBranchId (if any) must be in scope; else fall back to user.branchId in scope; else first scope id.
  * Returns null when no branch can be safely chosen — caller should send 403.
  */
-function resolveWriteBranch(req: Request, bodyBranchId?: number | null): number | null {
+async function resolveWriteBranch(req: Request, bodyBranchId?: number | null): Promise<number | null> {
   const scope = resolveRequestBranchScope(req);
-  const userBranch = (req as any).user?.branchId ?? null;
+  const user = (req as any).user;
+  const userBranch = user?.branchId ?? null;
   if (scope === null) {
     const v = bodyBranchId ?? userBranch ?? null;
-    return v ? Number(v) : null;
+    if (v) return Number(v);
+    const role = user?.role;
+    if (role !== "org_admin" && role !== "super_admin") return null;
+    const orgId = user?.orgId ?? null;
+    if (!orgId) return null;
+    const fb = await pool.query(
+      "SELECT id FROM auth_branches WHERE org_id = $1 AND is_active = true ORDER BY id LIMIT 1",
+      [orgId],
+    );
+    return fb.rows.length ? Number(fb.rows[0].id) : null;
   }
   if (scope.length === 0) return null;
   if (bodyBranchId != null) {
@@ -41,7 +53,7 @@ function resolveWriteBranch(req: Request, bodyBranchId?: number | null): number 
 router.get("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const qBranch = req.query.branch_id ? Number(req.query.branch_id) : null;
-    const branchId = resolveWriteBranch(req, qBranch);
+    const branchId = await resolveWriteBranch(req, qBranch);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const result = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
     res.json(result.rows[0] || null);
@@ -51,7 +63,7 @@ router.get("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null
 router.post("/roster/config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const existing = await db.execute(sql`SELECT id FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
     if (existing.rows.length > 0) {
@@ -96,7 +108,7 @@ router.get("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",
 router.post("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO shift_master (org_id, branch_id, shift_code, shift_name, shift_type, start_time, end_time, duration_hours, crosses_midnight, is_night_shift, is_weekend_applicable, is_holiday_applicable, is_working_shift, is_leave_type, is_oncall, night_allowance_amount, weekend_allowance_amount, holiday_allowance_amount, oncall_standing_allowance, extra_duty_rate_per_hour, overtime_multiplier, color_code, display_order) VALUES (${orgId}, ${branchId}, ${b.shift_code}, ${b.shift_name}, ${b.shift_type}, ${b.start_time ?? null}, ${b.end_time ?? null}, ${b.duration_hours ?? null}, ${b.crosses_midnight ?? false}, ${b.is_night_shift ?? false}, ${b.is_weekend_applicable ?? true}, ${b.is_holiday_applicable ?? true}, ${b.is_working_shift ?? true}, ${b.is_leave_type ?? false}, ${b.is_oncall ?? false}, ${b.night_allowance_amount ?? 0}, ${b.weekend_allowance_amount ?? 0}, ${b.holiday_allowance_amount ?? 0}, ${b.oncall_standing_allowance ?? 0}, ${b.extra_duty_rate_per_hour ?? 0}, ${b.overtime_multiplier ?? 1.5}, ${b.color_code ?? '#3B82F6'}, ${b.display_order ?? 0}) RETURNING *`);
@@ -143,7 +155,7 @@ router.get("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster"
 router.post("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO department_shift_config (org_id, branch_id, department_id, shift_id, minimum_staff, optimal_staff, maximum_staff, skill_mix_requirements, applies_to_days, applies_to_weekends, applies_to_holidays, never_leave_unstaffed, require_senior_per_shift, senior_grade_minimum) VALUES (${orgId}, ${branchId}, ${b.department_id}, ${b.shift_id}, ${b.minimum_staff ?? 1}, ${b.optimal_staff ?? 2}, ${b.maximum_staff ?? 5}, ${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : '[]'}, ${b.applies_to_days ? JSON.stringify(b.applies_to_days) : '[0,1,2,3,4,5,6]'}, ${b.applies_to_weekends ?? true}, ${b.applies_to_holidays ?? true}, ${b.never_leave_unstaffed ?? false}, ${b.require_senior_per_shift ?? false}, ${b.senior_grade_minimum ?? null}) RETURNING *`);
@@ -277,7 +289,7 @@ router.get("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",nu
 router.post("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO holiday_calendar (org_id, branch_id, holiday_date, holiday_name, holiday_type, is_mandatory_off, applicable_departments, created_by) VALUES (${orgId}, ${branchId}, ${b.holiday_date}, ${b.holiday_name}, ${b.holiday_type ?? 'hospital_declared'}, ${b.is_mandatory_off ?? false}, ${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -345,7 +357,7 @@ router.get("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_
 router.post("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO staff_roster_profile (org_id, branch_id, staff_id, department_id, designation, grade, role_type, employment_type, eligible_shift_types, max_shifts_per_week, max_hours_per_week, max_night_shifts_per_month, max_ot_hours_per_month, is_pregnant, expected_delivery_date, pregnancy_declared_at, light_duty_from, night_shift_restricted, night_shift_restriction_reason, can_be_cross_assigned, preferred_shift_type, preferred_off_days) VALUES (${orgId}, ${branchId}, ${b.staff_id}, ${b.department_id ?? null}, ${b.designation ?? null}, ${b.grade ?? null}, ${b.role_type ?? 'staff_nurse'}, ${b.employment_type ?? 'permanent'}, ${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : '["M","A","N","GD"]'}, ${b.max_shifts_per_week ?? 5}, ${b.max_hours_per_week ?? 48}, ${b.max_night_shifts_per_month ?? 10}, ${b.max_ot_hours_per_month ?? 50}, ${b.is_pregnant ?? false}, ${b.expected_delivery_date ?? null}, ${b.pregnancy_declared_at ?? null}, ${b.light_duty_from ?? null}, ${b.night_shift_restricted ?? false}, ${b.night_shift_restriction_reason ?? null}, ${b.can_be_cross_assigned ?? false}, ${b.preferred_shift_type ?? null}, ${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}) RETURNING *`);
@@ -368,7 +380,7 @@ router.put("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_
 router.get("/roster/dashboard", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
   try {
     const qBranch = req.query.branch_id ? Number(req.query.branch_id) : null;
-    const branchId = resolveWriteBranch(req, qBranch);
+    const branchId = await resolveWriteBranch(req, qBranch);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
@@ -434,7 +446,7 @@ router.get("/roster/periods/:id", requireAuth, requireRbac("hr","hr_duty_roster"
 router.post("/roster/periods", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const periodCode = `RST/${branchId}/${new Date(b.period_from).toISOString().slice(0,7).replace("-","")}`;
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
@@ -497,7 +509,7 @@ router.post("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster
     if (b.branch_id != null && periodBranch != null && Number(b.branch_id) !== Number(periodBranch)) {
       return res.status(400).json({ error: "branch_id must match period branch" });
     }
-    const branchId = periodBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = periodBranch ?? await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO roster_assignments (org_id, branch_id, period_id, staff_id, department_id, assignment_date, shift_id, assignment_type, is_on_call, oncall_priority, conflict_override, conflict_override_reason, conflict_override_by, created_by) VALUES (${orgId}, ${branchId}, ${b.period_id}, ${b.staff_id}, ${b.department_id}, ${b.assignment_date}, ${b.shift_id}, ${b.assignment_type ?? 'manually_assigned'}, ${b.is_on_call ?? false}, ${b.oncall_priority ?? null}, ${b.conflict_override ?? false}, ${b.conflict_override_reason ?? null}, ${b.conflict_override_by ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -764,7 +776,7 @@ router.get("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null
 router.post("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const b = req.body;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO oncall_rosters (org_id, branch_id, department_id, oncall_date, oncall_start_time, oncall_end_time, first_oncall_staff_id, second_oncall_staff_id, third_oncall_staff_id, role_required, speciality_required, response_target_mins, arrival_target_mins, first_oncall_allowance, callout_allowance, period_id, created_by) VALUES (${orgId}, ${branchId}, ${b.department_id}, ${b.oncall_date}, ${b.oncall_start_time ?? '18:00'}, ${b.oncall_end_time ?? '08:00'}, ${b.first_oncall_staff_id}, ${b.second_oncall_staff_id ?? null}, ${b.third_oncall_staff_id ?? null}, ${b.role_required ?? null}, ${b.speciality_required ?? null}, ${b.response_target_mins ?? 30}, ${b.arrival_target_mins ?? 45}, ${b.first_oncall_allowance ?? 0}, ${b.callout_allowance ?? 0}, ${b.period_id ?? null}, ${req.user?.userId ?? null}) RETURNING *`);
@@ -794,7 +806,7 @@ router.post("/roster/oncall/auto-generate", requireAuth, requireRbac("hr","hr_du
   try {
     const { department_id, date_from, date_to, role_required, branch_id } = req.body;
     if (!department_id || !date_from || !date_to) { res.status(400).json({ error: "department_id, date_from, date_to required" }); return; }
-    const branchId = resolveWriteBranch(req, branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const staffResult = await db.execute(sql`SELECT srp.staff_id, u.username AS staff_name FROM staff_roster_profile srp LEFT JOIN auth_users u ON u.id = srp.staff_id WHERE srp.department_id=${department_id} AND srp.is_active=true AND srp.night_shift_restricted=false ORDER BY u.username`);
@@ -851,7 +863,7 @@ router.post("/roster/callouts", requireAuth, requireRbac("hr","hr_duty_roster",n
     if (b.branch_id != null && ocBranch != null && Number(b.branch_id) !== Number(ocBranch)) {
       return res.status(400).json({ error: "branch_id must match on-call roster branch" });
     }
-    const branchId = ocBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = ocBranch ?? await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
     const orgId = requireUserOrgId(req, res); if (orgId === null) return;
     const result = await db.execute(sql`INSERT INTO oncall_callouts (org_id, branch_id, oncall_roster_id, department_id, called_by, callout_reason, patient_id, urgency, first_oncall_notified_at, status) VALUES (${orgId}, ${branchId}, ${b.oncall_roster_id}, ${b.department_id}, ${req.user?.userId ?? b.called_by}, ${b.callout_reason}, ${b.patient_id ?? null}, ${b.urgency ?? 'urgent'}, NOW(), 'initiated') RETURNING *`);
@@ -1045,7 +1057,7 @@ router.post("/roster/swaps", requireAuth, requireRbac("hr","hr_duty_roster",null
     if (b.branch_id != null && derivedBranch != null && Number(b.branch_id) !== Number(derivedBranch)) {
       return res.status(400).json({ error: "branch_id must match assignment branch" });
     }
-    const branchId = derivedBranch ?? resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = derivedBranch ?? await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const roleMatch = true;
@@ -1188,7 +1200,7 @@ router.post("/roster/extra-duty", requireAuth, requireRbac("hr","hr_duty_roster"
   try {
     const b = req.body;
     const staffId = req.user?.userId;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const configResult = await db.execute(sql`SELECT * FROM roster_config WHERE branch_id=${branchId} LIMIT 1`);
@@ -1259,7 +1271,7 @@ router.post("/roster/comp-off", requireAuth, requireRbac("hr","hr_duty_roster",n
   try {
     const b = req.body;
     const staffId = req.user?.userId;
-    const branchId = resolveWriteBranch(req, b.branch_id ?? null);
+    const branchId = await resolveWriteBranch(req, b.branch_id ?? null);
     if (!branchId) return res.status(403).json({ error: "No allowed branch for this operation" });
 
     const profile = await db.execute(sql`SELECT * FROM staff_roster_profile WHERE staff_id=${staffId}`);
