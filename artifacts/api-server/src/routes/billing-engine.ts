@@ -2561,7 +2561,8 @@ router.get("/billing/lab/pending", requireAuth, requireRbac("billing", null, nul
         pb.items, pb.net_amount, pb.amount_paid, pb.balance_due, pb.payment_status,
         pb.reference_id as lab_order_id, pb.payment_deadline, pb.created_at,
         concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn,
-        po.doctor_id as prescribed_by, po.is_emergency,
+        po.doctor_id as prescribed_by,
+        (po.priority = 'emergency') as is_emergency,
         concat(d.first_name, ' ', d.last_name) as doctor_name
       FROM patient_bills pb
       JOIN patients p ON pb.patient_id = p.id
@@ -2573,7 +2574,7 @@ router.get("/billing/lab/pending", requireAuth, requireRbac("billing", null, nul
         AND pb.payment_status IN ('unpaid', 'pending', 'partial')
         AND COALESCE(pb.org_id, 0) = COALESCE(${orgId}::int, 0)
       ORDER BY
-        CASE WHEN po.is_emergency THEN 0 ELSE 1 END,
+        CASE WHEN po.priority = 'emergency' THEN 0 ELSE 1 END,
         CASE WHEN pb.payment_deadline IS NOT NULL AND pb.payment_deadline < NOW() THEN 0 ELSE 1 END,
         pb.created_at ASC
     `);
