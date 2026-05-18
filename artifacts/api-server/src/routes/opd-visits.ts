@@ -15,7 +15,6 @@ function sanitizeError(err: any): string {
 }
 
 import { requireUserBranchId } from "../lib/branch-scope";
-import type { Response } from "express";
 
 function getUserBranchId(req: Request, res: Response, bodyBranchId?: any): number | null {
   return requireUserBranchId(req, res, bodyBranchId);
@@ -1253,15 +1252,67 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
       return;
     }
 
-    // Idempotency: refuse if a prescription was already dispatched for this visit.
-    // Phase 2 will add a richer per-order-group marker; for now one finalize per visit is the safe default.
-    const dup = await client.query(`SELECT id FROM prescriptions WHERE visit_id = $1 LIMIT 1`, [visitId]);
-    if (dup.rows[0]) {
-      res.status(409).json({ error: "Orders for this visit have already been finalized. Edit or cancel the existing orders from the visit screen.", prescription_id: dup.rows[0].id });
-      return;
+    // ─── Master-catalog validation (strict, pre-transaction) ───
+    // Every pathology / radiology test name MUST exist in its master. Free-text
+    // tests are blocked because there's no rate to bill against, which is exactly
+    // how this whole flow used to fail silently (orders created with no bill).
+    type PathMaster = { id: number; name: string; price: string };
+    type RadMaster  = {
+      id: number; name: string; modality: string | null;
+      body_region: string | null; contrast_required: boolean | null; price: string;
+    };
+    let pathMasterMap = new Map<string, PathMaster>();
+    let radMasterMap  = new Map<string, RadMaster>();
+
+    if (pathologyTests.length > 0) {
+      const m = await client.query<PathMaster>(
+        `SELECT id, name, price FROM path_test_master
+          WHERE is_active = true AND name = ANY($1::text[])`,
+        [pathologyTests]
+      );
+      pathMasterMap = new Map(m.rows.map(r => [r.name, r]));
+      const unknown = pathologyTests.filter(n => !pathMasterMap.has(n));
+      if (unknown.length > 0) {
+        res.status(400).json({
+          error: "Some pathology tests are not in the master catalog and cannot be billed. Add them in Pathology → Test Master, or remove them from the prescription.",
+          unknown_pathology_tests: unknown,
+        });
+        return;
+      }
+    }
+
+    if (radiologyTests.length > 0) {
+      const m = await client.query<RadMaster>(
+        `SELECT id, investigation_name AS name, modality, body_region,
+                contrast_required, base_price AS price
+           FROM investigation_master
+          WHERE is_active = true AND org_id = $1
+            AND investigation_name = ANY($2::text[])`,
+        [writeOrgId, radiologyTests]
+      );
+      radMasterMap = new Map(m.rows.map(r => [r.name, r]));
+      const unknown = radiologyTests.filter(n => !radMasterMap.has(n));
+      if (unknown.length > 0) {
+        res.status(400).json({
+          error: "Some radiology investigations are not in the master catalog and cannot be billed. Add them in Radiology → Investigation Master, or remove them from the prescription.",
+          unknown_radiology_tests: unknown,
+        });
+        return;
+      }
     }
 
     await client.query("BEGIN");
+
+    // Idempotency: lock the visit row, then re-check for any existing prescription.
+    // The FOR UPDATE on the visit serialises concurrent finalize calls so two
+    // simultaneous requests can't both pass the dup check and double-insert.
+    await client.query(`SELECT id FROM opd_visits WHERE id = $1 FOR UPDATE`, [visitId]);
+    const dup = await client.query(`SELECT id FROM prescriptions WHERE visit_id = $1 LIMIT 1`, [visitId]);
+    if (dup.rows[0]) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ error: "Orders for this visit have already been finalized. Edit or cancel the existing orders from the visit screen.", prescription_id: dup.rows[0].id });
+      return;
+    }
 
     // 1. Insert a single prescription row holding meds + pathology/radiology test names.
     const rxRow = await client.query(
@@ -1304,57 +1355,159 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
       labRowsInserted.push({ category: "radiology", testName });
     }
 
-    // 3. If any pathology test names match the master, create a formal path_order with line items.
-    //    Use a Postgres sequence for race-safe order-number allocation (no SELECT MAX + 1).
+    // Small helper: allocate the next number from a named sequence, seeding
+    // it past any pre-existing rows on first run so we never collide with
+    // legacy data. Used for path_order / radiology_order / bill numbers.
+    async function nextSeq(seq: string, table: string, column: string): Promise<number> {
+      await client.query(`CREATE SEQUENCE IF NOT EXISTS ${seq} START 1`);
+      await client.query(
+        `SELECT setval('${seq}',
+           GREATEST(
+             (SELECT COALESCE(MAX(CAST(SUBSTRING(${column} FROM '\\d+$') AS INTEGER)), 0) FROM ${table}),
+             (SELECT last_value FROM ${seq})
+           ),
+           true)`
+      );
+      const r = await client.query(`SELECT nextval('${seq}') AS n`);
+      return Number(r.rows[0].n);
+    }
+
+    // 3. PATHOLOGY: create path_order + line items + patient_bill.
+    //    Master validation above guarantees every pathology name is matched.
     let pathOrderId: number | null = null;
     let pathOrderNumber: string | null = null;
+    let pathBillId: number | null = null;
+    let pathBillNumber: string | null = null;
+    let pathBillTotal = 0;
     if (pathologyTests.length > 0) {
-      const matched = await client.query(
-        `SELECT id, name FROM path_test_master WHERE name = ANY($1::text[])`,
-        [pathologyTests]
+      const pathN = await nextSeq("path_order_number_seq", "path_orders", "order_number");
+      pathOrderNumber = `LO-${String(pathN).padStart(5, "0")}`;
+      const created = await client.query(
+        `INSERT INTO path_orders (order_number, patient_id, doctor_id, visit_type, priority)
+         VALUES ($1,$2,$3,'opd','routine') RETURNING id`,
+        [pathOrderNumber, visit.patient_id, visit.doctor_id]
       );
-      if (matched.rows.length > 0) {
-        await client.query(`CREATE SEQUENCE IF NOT EXISTS path_order_number_seq START 1`);
-        // Seed the sequence past any pre-existing LO-NNNNN values on first run only.
-        await client.query(
-          `SELECT setval('path_order_number_seq',
-             GREATEST(
-               (SELECT COALESCE(MAX(CAST(SUBSTRING(order_number FROM '\\d+$') AS INTEGER)), 0) FROM path_orders),
-               (SELECT last_value FROM path_order_number_seq)
-             ),
-             true)`
-        );
-        const seqRow = await client.query(`SELECT nextval('path_order_number_seq') AS n`);
-        const nextNum = Number(seqRow.rows[0].n);
-        pathOrderNumber = `LO-${String(nextNum).padStart(5, "0")}`;
-        const created = await client.query(
-          `INSERT INTO path_orders (order_number, patient_id, doctor_id, visit_type, priority)
-           VALUES ($1,$2,$3,'opd','routine') RETURNING id`,
-          [pathOrderNumber, visit.patient_id, visit.doctor_id]
-        );
-        pathOrderId = created.rows[0].id;
-        for (const t of matched.rows) {
-          await client.query(`INSERT INTO path_order_tests (order_id, test_id) VALUES ($1,$2)`, [pathOrderId, t.id]);
-        }
+      pathOrderId = created.rows[0].id;
+      const pathLineItems: Array<{ test_id: number; name: string; qty: number; rate: number; amount: number }> = [];
+      for (const testName of pathologyTests) {
+        const m = pathMasterMap.get(testName)!;
+        await client.query(`INSERT INTO path_order_tests (order_id, test_id) VALUES ($1,$2)`, [pathOrderId, m.id]);
+        const rate = Number(m.price ?? 0);
+        pathLineItems.push({ test_id: m.id, name: m.name, qty: 1, rate, amount: rate });
+        pathBillTotal += rate;
       }
+      const billN = await nextSeq("patient_bill_number_seq", "patient_bills", "bill_number");
+      pathBillNumber = `BILL-${String(billN).padStart(6, "0")}`;
+      const bill = await client.query(
+        `INSERT INTO patient_bills
+           (org_id, branch_id, entity_id, bill_number, patient_id, visit_id, doctor_id,
+            bill_type, items, subtotal, net_amount, gross_amount,
+            payment_status, payment_deadline, reference_type, reference_id, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'pathology',$8::jsonb,$9,$9,$9,'pending',NULL,'path_order',$10,$11)
+         RETURNING id`,
+        [
+          writeOrgId, writeBranchId, writeEntityId, pathBillNumber,
+          visit.patient_id, visitId, visit.doctor_id,
+          JSON.stringify(pathLineItems), pathBillTotal,
+          String(pathOrderId), u.id ?? null,
+        ]
+      );
+      pathBillId = bill.rows[0].id;
+    }
+
+    // 4. RADIOLOGY: create one radiology_order per investigation + one bill
+    //    that covers them all, then link bill_id back onto each order.
+    let radBillId: number | null = null;
+    let radBillNumber: string | null = null;
+    let radBillTotal = 0;
+    const radOrderRefs: Array<{ id: number; order_number: string; investigation_name: string }> = [];
+    if (radiologyTests.length > 0) {
+      const radLineItems: Array<{ investigation_id: number; name: string; modality: string | null; qty: number; rate: number; amount: number }> = [];
+      for (const testName of radiologyTests) {
+        const m = radMasterMap.get(testName)!;
+        const radN = await nextSeq("radiology_order_number_seq", "radiology_orders", "order_number");
+        const orderNumber = `RAD-${String(radN).padStart(6, "0")}`;
+        const created = await client.query(
+          `INSERT INTO radiology_orders
+             (org_id, branch_id, order_number, patient_id, source, visit_id,
+              investigation_id, investigation_name, modality, body_region,
+              urgency, contrast_required,
+              referring_doctor_type, referring_doctor_id,
+              payment_status, status, created_by)
+           VALUES ($1,$2,$3,$4,'opd',$5,$6,$7,$8,$9,'routine',$10,'internal',$11,'pending_payment','pending_scheduling',$12)
+           RETURNING id`,
+          [
+            writeOrgId, writeBranchId, orderNumber, visit.patient_id, visitId,
+            m.id, m.name, m.modality, m.body_region,
+            m.contrast_required ?? false,
+            visit.doctor_id, u.id ?? null,
+          ]
+        );
+        const rate = Number(m.price ?? 0);
+        radOrderRefs.push({ id: created.rows[0].id, order_number: orderNumber, investigation_name: m.name });
+        radLineItems.push({ investigation_id: m.id, name: m.name, modality: m.modality, qty: 1, rate, amount: rate });
+        radBillTotal += rate;
+      }
+      const billN = await nextSeq("patient_bill_number_seq", "patient_bills", "bill_number");
+      radBillNumber = `BILL-${String(billN).padStart(6, "0")}`;
+      // reference_id is varchar(50). Use the OPD visit id (always single,
+      // always short) as the stable scalar reference. The actual per-order
+      // breakdown lives in `items` jsonb, and each radiology_order carries
+      // bill_id pointing back, so the linkage is bidirectional and complete.
+      const bill = await client.query(
+        `INSERT INTO patient_bills
+           (org_id, branch_id, entity_id, bill_number, patient_id, visit_id, doctor_id,
+            bill_type, items, subtotal, net_amount, gross_amount,
+            payment_status, payment_deadline, reference_type, reference_id, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'radiology',$8::jsonb,$9,$9,$9,'pending',NULL,'opd_visit',$10,$11)
+         RETURNING id`,
+        [
+          writeOrgId, writeBranchId, writeEntityId, radBillNumber,
+          visit.patient_id, visitId, visit.doctor_id,
+          JSON.stringify(radLineItems), radBillTotal,
+          String(visitId), u.id ?? null,
+        ]
+      );
+      radBillId = bill.rows[0].id;
+      // Backfill the bill_id link onto every radiology_order we just created.
+      await client.query(
+        `UPDATE radiology_orders SET bill_id = $1, updated_at = NOW()
+          WHERE id = ANY($2::int[])`,
+        [radBillId, radOrderRefs.map(r => r.id)]
+      );
     }
 
     await client.query(
       `INSERT INTO activity_log (type, description, patient_name)
        VALUES ('opd_finalize_orders', $1,
          (SELECT first_name || ' ' || last_name FROM patients WHERE id = $2))`,
-      [`OPD visit ${visitId}: ${medications.length} Rx, ${pathologyTests.length} pathology, ${radiologyTests.length} radiology dispatched`, visit.patient_id]
+      [`OPD visit ${visitId}: ${medications.length} Rx, ${pathologyTests.length} pathology (₹${pathBillTotal}), ${radiologyTests.length} radiology (₹${radBillTotal}) dispatched`, visit.patient_id]
     );
 
     await client.query("COMMIT");
 
     res.status(201).json({
       prescription_id: prescriptionId,
-      pathology: { count: pathologyTests.length, order_id: pathOrderId, order_number: pathOrderNumber, payment_status: "pending" },
-      radiology: { count: radiologyTests.length, payment_status: "pending" },
-      pharmacy:  { count: medications.length,    payment_status: "pending" },
+      pathology: {
+        count: pathologyTests.length,
+        order_id: pathOrderId,
+        order_number: pathOrderNumber,
+        bill_id: pathBillId,
+        bill_number: pathBillNumber,
+        bill_total: pathBillTotal,
+        payment_status: "pending",
+      },
+      radiology: {
+        count: radiologyTests.length,
+        orders: radOrderRefs,
+        bill_id: radBillId,
+        bill_number: radBillNumber,
+        bill_total: radBillTotal,
+        payment_status: "pending",
+      },
+      pharmacy:  { count: medications.length, payment_status: "pending" },
       lab_reports_created: labRowsInserted.length,
-      message: "Orders dispatched. Payment must be collected (or staff-overridden) before sample collection / scan / dispensing.",
+      message: "Orders dispatched and bills generated. Patient may pay at any time before service.",
     });
   } catch (err: any) {
     try { await client.query("ROLLBACK"); } catch {}
