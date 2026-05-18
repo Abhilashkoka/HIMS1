@@ -83,6 +83,7 @@ import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
 import { seedPhysio } from "./seed/physio-seed";
 import { seedRadiologyInvestigations } from "./seed/radiology-investigations-seed";
+import { seedPathologyTests } from "./seed/pathology-tests-seed";
 import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { backfillBillCancellationCategories } from "./services/cancellation-category-backfill";
@@ -134,6 +135,7 @@ seedDoctors()
   .catch(e => console.error("[DoctorSeed/PhysioSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 seedRadiologyInvestigations().catch(e => console.error("[Radiology Investigations Seed] Failed:", e));
+seedPathologyTests().catch(e => console.error("[Pathology Tests Seed] Failed:", e));
 backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
 backfillBillCancellationCategories().catch(e => console.error("[Bill Cancellation Category Backfill] Failed:", e));
