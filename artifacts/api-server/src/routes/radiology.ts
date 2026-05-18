@@ -1307,11 +1307,129 @@ router.post("/radiology/orders", requireAuth, requireRbac("radiology",null,null,
       `);
     }
 
-    res.status(201).json(result.rows[0]);
+    // Auto-generate a patient_bills row + radiology_order_bills entry so
+    // the order surfaces in /api/billing/radiology/pending. We do this
+    // for every source that owes a per-order bill at order-creation
+    // time:
+    //   - walkin_external / walkin_self / walkin_camp / walkin_insurance
+    //     / health_checkup / emergency  → all need an explicit bill.
+    // Skipped:
+    //   - opd → opd-visits finalize-orders already creates the bill
+    //     inside its own transaction (the unified picker flow).
+    //   - ipd → rolls into the admission's running bill, no
+    //     patient_bills row by design.
+    //   - walkin_corporate → settled against corporate credit later;
+    //     no per-order patient bill.
+    // Best-effort: a failure here MUST NOT undo the order insert, so we
+    // log and continue — the order-bill-backfill service will catch
+    // anything that slipped through.
+    const orderRow = result.rows[0] as any;
+    const orderId = Number(orderRow.id);
+    const needsBill = ["walkin_external","walkin_self","walkin_camp","walkin_insurance","health_checkup","emergency"].includes(String(source));
+    if (needsBill && orderId) {
+      try {
+        await ensureRadiologyBill(orderId, { isEmergency: String(urgency || "").toUpperCase() === "EMERGENCY" || String(urgency || "").toUpperCase() === "STAT" });
+      } catch (billErr) {
+        console.warn(`[Radiology Order ${orderId}] bill generation failed:`, (billErr as Error).message);
+      }
+    }
+
+    res.status(201).json(orderRow);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
+
+/**
+ * Create the patient_bills + radiology_order_bills pair for an existing
+ * radiology_orders row. Idempotent: returns early if bill_id is already
+ * set on the order. Runs in its own transaction so a failure is
+ * isolated. Uses the same shape (bill_type, reference_type, payment
+ * statuses) as the OPD finalize-orders flow so both feed the radiology
+ * cashier queue identically.
+ */
+async function ensureRadiologyBill(orderId: number, opts: { isEmergency: boolean }): Promise<void> {
+  const { pool } = await import("@workspace/db");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const lock = await client.query(
+      `SELECT ro.id, ro.org_id, ro.branch_id, ro.patient_id,
+              ro.referring_doctor_id, ro.investigation_id,
+              ro.investigation_name, ro.modality, ro.payment_status,
+              ro.bill_id, ro.created_at,
+              COALESCE(im.base_price, 0)::float AS price,
+              im.investigation_name AS canonical_name
+         FROM radiology_orders ro
+         LEFT JOIN investigation_master im ON im.id = ro.investigation_id
+        WHERE ro.id = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (!lock.rowCount || lock.rows[0].bill_id != null) {
+      await client.query("ROLLBACK");
+      return;
+    }
+    const o = lock.rows[0];
+    const name = String(o.canonical_name ?? o.investigation_name ?? "Radiology Investigation");
+    const rate = Number(o.price);
+    const lineItem = {
+      investigation_id: Number(o.investigation_id),
+      name,
+      modality: o.modality ?? null,
+      qty: 1,
+      rate,
+      amount: rate,
+    };
+
+    const seqR = await client.query(`SELECT nextval('patient_bill_number_seq') AS n`).catch(async () => {
+      const r = await client.query(`SELECT COALESCE(MAX(NULLIF(regexp_replace(bill_number, '\\D', '', 'g'), '')::int), 0) + 1 AS n FROM patient_bills`);
+      return r;
+    });
+    const billNumber = `BILL-${String(Number(seqR.rows[0].n)).padStart(6, "0")}`;
+
+    const billRes = await client.query(
+      `INSERT INTO patient_bills
+         (org_id, branch_id, bill_number, patient_id, doctor_id,
+          bill_type, items, subtotal, net_amount, gross_amount,
+          amount_paid, balance_due,
+          payment_status, payment_deadline, reference_type, reference_id,
+          created_by, created_at)
+       VALUES ($1,$2,$3,$4,$5,'radiology',$6::jsonb,$7,$7,$7,0,$7,
+               'unpaid',NULL,'radiology_order',$8,NULL,NOW())
+       RETURNING id`,
+      [
+        o.org_id ?? null,
+        o.branch_id ?? null,
+        billNumber,
+        o.patient_id,
+        o.referring_doctor_id ?? null,
+        JSON.stringify([lineItem]),
+        rate,
+        String(orderId),
+      ]
+    );
+    const billId = Number(billRes.rows[0].id);
+
+    await client.query(`UPDATE radiology_orders SET bill_id = $1, updated_at = NOW() WHERE id = $2`, [billId, orderId]);
+    await client.query(
+      `INSERT INTO radiology_order_bills
+         (bill_id, radiology_order_id, patient_id, prescribed_by,
+          investigations, payment_deadline, is_emergency, is_ipd,
+          payment_status, amount)
+       VALUES ($1,$2,$3,$4,$5::jsonb,NULL,$6,false,'unpaid',$7)`,
+      [
+        billId, orderId, o.patient_id, o.referring_doctor_id ?? null,
+        JSON.stringify([lineItem]), opts.isEmergency, rate,
+      ]
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 // Update order status
 router.patch("/radiology/orders/:id/status", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
