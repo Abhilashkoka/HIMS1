@@ -68,6 +68,27 @@ export async function checkPaymentGate(args: GateCheckArgs): Promise<{ via: "ove
   `);
   if (pi.rows.length) return { via: "payment" };
 
+  // Fallback: cashier-collected payments go through /billing/engine/payments
+  // which records into patient_bills (not payment_intents). A bill is considered
+  // a clearance for this order when its reference_type+reference_id match and
+  // the bill is fully paid (status = 'paid', not cancelled). Scoped by org.
+  // Map gate module -> patient_bills.reference_type values used at bill creation.
+  const billRefType =
+    args.referenceType === "path_order" ? "lab_order" :
+    args.referenceType === "radiology_order" ? "radiology_order" :
+    args.referenceType === "pharm_prescription" ? "pharm_prescription" :
+    args.referenceType;
+  const pb = await db.execute(sql`
+    SELECT id FROM patient_bills
+    WHERE reference_type = ${billRefType}
+      AND reference_id = ${String(args.referenceId)}
+      AND payment_status = 'paid'
+      AND is_cancelled = false
+      AND COALESCE(org_id, 0) = COALESCE(${orgId}::int, 0)
+    LIMIT 1
+  `);
+  if (pb.rows.length) return { via: "payment" };
+
   return null;
 }
 

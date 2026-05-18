@@ -4,7 +4,7 @@ import { requireAuth, requirePermission, requireRole } from "../middleware/auth"
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
-import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
+import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable, ipdAdvanceDepositsTable, ipdDepositLedgerTable } from "@workspace/db";
 import { createPatientBillRow } from "../services/billing/create-bill";
 import {
   emitBillingPosted,
@@ -1009,6 +1009,96 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
         last_updated_at = NOW()
       WHERE id = ${billId}
     `);
+
+    // IPD ledger sync: when a bill that references an IPD admission is paid
+    // through the generic billing engine, the IPD deposit balance must reflect
+    // the payment. The canonical IPD deposit path (/ipd/deposits) already writes
+    // both ipd_advance_deposits and ipd_deposit_ledger; this mirrors it for the
+    // case where the cashier collects against an IPD-referenced bill here.
+    // Only triggers when reference_type='ipd_admission' (explicit linkage) so it
+    // never accidentally double-counts deposits taken through other paths.
+    if (
+      bill.reference_type === "ipd_admission" &&
+      bill.reference_id != null &&
+      totalCollected > 0
+    ) {
+      try {
+        const admissionId = Number(bill.reference_id);
+        if (Number.isFinite(admissionId) && admissionId > 0) {
+          // Org-scope the admission lookup so a cross-tenant bill cannot mutate
+          // another tenant's IPD ledger. If admission.org_id differs from bill.org_id,
+          // we silently skip the mirror write (the payment itself still succeeds).
+          const admRes = await db.execute(sql`
+            SELECT id, patient_id, branch_id, org_id FROM ipd_admissions
+            WHERE id = ${admissionId}
+              AND COALESCE(org_id, 0) = COALESCE(${bill.org_id ?? null}::int, 0)
+            LIMIT 1
+          `);
+          if (admRes.rows.length) {
+            const adm: any = admRes.rows[0];
+            // Idempotency guard: if a prior deposit row already references this exact
+            // bill (e.g. retry after a transient failure), skip re-inserting to avoid
+            // double-crediting the IPD deposit ledger. We use a flag (not `return`)
+            // because we are inside the route handler — `return` would skip the OPD
+            // visit / order updates that follow this block.
+            const existing = await db.execute(sql`
+              SELECT id FROM ipd_advance_deposits
+              WHERE admission_id = ${admissionId}
+                AND deposit_number LIKE ${`BIL-${bill.bill_number || billId}-%`}
+              LIMIT 1
+            `);
+            const skipIpdSync = existing.rows.length > 0;
+            if (skipIpdSync) {
+              req.log?.info({ billId, admissionId }, "IPD ledger sync skipped: deposit already exists for this bill");
+            }
+            if (!skipIpdSync) {
+            const balRes = await db.execute(sql`
+              SELECT COALESCE(SUM(
+                CASE WHEN entry_type IN ('deposit','topup','refund_reversal') THEN amount::numeric
+                     ELSE -amount::numeric END
+              ), 0) AS bal
+              FROM ipd_deposit_ledger WHERE admission_id = ${admissionId}
+            `);
+            const currentBal = Number((balRes.rows[0] as any).bal) || 0;
+            const newLedgerBalance = currentBal + totalCollected;
+            const firstMode = (payments[0] as any)?.paymentMode || "cash";
+            const firstRef = (payments[0] as any)?.paymentReference || null;
+            const billingReceiptNumber =
+              receipts.length > 0 ? (receipts[0] as any).receipt_number : null;
+
+            const depositNumber = `BIL-${bill.bill_number || billId}-${Date.now()}`;
+            const [deposit] = await db.insert(ipdAdvanceDepositsTable).values({
+              depositNumber,
+              patientId: Number(adm.patient_id),
+              admissionId,
+              depositType: "topup",
+              amount: String(Math.round(totalCollected * 100) / 100),
+              paymentMode: firstMode,
+              paymentReference: firstRef,
+              notes: `Collected via Billing module (Bill ${bill.bill_number || billId}${billingReceiptNumber ? `, Receipt ${billingReceiptNumber}` : ""})`,
+              createdBy: req.user?.userId || null,
+            }).returning();
+
+            await db.insert(ipdDepositLedgerTable).values({
+              admissionId,
+              patientId: Number(adm.patient_id),
+              depositId: deposit.id,
+              entryType: "topup",
+              amount: String(Math.round(totalCollected * 100) / 100),
+              runningBalance: String(Math.round(newLedgerBalance * 100) / 100),
+              description: `Advance via Billing module bill ${bill.bill_number || billId}${billingReceiptNumber ? ` (Receipt ${billingReceiptNumber})` : ""}`,
+              referenceType: "deposit",
+              referenceId: deposit.id,
+              createdBy: req.user?.userId || null,
+            });
+            } // end if (!skipIpdSync)
+          }
+        }
+      } catch (ledgerErr: unknown) {
+        // Never block the payment response on ledger-sync failure; surface for ops.
+        req.log?.error({ err: ledgerErr, billId }, "IPD ledger sync failed for billing engine payment");
+      }
+    }
 
     if (bill.visit_id) {
       try {
@@ -2455,6 +2545,39 @@ router.post("/billing/lab/create-bill", requireAuth, async (req: Request, res: R
       bill: { ...bill, branch_id: branchId, bill_type: "lab", payment_status: "pending" },
     });
     res.json({ success: true, billId: bill.id, billNumber: bill.bill_number, netAmount: bill.net_amount, balanceDue: bill.balance_due });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/billing/lab/pending", requireAuth, requireRbac("billing", null, null, "view"), async (req: Request, res: Response): Promise<void> => {
+  try {
+    // Mirrors /billing/radiology/pending but reads lab bills directly from
+    // patient_bills (lab has no separate join table like radiology_order_bills).
+    // Org-scoped so a billing user in tenant A can never see tenant B's lab queue.
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const result = await db.execute(sql`
+      SELECT pb.id as bill_id, pb.id, pb.bill_number, pb.patient_id, pb.bill_type,
+        pb.items, pb.net_amount, pb.amount_paid, pb.balance_due, pb.payment_status,
+        pb.reference_id as lab_order_id, pb.payment_deadline, pb.created_at,
+        concat(p.first_name, ' ', p.last_name) as patient_name, p.mrn,
+        po.doctor_id as prescribed_by, po.is_emergency,
+        concat(d.first_name, ' ', d.last_name) as doctor_name
+      FROM patient_bills pb
+      JOIN patients p ON pb.patient_id = p.id
+      LEFT JOIN path_orders po ON pb.reference_type = 'lab_order'
+        AND po.id::text = pb.reference_id
+      LEFT JOIN doctors d ON po.doctor_id = d.id
+      WHERE pb.bill_type = 'lab'
+        AND pb.is_cancelled = false
+        AND pb.payment_status IN ('unpaid', 'pending', 'partial')
+        AND COALESCE(pb.org_id, 0) = COALESCE(${orgId}::int, 0)
+      ORDER BY
+        CASE WHEN po.is_emergency THEN 0 ELSE 1 END,
+        CASE WHEN pb.payment_deadline IS NOT NULL AND pb.payment_deadline < NOW() THEN 0 ELSE 1 END,
+        pb.created_at ASC
+    `);
+    res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

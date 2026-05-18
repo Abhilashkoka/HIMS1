@@ -1486,20 +1486,24 @@ function OperationDataForm({
 
 
 function OTAdvanceScheduleView() {
+  // NOTE: query keys MUST match those used in artifacts/hims/src/pages/Billing.tsx
+  // (OTAdvanceTracker) so a payment collected in the Billing module immediately
+  // refreshes the schedule view here. Previously this view used distinct keys
+  // (ot-schedule-*) and never invalidated when Billing paid an advance.
   const { data: pendingAdvances = [] } = useQuery({
-    queryKey: ["ot-schedule-advances"],
+    queryKey: ["ot-pending-advances"],
     queryFn: () => otApiFetch("/billing/ot/pending-advances"),
     refetchInterval: 15000,
   });
 
   const { data: overdueAdvances = [] } = useQuery({
-    queryKey: ["ot-schedule-overdue"],
+    queryKey: ["ot-overdue-advances"],
     queryFn: () => otApiFetch("/billing/ot/overdue-advances"),
     refetchInterval: 30000,
   });
 
   const { data: allRequests = [] } = useQuery({
-    queryKey: ["ot-schedule-all"],
+    queryKey: ["ot-all-requests"],
     queryFn: () => otApiFetch("/billing/ot/all-requests"),
   });
 

@@ -110,7 +110,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "refund-tracker" | "exception-dashboard" | "appt-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "refund-tracker" | "exception-dashboard" | "appt-billing" | "path-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -120,6 +120,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "refund-tracker", label: "Refund Tracker", icon: Receipt },
   { id: "exception-dashboard", label: "Exceptions", icon: AlertCircle },
   { id: "appt-billing", label: "OPD Billing Queue", icon: Stethoscope },
+  { id: "path-billing", label: "Pathology Billing", icon: FileText },
   { id: "rad-billing", label: "Radiology Billing", icon: Zap },
   { id: "ot-advances", label: "OT Advances", icon: Scissors },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
@@ -274,6 +275,7 @@ export default function Billing() {
       {activeTab === "refund-tracker" && <RefundTracker />}
       {activeTab === "exception-dashboard" && <ExceptionDashboard />}
       {activeTab === "appt-billing" && <AppointmentBillingQueue />}
+      {activeTab === "path-billing" && <PathologyBillingQueue />}
       {activeTab === "rad-billing" && <RadiologyBillingQueue />}
       {activeTab === "ot-advances" && <OTAdvanceTracker />}
       {activeTab === "rates" && <ServiceRateMaster />}
@@ -4331,6 +4333,111 @@ function RadiologyBillingQueue() {
                 body: JSON.stringify({ billId: selectedBill.id }),
               }).catch(() => {});
             }
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+
+function PathologyBillingQueue() {
+  const qc = useQueryClient();
+  const [showPayment, setShowPayment] = useState(false);
+  const [selectedBill, setSelectedBill] = useState<any>(null);
+
+  const { data: pendingBills = [] } = useQuery({
+    queryKey: ["pathology-billing-pending"],
+    queryFn: () => apiFetch("/billing/lab/pending"),
+    refetchInterval: 15000,
+  });
+
+  function handlePayClick(bill: any) {
+    setSelectedBill({
+      id: bill.bill_id,
+      bill_number: bill.bill_number,
+      net_amount: bill.net_amount,
+      amount_paid: bill.amount_paid,
+      balance_due: bill.balance_due,
+    });
+    setShowPayment(true);
+  }
+
+  function formatDeadline(d: string | null) {
+    if (!d) return null;
+    const deadline = new Date(d);
+    const now = new Date();
+    const overdue = deadline < now;
+    return { text: deadline.toLocaleString(), overdue };
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <CardTitle>Pathology Billing Queue</CardTitle>
+          <p className="text-sm text-muted-foreground">Lab bills awaiting payment. Collecting payment here clears the pathology sample-collection gate automatically.</p>
+        </CardHeader>
+        <CardContent>
+          {pendingBills.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">No pending pathology bills.</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Bill #</TableHead>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>Doctor</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead className="text-right">Paid</TableHead>
+                  <TableHead className="text-right">Balance</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Deadline</TableHead>
+                  <TableHead>Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pendingBills.map((b: any) => {
+                  const dl = formatDeadline(b.payment_deadline);
+                  return (
+                    <TableRow key={b.id} className={b.is_emergency ? "bg-red-50" : ""}>
+                      <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
+                      <TableCell>
+                        <div className="font-medium">{b.patient_name}</div>
+                        <div className="text-xs text-muted-foreground">{b.mrn}</div>
+                      </TableCell>
+                      <TableCell>{b.doctor_name || "--"}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(b.net_amount)}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(b.amount_paid)}</TableCell>
+                      <TableCell className="text-right font-medium">{formatCurrency(b.balance_due)}</TableCell>
+                      <TableCell>
+                        <Badge variant={b.payment_status === "partial" ? "secondary" : "outline"}>
+                          {b.payment_status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className={dl?.overdue ? "text-red-600" : ""}>
+                        {dl ? dl.text : "--"}
+                      </TableCell>
+                      <TableCell>
+                        <Button size="sm" onClick={() => handlePayClick(b)}>Collect</Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {showPayment && selectedBill && (
+        <PaymentCollectionDialog
+          bill={selectedBill}
+          onClose={() => {
+            setShowPayment(false);
+            setSelectedBill(null);
+            qc.invalidateQueries({ queryKey: ["pathology-billing-pending"] });
+            qc.invalidateQueries({ queryKey: ["billing-engine-stats"] });
           }}
         />
       )}
