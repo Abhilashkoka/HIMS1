@@ -55,6 +55,8 @@ export const BILL_PURPOSE_LABELS: Readonly<Record<string, string>> = Object.free
   ot: "Operation Theater",
   blood_bank: "Blood Bank",
   ambulance: "Ambulance Service",
+  dialysis_session: "Dialysis Session",
+  vaccination: "Vaccination",
 
   other: "Other Charges",
 });
