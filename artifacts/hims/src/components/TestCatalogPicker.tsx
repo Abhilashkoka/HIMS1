@@ -222,26 +222,41 @@ export async function tryAutoMapCatalog(
   testName: string,
   category: "pathology" | "radiology",
   threshold = 0.85,
+  /** Min score gap between the #1 and #2 candidate required before we'll
+   *  auto-map. Prevents silent picks when an ambiguous shorthand (e.g.
+   *  a shared alias) hits multiple catalog rows with similar scores. */
+  ambiguityGap = 0.15,
 ): Promise<CatalogMatch | null> {
   if (!testName || testName.trim().length < 2) return null;
   try {
-    const url = `${API}/api/catalog/match?q=${encodeURIComponent(testName)}&category=${category}&limit=1`;
+    // Fetch top 2 so we can detect ambiguity. If the runner-up is nearly
+    // as good as the leader, the picker must show both and let the doctor
+    // choose.
+    const url = `${API}/api/catalog/match?q=${encodeURIComponent(testName)}&category=${category}&limit=2`;
     const r = await authFetch(url, { headers: { Authorization: `Bearer ${token()}` } });
     if (!r.ok) return null;
     const data = await r.json();
-    const top = Array.isArray(data.matches) && data.matches[0];
+    const matches: any[] = Array.isArray(data.matches) ? data.matches : [];
+    const top = matches[0];
+    const runnerUp = matches[1];
     if (!top) return null;
-    if (top.exact || Number(top.score) >= threshold) {
-      return {
-        id: Number(top.id),
-        name: String(top.name),
-        department: top.department ?? null,
-        price: Number(top.price ?? 0),
-        score: Number(top.score ?? 0),
-        exact: Boolean(top.exact),
-      };
+    const topScore = Number(top.score ?? 0);
+    if (topScore < threshold && !top.exact) return null;
+    if (runnerUp) {
+      const gap = topScore - Number(runnerUp.score ?? 0);
+      if (gap < ambiguityGap) {
+        // Top two are close — ambiguous, force the doctor to pick.
+        return null;
+      }
     }
-    return null;
+    return {
+      id: Number(top.id),
+      name: String(top.name),
+      department: top.department ?? null,
+      price: Number(top.price ?? 0),
+      score: topScore,
+      exact: Boolean(top.exact),
+    };
   } catch {
     return null;
   }

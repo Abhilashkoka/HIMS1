@@ -39,18 +39,40 @@ interface MatchRow {
 }
 
 async function matchPathology(q: string, limit: number): Promise<MatchRow[]> {
-  // Combine similarity() (whole-string) and word_similarity() (best-word)
-  // and take the max. Word similarity catches "cbc" -> "Complete Blood
-  // Count (CBC)" where whole-string similarity is low.
+  // Three signal sources, max wins:
+  //   1. similarity(name, q)        — whole-string trigram
+  //   2. word_similarity(q, name)   — best-token (catches "cbc" inside
+  //                                   "Complete Blood Count (CBC)")
+  //   3. exact alias hit            — clinical shorthand seeded in
+  //                                   `aliases` column ("LFT", "BSF", "HbA1c")
+  //                                   gets a clean 1.0 so the auto-mapper
+  //                                   treats it as canonical.
+  // The exact flag is true on a canonical-name match OR an exact alias.
   const r = await pool.query(
     `SELECT id, name, department, price::float AS price,
-            GREATEST(similarity(lower(name), lower($1)),
-                     word_similarity(lower($1), lower(name))) AS score,
-            (lower(name) = lower($1)) AS exact
+            GREATEST(
+              similarity(lower(name), lower($1)),
+              word_similarity(lower($1), lower(name)),
+              CASE WHEN EXISTS (
+                SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                 WHERE lower(a) = lower($1)
+              ) THEN 1.0 ELSE 0 END
+            ) AS score,
+            (lower(name) = lower($1)
+             OR EXISTS (
+               SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                WHERE lower(a) = lower($1)
+             )) AS exact
        FROM path_test_master
       WHERE is_active = true
         AND (lower(name) % lower($1)
-             OR lower(name) ILIKE '%' || lower($1) || '%')
+             OR lower(name) ILIKE '%' || lower($1) || '%'
+             OR EXISTS (
+               SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                WHERE lower(a) = lower($1)
+                   OR lower(a) % lower($1)
+                   OR lower(a) ILIKE '%' || lower($1) || '%'
+             ))
       ORDER BY exact DESC, score DESC, name ASC
       LIMIT $2`,
     [q, limit]
@@ -76,14 +98,30 @@ async function matchRadiology(q: string, limit: number, orgId: number): Promise<
             investigation_name AS name,
             modality AS department,
             COALESCE(base_price, 0)::float AS price,
-            GREATEST(similarity(lower(investigation_name), lower($1)),
-                     word_similarity(lower($1), lower(investigation_name))) AS score,
-            (lower(investigation_name) = lower($1)) AS exact
+            GREATEST(
+              similarity(lower(investigation_name), lower($1)),
+              word_similarity(lower($1), lower(investigation_name)),
+              CASE WHEN EXISTS (
+                SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                 WHERE lower(a) = lower($1)
+              ) THEN 1.0 ELSE 0 END
+            ) AS score,
+            (lower(investigation_name) = lower($1)
+             OR EXISTS (
+               SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                WHERE lower(a) = lower($1)
+             )) AS exact
        FROM investigation_master
       WHERE org_id = $3
         AND is_active = true
         AND (lower(investigation_name) % lower($1)
-             OR lower(investigation_name) ILIKE '%' || lower($1) || '%')
+             OR lower(investigation_name) ILIKE '%' || lower($1) || '%'
+             OR EXISTS (
+               SELECT 1 FROM unnest(COALESCE(aliases, ARRAY[]::text[])) a
+                WHERE lower(a) = lower($1)
+                   OR lower(a) % lower($1)
+                   OR lower(a) ILIKE '%' || lower($1) || '%'
+             ))
       ORDER BY exact DESC, score DESC, investigation_name ASC
       LIMIT $2`,
     [q, limit, orgId]
