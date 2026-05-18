@@ -1398,12 +1398,18 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
       }
       const billN = await nextSeq("patient_bill_number_seq", "patient_bills", "bill_number");
       pathBillNumber = `BILL-${String(billN).padStart(6, "0")}`;
+      // bill_type='lab' and reference_type='lab_order' so this surfaces in the
+      // /billing/lab/pending queue (which joins path_orders on those exact values).
+      // payment_status='unpaid' (queue accepts unpaid/pending/partial; using
+      // 'unpaid' keeps semantics consistent with the radiology queue which only
+      // accepts 'unpaid'/'partial'). balance_due seeded to net_amount so the
+      // cashier UI shows the correct outstanding figure.
       const bill = await client.query(
         `INSERT INTO patient_bills
            (org_id, branch_id, entity_id, bill_number, patient_id, visit_id, doctor_id,
-            bill_type, items, subtotal, net_amount, gross_amount,
+            bill_type, items, subtotal, net_amount, gross_amount, balance_due,
             payment_status, payment_deadline, reference_type, reference_id, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'pathology',$8::jsonb,$9,$9,$9,'pending',NULL,'path_order',$10,$11)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'lab',$8::jsonb,$9,$9,$9,$9,'unpaid',NULL,'lab_order',$10,$11)
          RETURNING id`,
         [
           writeOrgId, writeBranchId, writeEntityId, pathBillNumber,
@@ -1454,12 +1460,15 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
       // always short) as the stable scalar reference. The actual per-order
       // breakdown lives in `items` jsonb, and each radiology_order carries
       // bill_id pointing back, so the linkage is bidirectional and complete.
+      // payment_status='unpaid' — the radiology queue filters on
+      // ('unpaid','partial') only (no 'pending'), so the bill must be 'unpaid'
+      // to show up. balance_due seeded to net_amount for correct UI display.
       const bill = await client.query(
         `INSERT INTO patient_bills
            (org_id, branch_id, entity_id, bill_number, patient_id, visit_id, doctor_id,
-            bill_type, items, subtotal, net_amount, gross_amount,
+            bill_type, items, subtotal, net_amount, gross_amount, balance_due,
             payment_status, payment_deadline, reference_type, reference_id, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'radiology',$8::jsonb,$9,$9,$9,'pending',NULL,'opd_visit',$10,$11)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'radiology',$8::jsonb,$9,$9,$9,$9,'unpaid',NULL,'opd_visit',$10,$11)
          RETURNING id`,
         [
           writeOrgId, writeBranchId, writeEntityId, radBillNumber,
@@ -1475,6 +1484,26 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
           WHERE id = ANY($2::int[])`,
         [radBillId, radOrderRefs.map(r => r.id)]
       );
+      // Populate radiology_order_bills — this is the join table the
+      // /billing/radiology/pending queue reads from. Without these rows the
+      // bill exists but is invisible to the radiology reception cashier.
+      // One row per radiology_order, each carrying its own investigation
+      // line item from radLineItems for the cashier display.
+      for (let i = 0; i < radOrderRefs.length; i++) {
+        const ref = radOrderRefs[i];
+        const lineItem = radLineItems[i];
+        await client.query(
+          `INSERT INTO radiology_order_bills
+             (bill_id, radiology_order_id, patient_id, prescribed_by,
+              investigations, payment_deadline, is_emergency, is_ipd,
+              payment_status, amount)
+           VALUES ($1,$2,$3,$4,$5::jsonb,NULL,false,false,'unpaid',$6)`,
+          [
+            radBillId, ref.id, visit.patient_id, visit.doctor_id,
+            JSON.stringify([lineItem]), lineItem.amount,
+          ]
+        );
+      }
     }
 
     await client.query(
@@ -1495,7 +1524,7 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
         bill_id: pathBillId,
         bill_number: pathBillNumber,
         bill_total: pathBillTotal,
-        payment_status: "pending",
+        payment_status: "unpaid",
       },
       radiology: {
         count: radiologyTests.length,
@@ -1503,7 +1532,7 @@ router.post("/opd/visits/:id/finalize-orders", requireAuth, requireRbac("opd",nu
         bill_id: radBillId,
         bill_number: radBillNumber,
         bill_total: radBillTotal,
-        payment_status: "pending",
+        payment_status: "unpaid",
       },
       pharmacy:  { count: medications.length, payment_status: "pending" },
       lab_reports_created: labRowsInserted.length,
