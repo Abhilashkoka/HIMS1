@@ -1,5 +1,6 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { TestCatalogPicker, tryAutoMapCatalog, type CatalogMatch } from "@/components/TestCatalogPicker";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -19,10 +20,27 @@ interface Prescription {
 interface Investigation {
   test_name: string; urgency: string; notes: string;
   category?: "pathology" | "radiology";
+  /** Catalog row id once the doctor (or auto-mapper) has resolved this entry
+   *  against path_test_master / investigation_master. Required by the OPD
+   *  finalize validator — items without it cannot be finalized. */
+  catalog_id?: number;
 }
 
 interface AiRxSuggestion extends Prescription { _id: string; }
-interface AiInvSuggestion extends Investigation { _id: string; category: "pathology" | "radiology"; }
+interface AiInvSuggestion extends Investigation {
+  _id: string;
+  category: "pathology" | "radiology";
+  /** True if the AI's raw test_name did not auto-resolve to the catalog and
+   *  the doctor must pick a match before this suggestion can be accepted. */
+  needs_picking?: boolean;
+  /** Original AI-suggested name, kept for the audit trail / tooltip when the
+   *  test_name has been swapped by auto-mapping. */
+  ai_original_name?: string;
+  /** Monotonic version bumped on every user action that would invalidate an
+   *  in-flight auto-map response (category switch, manual pick, etc). Stale
+   *  auto-map callbacks compare against this and bail. */
+  map_version?: number;
+}
 
 const RADIOLOGY_KEYWORDS = [
   "x-ray", "xray", " ct ", "ct scan", "ct ", "mri", "ultrasound", "usg",
@@ -50,7 +68,7 @@ const emptyForm: ConsultationForm = {
 };
 
 const emptyRx: Prescription = { drug_name: "", dosage: "", frequency: "BD", duration: "5 days", route: "oral", instructions: "" };
-const emptyInv: Investigation = { test_name: "", urgency: "routine", notes: "" };
+const emptyInv: Investigation = { test_name: "", urgency: "routine", notes: "", category: "pathology" };
 
 const SpeechRecognitionAPI = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -191,11 +209,34 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
             .map((inv: any) => ({
               _id: nextSuggId(),
               test_name: inv.test_name || "",
+              ai_original_name: inv.test_name || "",
               urgency: ["routine", "urgent", "stat"].includes(inv.urgency) ? inv.urgency : "routine",
               notes: inv.notes || "",
               category: classifyInvestigation(inv.test_name || ""),
+              needs_picking: true,
             }));
-          if (validInv.length) setAiInvQueue(prev => [...prev, ...validInv]);
+          if (validInv.length) {
+            // Stage the suggestions immediately so the doctor sees them, then
+            // try to auto-map each one against the canonical catalog. High-
+            // confidence matches replace the raw AI name with the canonical
+            // catalog name and record the catalog_id so the row can be
+            // accepted directly. Low-confidence rows stay flagged as
+            // needs_picking and the doctor must pick from the dropdown.
+            const seeded = validInv.map(v => ({ ...v, map_version: 0 }));
+            setAiInvQueue(prev => [...prev, ...seeded]);
+            for (const inv of seeded) {
+              const launchedVersion = inv.map_version ?? 0;
+              tryAutoMapCatalog(inv.test_name, inv.category).then(match => {
+                if (!match) return;
+                // Guard against stale responses: if the doctor switched
+                // category or manually picked in the meantime, map_version
+                // will have advanced and this result is for the wrong query.
+                setAiInvQueue(prev => prev.map(x => (x._id === inv._id && (x.map_version ?? 0) === launchedVersion)
+                  ? { ...x, test_name: match.name, catalog_id: match.id, needs_picking: false }
+                  : x));
+              }).catch(() => { /* picker fallback will handle it */ });
+            }
+          }
         }
         const parts = [];
         if (data.subjective || data.objective || data.assessment || data.plan) parts.push("SOAP notes auto-filled");
@@ -350,10 +391,18 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const acceptInvSuggestion = useCallback((id: string) => {
     setAiInvQueue(prev => {
       const item = prev.find(x => x._id === id);
-      if (item) {
-        const { _id, ...inv } = item;
-        setInvestigations(p => [...p, inv]);
+      if (!item) return prev;
+      // Hard guard: block accept until the row has been resolved against the
+      // catalog. Otherwise the finalize endpoint will silently 400 with
+      // unknown_pathology_tests / unknown_radiology_tests and the order will
+      // never reach the billing queue.
+      if (!item.catalog_id) {
+        setMessage({ type: "error", text: "Pick a catalog match for this AI suggestion before accepting." });
+        setTimeout(() => setMessage(null), 4000);
+        return prev;
       }
+      const { _id, needs_picking, ai_original_name, ...inv } = item;
+      setInvestigations(p => [...p, inv]);
       return prev.filter(x => x._id !== id);
     });
   }, []);
@@ -371,12 +420,26 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   }, []);
 
   const acceptAllSuggestions = useCallback(() => {
+    // Only auto-accept investigations that successfully auto-mapped to the
+    // catalog. Anything still needing a manual pick stays in the queue so the
+    // doctor explicitly resolves it; without a catalog_id the finalize call
+    // would fail downstream.
+    const resolvedInv = aiInvQueue.filter(inv => !!inv.catalog_id);
+    const unresolvedInv = aiInvQueue.filter(inv => !inv.catalog_id);
     setPrescriptions(p => [...p, ...aiRxQueue.map(({ _id, ...rx }) => rx)]);
-    setInvestigations(p => [...p, ...aiInvQueue.map(({ _id, ...inv }) => inv)]);
+    setInvestigations(p => [...p, ...resolvedInv.map(({ _id, needs_picking, ai_original_name, ...inv }) => inv)]);
     setDiagnosisCodes(p => Array.from(new Set([...p, ...aiDxQueue])));
     setAiRxQueue([]);
-    setAiInvQueue([]);
+    setAiInvQueue(unresolvedInv);
     setAiDxQueue([]);
+    if (unresolvedInv.length > 0) {
+      setMessage({
+        type: "error",
+        text: `${unresolvedInv.length} AI suggestion(s) still need a catalog match — pick or reject them before finalising.`,
+      });
+      setTimeout(() => setMessage(null), 5000);
+      return;
+    }
     setMessage({ type: "success", text: "All AI suggestions accepted." });
     setTimeout(() => setMessage(null), 2500);
   }, [aiRxQueue, aiInvQueue, aiDxQueue]);
@@ -664,31 +727,69 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
             <div>
               <div className="text-xs font-medium text-purple-800 mb-1">Suggested investigations ({aiInvQueue.length})</div>
               <div className="space-y-2">
-                {aiInvQueue.map((inv) => (
-                  <div key={inv._id} className="bg-white border border-purple-200 rounded p-2.5">
-                    <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-2 items-center">
-                      <input value={inv.test_name} onChange={e => updateInvSuggestion(inv._id, "test_name", e.target.value)}
-                        className="col-span-2 border rounded px-2 py-1 text-sm font-medium" placeholder="Test name" />
-                      <select value={inv.category} onChange={e => updateInvSuggestion(inv._id, "category", e.target.value)}
-                        className={`border rounded px-2 py-1 text-xs font-medium ${inv.category === "radiology" ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
-                        <option value="pathology">Pathology / Lab</option>
-                        <option value="radiology">Radiology</option>
-                      </select>
-                      <select value={inv.urgency} onChange={e => updateInvSuggestion(inv._id, "urgency", e.target.value)}
-                        className="border rounded px-2 py-1 text-sm">
-                        <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">STAT</option>
-                      </select>
-                      <input value={inv.notes} onChange={e => updateInvSuggestion(inv._id, "notes", e.target.value)}
-                        className="border rounded px-2 py-1 text-sm" placeholder="Notes" />
+                {aiInvQueue.map((inv) => {
+                  const onPick = (m: CatalogMatch) => {
+                    setAiInvQueue(prev => prev.map(x => x._id === inv._id
+                      ? { ...x, test_name: m.name, catalog_id: m.id, needs_picking: false }
+                      : x));
+                  };
+                  const onCategoryChange = (newCat: "pathology" | "radiology") => {
+                    // Switching category invalidates the current catalog match
+                    // AND any in-flight auto-map response (bump map_version).
+                    setAiInvQueue(prev => prev.map(x => x._id === inv._id
+                      ? {
+                          ...x,
+                          category: newCat,
+                          catalog_id: undefined,
+                          needs_picking: true,
+                          test_name: x.ai_original_name || x.test_name,
+                          map_version: (x.map_version ?? 0) + 1,
+                        }
+                      : x));
+                  };
+                  return (
+                    <div key={inv._id} className="bg-white border border-purple-200 rounded p-2.5">
+                      <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-2 items-center">
+                        <div className="col-span-2 pb-3">
+                          <TestCatalogPicker
+                            value={inv.catalog_id ? inv.test_name : ""}
+                            category={inv.category}
+                            onPick={onPick}
+                            needsPicking={!inv.catalog_id}
+                            placeholder={inv.ai_original_name ? `AI: "${inv.ai_original_name}"` : "Search catalog..."}
+                          />
+                        </div>
+                        <select value={inv.category} onChange={e => onCategoryChange(e.target.value as "pathology" | "radiology")}
+                          className={`border rounded px-2 py-1 text-xs font-medium ${inv.category === "radiology" ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                          <option value="pathology">Pathology / Lab</option>
+                          <option value="radiology">Radiology</option>
+                        </select>
+                        <select value={inv.urgency} onChange={e => updateInvSuggestion(inv._id, "urgency", e.target.value)}
+                          className="border rounded px-2 py-1 text-sm">
+                          <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">STAT</option>
+                        </select>
+                        <input value={inv.notes} onChange={e => updateInvSuggestion(inv._id, "notes", e.target.value)}
+                          className="border rounded px-2 py-1 text-sm" placeholder="Notes" />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[10px] text-gray-500">
+                          {inv.catalog_id
+                            ? (inv.ai_original_name && inv.ai_original_name !== inv.test_name
+                                ? <span className="text-green-700">AI → mapped to catalog</span>
+                                : <span className="text-green-700">catalog confirmed</span>)
+                            : <span className="text-amber-700">AI suggested — pick a catalog match before accepting</span>}
+                        </div>
+                        <div className="flex gap-2">
+                          <button onClick={() => rejectInvSuggestion(inv._id)}
+                            className="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50">Reject</button>
+                          <button onClick={() => acceptInvSuggestion(inv._id)}
+                            disabled={!inv.catalog_id}
+                            className="px-3 py-1 text-xs bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed">Accept</button>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex gap-2 justify-end">
-                      <button onClick={() => rejectInvSuggestion(inv._id)}
-                        className="px-3 py-1 text-xs border border-gray-300 text-gray-600 rounded hover:bg-gray-50">Reject</button>
-                      <button onClick={() => acceptInvSuggestion(inv._id)}
-                        className="px-3 py-1 text-xs bg-green-600 text-white rounded hover:bg-green-700">Accept</button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -847,29 +948,56 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
       {activeSection === "inv" && (
         <div className="space-y-3">
           {investigations.length === 0 && <div className="text-sm text-gray-400">No investigations ordered</div>}
-          {investigations.map((inv, i) => (
-            <div key={i} className="border rounded p-3 bg-gray-50">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-gray-500">Investigation #{i + 1}</span>
-                {canEdit && (
-                  <button onClick={() => setInvestigations(prev => prev.filter((_, j) => j !== i))}
-                    className="text-red-500 text-xs hover:underline">Remove</button>
-                )}
+          {investigations.map((inv, i) => {
+            const cat: "pathology" | "radiology" = inv.category ?? classifyInvestigation(inv.test_name);
+            const onCategoryChange = (newCat: "pathology" | "radiology") => {
+              // Category change invalidates the current catalog pick since
+              // pathology and radiology come from different masters.
+              setInvestigations(prev => prev.map((x, j) => j === i
+                ? { ...x, category: newCat, catalog_id: undefined, test_name: "" }
+                : x));
+            };
+            return (
+              <div key={i} className="border rounded p-3 bg-gray-50">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-medium text-gray-500">Investigation #{i + 1}</span>
+                  {canEdit && (
+                    <button onClick={() => setInvestigations(prev => prev.filter((_, j) => j !== i))}
+                      className="text-red-500 text-xs hover:underline">Remove</button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-start">
+                  <select value={cat} onChange={e => onCategoryChange(e.target.value as "pathology" | "radiology")} disabled={!canEdit}
+                    className={`w-full border rounded px-2 py-1 text-sm font-medium disabled:bg-gray-100 ${cat === "radiology" ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                    <option value="pathology">Pathology / Lab</option>
+                    <option value="radiology">Radiology</option>
+                  </select>
+                  <div className="md:col-span-1 pb-3">
+                    <TestCatalogPicker
+                      value={inv.catalog_id ? inv.test_name : ""}
+                      category={cat}
+                      onPick={(m) => {
+                        setInvestigations(prev => prev.map((x, j) => j === i
+                          ? { ...x, test_name: m.name, catalog_id: m.id, category: cat }
+                          : x));
+                      }}
+                      disabled={!canEdit}
+                      needsPicking={!inv.catalog_id}
+                      placeholder="Search catalog (min 2 chars)..."
+                    />
+                  </div>
+                  <select value={inv.urgency} onChange={e => updateInv(i, "urgency", e.target.value)} disabled={!canEdit}
+                    className="w-full border rounded px-2 py-1 text-sm disabled:bg-gray-100">
+                    <option value="routine">Routine</option>
+                    <option value="urgent">Urgent</option>
+                    <option value="stat">STAT</option>
+                  </select>
+                  <input type="text" value={inv.notes} onChange={e => updateInv(i, "notes", e.target.value)} disabled={!canEdit}
+                    className="w-full border rounded px-2 py-1 text-sm disabled:bg-gray-100" placeholder="Notes" />
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <input type="text" value={inv.test_name} onChange={e => updateInv(i, "test_name", e.target.value)} disabled={!canEdit}
-                  className="w-full border rounded px-2 py-1 text-sm disabled:bg-gray-100" placeholder="Test name (e.g. CBC)" />
-                <select value={inv.urgency} onChange={e => updateInv(i, "urgency", e.target.value)} disabled={!canEdit}
-                  className="w-full border rounded px-2 py-1 text-sm disabled:bg-gray-100">
-                  <option value="routine">Routine</option>
-                  <option value="urgent">Urgent</option>
-                  <option value="stat">STAT</option>
-                </select>
-                <input type="text" value={inv.notes} onChange={e => updateInv(i, "notes", e.target.value)} disabled={!canEdit}
-                  className="w-full border rounded px-2 py-1 text-sm disabled:bg-gray-100" placeholder="Notes" />
-              </div>
-            </div>
-          ))}
+            );
+          })}
           {canEdit && (
             <button onClick={() => setInvestigations(prev => [...prev, { ...emptyInv }])}
               className="px-4 py-2 border border-dashed rounded text-sm text-gray-500 hover:bg-gray-50 w-full">
