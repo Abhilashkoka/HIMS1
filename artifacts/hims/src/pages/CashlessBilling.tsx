@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { formatBillPurpose } from "@workspace/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -133,7 +134,7 @@ function BillSelector({ selectedBillId, onSelectBill }: { selectedBillId: number
               <td className="p-2 font-mono text-xs font-medium">{b.bill_number}</td>
               <td className="p-2">{b.patient_name} <span className="text-xs text-muted-foreground">({b.mrn})</span></td>
               <td className="p-2 text-xs">{b.tpa_name || "-"}</td>
-              <td className="p-2 text-xs capitalize">{b.bill_type}</td>
+              <td className="p-2 text-xs">{formatBillPurpose(b.bill_type)}</td>
               <td className="p-2"><span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[b.status] || ""}`}>{b.status}</span></td>
               <td className="p-2 text-right font-mono">₹{Number(b.total_billed_amount || 0).toLocaleString()}</td>
               <td className="p-2 text-right font-mono text-green-700">₹{Number(b.tpa_payable_amount || 0).toLocaleString()}</td>

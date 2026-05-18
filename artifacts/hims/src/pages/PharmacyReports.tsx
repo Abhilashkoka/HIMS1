@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { formatBillPurpose } from "@workspace/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -560,7 +561,7 @@ function DailySalesRegister({ from, to }: { from: string; to: string }) {
       <ReportTable data={rows} columns={[
         { key: 'bill_number', label: 'Bill #' },
         { key: 'bill_date', label: 'Date', fmt: (v: string) => v ? new Date(v).toLocaleString() : '-' },
-        { key: 'bill_type', label: 'Type' },
+        { key: 'bill_type', label: 'Purpose', fmt: (v: any) => formatBillPurpose(v) },
         { key: 'patient_name', label: 'Patient' },
         { key: 'total_amount', label: 'Amount', align: 'right', fmt: (v: any) => fmtCurrency(parseFloat(v)) },
         { key: 'tax_amount', label: 'Tax', align: 'right', fmt: (v: any) => fmtCurrency(parseFloat(v)) },

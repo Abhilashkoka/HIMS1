@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { formatBillPurpose } from "@workspace/shared";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1078,7 +1079,7 @@ function OutstandingDuesReport() {
         { key: "bill_number", label: "Bill #" },
         { key: "bill_date", label: "Date", fmt: fmtDate },
         { key: "patient_name", label: "Patient", sub: "mrn" },
-        { key: "bill_type", label: "Type" },
+        { key: "bill_type", label: "Purpose", fmt: (v: any) => formatBillPurpose(v) },
         { key: "patient_category", label: "Category" },
         { key: "net_amount", label: "Net", align: "right", fmt: (v: any) => fmtCurrency(Number(v)) },
         { key: "amount_paid", label: "Paid", align: "right", fmt: (v: any) => fmtCurrency(Number(v)) },
@@ -1109,7 +1110,7 @@ function GstCollectionReport({ from, to }: { from: string; to: string }) {
         { key: "bill_number", label: "Bill #" },
         { key: "bill_date", label: "Date", fmt: fmtDate },
         { key: "patient_name", label: "Patient" },
-        { key: "bill_type", label: "Type" },
+        { key: "bill_type", label: "Purpose", fmt: (v: any) => formatBillPurpose(v) },
         { key: "taxable_amount", label: "Taxable", align: "right", fmt: (v: any) => fmtCurrency(Number(v)) },
         { key: "gst_amount", label: "GST", align: "right", fmt: (v: any) => fmtCurrency(Number(v)) },
         { key: "net_amount", label: "Net", align: "right", fmt: (v: any) => fmtCurrency(Number(v)) },

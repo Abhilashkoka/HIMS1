@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { formatBillPurpose } from "@workspace/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -166,7 +167,7 @@ function BillsTab() {
               filtered.map((bill: any) => (
                 <tr key={bill.id} className="hover:bg-muted/30">
                   <td className="p-2.5 font-mono text-xs">{bill.bill_number}</td>
-                  <td className="p-2.5"><span className={`text-xs px-1.5 py-0.5 rounded ${bill.bill_type === 'insurance' ? 'bg-blue-100 text-blue-700' : bill.bill_type === 'IPD' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-700'}`}>{bill.bill_type}</span></td>
+                  <td className="p-2.5"><span className={`text-xs px-1.5 py-0.5 rounded ${bill.bill_type === 'insurance' ? 'bg-blue-100 text-blue-700' : bill.bill_type === 'IPD' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-700'}`}>{formatBillPurpose(bill.bill_type)}</span></td>
                   <td className="p-2.5">{bill.patient_name || bill.customer_name || '-'}</td>
                   <td className="p-2.5 text-right font-semibold">Rs. {parseFloat(bill.net_amount).toFixed(2)}</td>
                   <td className="p-2.5 text-center text-xs">{bill.payment_mode || '-'}</td>
@@ -207,7 +208,7 @@ function BillDetail({ bill }: { bill: any }) {
     <div className="space-y-4 text-sm">
       <div className="grid grid-cols-2 gap-3">
         <div><p className="text-xs text-muted-foreground">Bill Number</p><p className="font-mono font-semibold">{bill.bill_number}</p></div>
-        <div><p className="text-xs text-muted-foreground">Type</p><p className="font-semibold">{bill.bill_type}</p></div>
+        <div><p className="text-xs text-muted-foreground">Purpose</p><p className="font-semibold">{formatBillPurpose(bill.bill_type)}</p></div>
         <div><p className="text-xs text-muted-foreground">Patient / Customer</p><p>{bill.patient_name || bill.customer_name || '-'}</p></div>
         <div><p className="text-xs text-muted-foreground">Date</p><p>{new Date(bill.created_at).toLocaleString()}</p></div>
         {bill.tpa_name && <div><p className="text-xs text-muted-foreground">TPA / Insurer</p><p>{bill.tpa_name} - {bill.insurance_company}</p></div>}

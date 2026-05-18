@@ -10,3 +10,4 @@ export {
 export type { ModuleRegistryEntry, ModuleCategory } from "./module-registry";
 export { MODULE_PATH_MAP, findModuleForPath } from "./module-paths";
 export type { ModulePathEntry } from "./module-paths";
+export { BILL_PURPOSE_LABELS, formatBillPurpose } from "./bill-purpose";

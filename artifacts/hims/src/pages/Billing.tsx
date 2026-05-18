@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useSearch } from "wouter";
+import { formatBillPurpose } from "@workspace/shared";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -2454,9 +2455,15 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
     <Dialog open onOpenChange={() => onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Collect Payment - {bill.bill_number}</DialogTitle>
+          <DialogTitle>
+            Collect Payment for {formatBillPurpose(bill.bill_type)} – {bill.bill_number}
+          </DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
+          <div className="rounded border bg-primary/5 px-3 py-2">
+            <span className="text-xs uppercase tracking-wide text-muted-foreground">Purpose</span>
+            <p className="font-semibold" data-testid="text-bill-purpose">{formatBillPurpose(bill.bill_type)}</p>
+          </div>
           <div className="flex justify-between p-3 bg-muted rounded">
             <div>
               <span className="text-sm text-muted-foreground">Net Amount</span>
@@ -2808,7 +2815,7 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
               <TableRow>
                 <TableHead>Bill #</TableHead>
                 <TableHead>Patient</TableHead>
-                <TableHead>Type</TableHead>
+                <TableHead>Purpose</TableHead>
                 <TableHead>{isCancelledView ? "Cancelled" : "Date"}</TableHead>
                 <TableHead className="text-right">Net Amount</TableHead>
                 {isCancelledView ? (
@@ -2835,7 +2842,7 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
                     <div className="text-sm font-medium">{b.patient_name}</div>
                     <div className="text-xs text-muted-foreground">{b.patient_mrn}</div>
                   </TableCell>
-                  <TableCell className="text-xs capitalize">{b.bill_type?.replace(/_/g, " ")}</TableCell>
+                  <TableCell className="text-xs" data-testid={`text-purpose-${b.id}`}>{formatBillPurpose(b.bill_type)}</TableCell>
                   <TableCell className="text-xs">
                     {isCancelledView ? formatDate(b.cancelled_at || b.bill_date) : formatDate(b.bill_date)}
                   </TableCell>
@@ -3039,6 +3046,7 @@ function ReceiptList() {
                 <div><span className="text-muted-foreground">Receipt #:</span> {receiptDetail.receipt_number}</div>
                 <div><span className="text-muted-foreground">Date:</span> {formatDate(receiptDetail.receipt_date)}</div>
                 <div><span className="text-muted-foreground">Bill #:</span> {receiptDetail.bill_number}</div>
+                <div><span className="text-muted-foreground">Purpose:</span> <span className="font-medium">{formatBillPurpose(receiptDetail.bill_type)}</span></div>
                 <div><span className="text-muted-foreground">Patient:</span> {receiptDetail.patient_name}</div>
                 <div><span className="text-muted-foreground">MRN:</span> {receiptDetail.patient_mrn}</div>
                 <div><span className="text-muted-foreground">Mode:</span> <span className="capitalize">{receiptDetail.payment_mode}</span></div>
