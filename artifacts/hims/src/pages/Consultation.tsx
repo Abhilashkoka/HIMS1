@@ -429,7 +429,37 @@ export default function Consultation() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 gap-6">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2"><FileText className="h-4 w-4 text-primary" /> Doctor Consultation</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {visitId ? (
+                    <div data-testid="doctor-consultation-panel">
+                      <OPDConsultation
+                        visitId={visitId}
+                        visitStatus={
+                          entry.status === "completed" ? "consultation_complete" :
+                          entry.status === "in_consultation" ? "in_consultation" :
+                          ((nurseAssessment as any)?.id || (nurseAssessment as any)?.triage_category || (nurseAssessment as any)?.recorded_at) ? "nurse_assessed" :
+                          "registered_paid"
+                        }
+                        patientName={entry.patientName || ""}
+                        onConsultationSaved={() => {
+                          queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
+                          queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-md border border-dashed border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
+                      Click <b>Start Consultation</b> to begin. The doctor consultation workspace (SOAP notes, prescriptions, investigations, AI dictation) will appear here once the visit is started.
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
               <Card>
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm flex items-center gap-2"><Stethoscope className="h-4 w-4 text-primary" /> Symptoms / Findings</CardTitle>
@@ -486,36 +516,6 @@ export default function Consultation() {
                       </button>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm flex items-center gap-2"><FileText className="h-4 w-4 text-primary" /> Doctor Consultation</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {visitId ? (
-                    <div data-testid="doctor-consultation-panel">
-                      <OPDConsultation
-                        visitId={visitId}
-                        visitStatus={
-                          entry.status === "completed" ? "consultation_complete" :
-                          entry.status === "in_consultation" ? "in_consultation" :
-                          ((nurseAssessment as any)?.id || (nurseAssessment as any)?.triage_category || (nurseAssessment as any)?.recorded_at) ? "nurse_assessed" :
-                          "registered_paid"
-                        }
-                        patientName={entry.patientName || ""}
-                        onConsultationSaved={() => {
-                          queryClient.invalidateQueries({ queryKey: getListOpdQueueQueryKey() });
-                          queryClient.invalidateQueries({ queryKey: getGetQueueStatsQueryKey() });
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <div className="rounded-md border border-dashed border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
-                      Click <b>Start Consultation</b> to begin. The doctor consultation workspace (SOAP notes, prescriptions, investigations, AI dictation) will appear here once the visit is started.
-                    </div>
-                  )}
                 </CardContent>
               </Card>
 
