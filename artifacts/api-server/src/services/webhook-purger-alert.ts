@@ -1897,6 +1897,58 @@ export interface PurgerWebhookDeliveryAuditPage {
   windowFailures: number | null;
 }
 
+/**
+ * Task #1369 — count helper so the "Download CSV" button can show
+ * "(N rows)" next to it before the admin clicks. Mirrors the filter
+ * parsing of `listWebhookAlertDeliveries` (url/purger/success/from/to)
+ * so the badge matches what the export will actually include. Returns
+ * the true filtered total uncapped by the export limit, so the UI can
+ * separately render a "> 10k, will be clipped" warning when needed.
+ */
+export async function countWebhookAlertDeliveries(
+  opts: {
+    url?: string;
+    purger?: PurgerType;
+    success?: boolean;
+    from?: string | Date;
+    to?: string | Date;
+  } = {},
+): Promise<number> {
+  await ensureAlertDeliveryTable();
+  const conds: ReturnType<typeof sql>[] = [];
+  if (typeof opts.url === "string" && opts.url.trim()) {
+    conds.push(sql`url = ${opts.url.trim()}`);
+  }
+  if (
+    opts.purger === "delivery_body" ||
+    opts.purger === "shared_view_events" ||
+    opts.purger === "filter_rescue"
+  ) {
+    conds.push(sql`purger = ${opts.purger}`);
+  }
+  if (typeof opts.success === "boolean") {
+    conds.push(sql`success = ${opts.success}`);
+  }
+  const toDate = (v: string | Date | undefined): Date | null => {
+    if (v === undefined) return null;
+    const d = v instanceof Date ? v : new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const fromD = toDate(opts.from);
+  const toD = toDate(opts.to);
+  if (fromD) conds.push(sql`sent_at >= ${fromD.toISOString()}::timestamptz`);
+  if (toD) conds.push(sql`sent_at <= ${toD.toISOString()}::timestamptz`);
+  const where =
+    conds.length === 0 ? sql`` : sql`WHERE ${sql.join(conds, sql` AND `)}`;
+  const r = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS n
+      FROM webhook_purger_alert_delivery
+     ${where}
+  `);
+  const row = (r.rows as unknown as Array<{ n: number | string | null }>)[0];
+  return Number(row?.n ?? 0);
+}
+
 interface DeliveryAuditRowDb {
   id: number | string;
   url: string;

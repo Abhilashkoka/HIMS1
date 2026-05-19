@@ -2372,6 +2372,35 @@ function PurgerAlertDeliveriesTable() {
     retry: false,
   });
 
+  // Task #1369 — fetch the true filtered total so the "Download CSV"
+  // button can show "(N rows)" before the admin clicks. The list query
+  // above only pulls the 50-row preview page, so it can't tell us how
+  // big the export will be. Re-runs whenever the purger/outcome filters
+  // change so the count tracks what the export will actually include.
+  const { data: csvCount } = useQuery<{ count: number; exportCap: number }>({
+    queryKey: [
+      "admin-purger-alert-deliveries-count",
+      purgerFilter,
+      successFilter,
+    ],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (purgerFilter !== "all") params.set("purger", purgerFilter);
+      if (successFilter !== "all") params.set("success", successFilter);
+      const qs = params.toString();
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-deliveries/count${qs ? "?" + qs : ""}`,
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
   // Task #1349 — re-POST a failed delivery's original payload to its
   // URL with a fresh signature/timestamp. Backend appends a new audit
   // row for the attempt, so we invalidate the deliveries query to pull
@@ -2393,6 +2422,9 @@ function PurgerAlertDeliveriesTable() {
     },
     onSuccess: (body) => {
       qc.invalidateQueries({ queryKey: ["admin-purger-alert-deliveries"] });
+      qc.invalidateQueries({
+        queryKey: ["admin-purger-alert-deliveries-count"],
+      });
       if (body.delivery.success) {
         toast({
           title: "Resent",
@@ -2553,7 +2585,28 @@ function PurgerAlertDeliveriesTable() {
         >
           <Download className="h-3 w-3 mr-1.5" />
           Download CSV
+          {typeof csvCount?.count === "number" ? (
+            <span
+              className="ml-1.5 text-muted-foreground"
+              data-testid="text-purger-alert-deliveries-csv-count"
+            >
+              ({csvCount.count.toLocaleString()}
+              {csvCount.count === 1 ? " row" : " rows"})
+            </span>
+          ) : null}
         </Button>
+        {typeof csvCount?.count === "number" &&
+        typeof csvCount?.exportCap === "number" &&
+        csvCount.count > csvCount.exportCap ? (
+          <p
+            className="text-xs text-amber-700 self-center"
+            data-testid="text-purger-alert-deliveries-csv-cap-warning"
+          >
+            Export is capped at {csvCount.exportCap.toLocaleString()} rows —
+            narrow the filters to include all {csvCount.count.toLocaleString()}{" "}
+            matches.
+          </p>
+        ) : null}
         <p className="text-xs text-muted-foreground self-center">
           Showing the most recent {data?.rows.length ?? 0} deliveries. Older
           rows are pruned automatically.

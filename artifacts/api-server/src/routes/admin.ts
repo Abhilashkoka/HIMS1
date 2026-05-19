@@ -39,6 +39,7 @@ import {
   runPurgerAlertTest,
   listWebhookDeliverySummaries,
   listWebhookAlertDeliveries,
+  countWebhookAlertDeliveries,
   listPurgerAlertHistory,
   resendWebhookDelivery,
 } from "../services/webhook-purger-alert";
@@ -1404,6 +1405,48 @@ router.get(
         to,
       });
       res.json(page);
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+// Task #1369 — lightweight count endpoint so the "Download CSV" button
+// can show "(N rows)" next to it before the admin clicks. Mirrors the
+// same filter params as the JSON list / CSV export so the badge matches
+// what the export will actually include. Returns the uncapped filtered
+// total so the UI can show a "> 10k, will be clipped" hint when the
+// export cap would kick in.
+router.get(
+  "/admin/webhook-purger-alert-deliveries/count",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const rawPurger = String(req.query.purger ?? "").trim();
+      const purger =
+        rawPurger === "delivery_body" ||
+        rawPurger === "shared_view_events" ||
+        rawPurger === "filter_rescue"
+          ? rawPurger
+          : undefined;
+      const rawUrl = req.query.url;
+      const url =
+        typeof rawUrl === "string" && rawUrl.trim() ? rawUrl.trim() : undefined;
+      const rawSuccess = String(req.query.success ?? "").trim();
+      const success =
+        rawSuccess === "true" ? true : rawSuccess === "false" ? false : undefined;
+      const fromRaw = req.query.from;
+      const toRaw = req.query.to;
+      const from =
+        typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
+      const to =
+        typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
+      const count = await countWebhookAlertDeliveries({
+        ...(purger ? { purger } : {}),
+        ...(url ? { url } : {}),
+        ...(typeof success === "boolean" ? { success } : {}),
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      });
+      res.json({ count, exportCap: 10_000 });
     } catch (err) { dbError(res, err); }
   },
 );
