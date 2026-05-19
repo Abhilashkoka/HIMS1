@@ -233,6 +233,90 @@ describe("Task #1341 — GET /admin/webhook-purger-alert-deliveries?url=...", ()
     expect(r.body.hasMore).toBe(false);
   });
 
+  it("Task #1366 — returns windowFailures/windowAttempts totals that stay stable across the 'Failures only' toggle", async () => {
+    // Seed a known mix for URL_A: 20 attempts total, of which 4 are
+    // failures and 16 are successes. The dialog header is supposed to
+    // surface this as "4 failures / 20 attempts", and the same numbers
+    // must come back even when the client adds &success=false (the
+    // "Failures only" toggle) — that filter must scope `rows`, not the
+    // window totals.
+    const FAILURES = 4;
+    const SUCCESSES = 16;
+    // Failures first (older) then successes (newer) so we have a
+    // deterministic ordering and both kinds clearly fall inside the
+    // limit=20 trailing window.
+    for (let i = 0; i < FAILURES; i++) {
+      await seedDelivery({
+        url: URL_A,
+        kind: "stall",
+        success: false,
+        statusCode: 500,
+        error: `HTTP 500: fail-${i}`,
+        minAgo: 200 + i, // older block
+      });
+    }
+    for (let i = 0; i < SUCCESSES; i++) {
+      await seedDelivery({
+        url: URL_A,
+        kind: "recovery",
+        success: true,
+        statusCode: 200,
+        error: null,
+        minAgo: 100 - i, // newer block
+      });
+    }
+    // Noise on a different URL — must not affect URL_A's totals.
+    await seedDelivery({
+      url: URL_B,
+      kind: "stall",
+      success: false,
+      statusCode: 503,
+      error: "HTTP 503: b-noise",
+      minAgo: 1,
+    });
+
+    // 1) Unfiltered (no `success` query) — the "all attempts" view the
+    //    dialog opens with. Counter should read 4 / 20 and rows should
+    //    contain both successes and failures.
+    const all = await request()
+      .get(
+        `/api/admin/webhook-purger-alert-deliveries?url=${encodeURIComponent(URL_A)}&limit=20`,
+      )
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(all.status).toBe(200);
+    expect(all.body.windowAttempts).toBe(FAILURES + SUCCESSES);
+    expect(all.body.windowFailures).toBe(FAILURES);
+    expect(all.body.rows).toHaveLength(FAILURES + SUCCESSES);
+    const allUrls = (all.body.rows as Array<{ url: string }>).map((r) => r.url);
+    for (const u of allUrls) expect(u).toBe(URL_A);
+    const allSuccessFlags = (all.body.rows as Array<{ success: boolean }>).map(
+      (r) => r.success,
+    );
+    expect(allSuccessFlags.filter((s) => s === false)).toHaveLength(FAILURES);
+    expect(allSuccessFlags.filter((s) => s === true)).toHaveLength(SUCCESSES);
+
+    // 2) Failures-only — what the dialog sends after the user flips the
+    //    toggle. Rows shrink to just the 4 failures, but the counter in
+    //    the header MUST stay "4 failures / 20 attempts" (i.e. it must
+    //    NOT collapse to 4 / 4).
+    const failuresOnly = await request()
+      .get(
+        `/api/admin/webhook-purger-alert-deliveries?url=${encodeURIComponent(URL_A)}&limit=20&success=false`,
+      )
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(failuresOnly.status).toBe(200);
+    expect(failuresOnly.body.rows).toHaveLength(FAILURES);
+    for (const row of failuresOnly.body.rows as Array<{ success: boolean }>) {
+      expect(row.success).toBe(false);
+    }
+    expect(failuresOnly.body.windowAttempts).toBe(FAILURES + SUCCESSES);
+    expect(failuresOnly.body.windowFailures).toBe(FAILURES);
+    // Pin the exact totals match between the two requests so a future
+    // refactor can't silently start "double-counting" the toggle.
+    expect(failuresOnly.body.windowAttempts).toBe(all.body.windowAttempts);
+    expect(failuresOnly.body.windowFailures).toBe(all.body.windowFailures);
+  });
+
   it("falls back to the unfiltered audit log when the url query is omitted (Task #1332 contract)", async () => {
     // Seed one row per URL so the unfiltered call can return both.
     await seedDelivery({ url: URL_A, kind: "stall", success: false, statusCode: 500, error: "boom-a", minAgo: 10 });
