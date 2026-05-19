@@ -3890,6 +3890,7 @@ function AppointmentBillingQueue() {
     setSelectedBill({
       id: appt.bill_id,
       bill_number: appt.bill_number,
+      bill_type: appt.bill_type || "opd",
       net_amount: appt.net_amount,
       amount_paid: appt.amount_paid,
       balance_due: appt.balance_due,
@@ -4078,6 +4079,7 @@ function RadiologyBillingQueue() {
     setSelectedBill({
       id: bill.bill_id,
       bill_number: bill.bill_number,
+      bill_type: bill.bill_type || "radiology",
       net_amount: bill.net_amount,
       amount_paid: bill.amount_paid,
       balance_due: bill.balance_due,
@@ -4364,6 +4366,7 @@ function PathologyBillingQueue() {
     setSelectedBill({
       id: bill.bill_id,
       bill_number: bill.bill_number,
+      bill_type: bill.bill_type || "lab",
       net_amount: bill.net_amount,
       amount_paid: bill.amount_paid,
       balance_due: bill.balance_due,
