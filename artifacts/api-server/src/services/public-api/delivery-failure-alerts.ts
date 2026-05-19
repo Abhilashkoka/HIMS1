@@ -1,5 +1,6 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { logger } from "../../lib/logger";
 import {
   dispatchAlertToOrg,
   snapshotOrgChannelConfig,
@@ -209,6 +210,213 @@ function ensureOrgThresholdsTable(): Promise<void> {
     });
   }
   return orgThresholdsTableReady;
+}
+
+let auditTableReady: Promise<void> | null = null;
+
+// Task #1324 — append-only audit trail for every change to the
+// delivery-alert thresholds, both the org-level row and the
+// per-subscription overrides. One row per save records who did it,
+// when, and the prior values so on-call can answer "why did the
+// consec-failure threshold jump from 5 to 50?" without guessing.
+// Org-scoped read paths use `org_id`; per-subscription views use
+// `subscription_id` (NULL for org-level rows).
+function ensureAuditTable(): Promise<void> {
+  if (!auditTableReady) {
+    auditTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS webhook_delivery_alert_threshold_audits (
+          id                       BIGSERIAL PRIMARY KEY,
+          org_id                   INTEGER NOT NULL,
+          subscription_id          BIGINT,
+          scope                    TEXT NOT NULL,
+          changed_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          changed_by_user_id       INTEGER,
+          prev_consec_failures     INTEGER,
+          prev_failure_hours       INTEGER,
+          prev_cooldown_hours      INTEGER,
+          next_consec_failures     INTEGER,
+          next_failure_hours       INTEGER,
+          next_cooldown_hours      INTEGER
+        )
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS webhook_delivery_alert_threshold_audits_org_idx
+          ON webhook_delivery_alert_threshold_audits (org_id, changed_at DESC)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS webhook_delivery_alert_threshold_audits_sub_idx
+          ON webhook_delivery_alert_threshold_audits (subscription_id, changed_at DESC)
+          WHERE subscription_id IS NOT NULL
+      `);
+    })().catch(err => {
+      auditTableReady = null;
+      throw err;
+    });
+  }
+  return auditTableReady;
+}
+
+export interface ThresholdAuditEntry {
+  id: number;
+  orgId: number;
+  subscriptionId: number | null;
+  scope: "org" | "subscription";
+  changedAt: string;
+  changedByUserId: number | null;
+  prev: OverrideSlots;
+  next: OverrideSlots;
+}
+
+interface AuditRow {
+  id: number | string;
+  org_id: number | string;
+  subscription_id: number | string | null;
+  scope: string;
+  changed_at: string | Date;
+  changed_by_user_id: number | string | null;
+  prev_consec_failures: number | string | null;
+  prev_failure_hours: number | string | null;
+  prev_cooldown_hours: number | string | null;
+  next_consec_failures: number | string | null;
+  next_failure_hours: number | string | null;
+  next_cooldown_hours: number | string | null;
+}
+
+function rowToAudit(row: AuditRow): ThresholdAuditEntry {
+  return {
+    id: Number(row.id),
+    orgId: Number(row.org_id),
+    subscriptionId: row.subscription_id == null ? null : Number(row.subscription_id),
+    scope: row.scope === "subscription" ? "subscription" : "org",
+    changedAt: toIso(row.changed_at) ?? new Date().toISOString(),
+    changedByUserId: row.changed_by_user_id == null ? null : Number(row.changed_by_user_id),
+    prev: {
+      consecFailures: intOrNull(row.prev_consec_failures),
+      failureHours: intOrNull(row.prev_failure_hours),
+      cooldownHours: intOrNull(row.prev_cooldown_hours),
+    },
+    next: {
+      consecFailures: intOrNull(row.next_consec_failures),
+      failureHours: intOrNull(row.next_failure_hours),
+      cooldownHours: intOrNull(row.next_cooldown_hours),
+    },
+  };
+}
+
+function slotsEqual(a: OverrideSlots, b: OverrideSlots): boolean {
+  return a.consecFailures === b.consecFailures
+    && a.failureHours === b.failureHours
+    && a.cooldownHours === b.cooldownHours;
+}
+
+async function recordThresholdAudit(opts: {
+  orgId: number;
+  subscriptionId: number | null;
+  scope: "org" | "subscription";
+  userId: number | null;
+  prev: OverrideSlots;
+  next: OverrideSlots;
+}): Promise<void> {
+  // Skip the insert when nothing actually changed so admins clicking
+  // Save twice without editing don't pollute the history.
+  if (slotsEqual(opts.prev, opts.next)) return;
+  await ensureAuditTable();
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_delivery_alert_threshold_audits
+        (org_id, subscription_id, scope, changed_by_user_id,
+         prev_consec_failures, prev_failure_hours, prev_cooldown_hours,
+         next_consec_failures, next_failure_hours, next_cooldown_hours)
+      VALUES (${opts.orgId}, ${opts.subscriptionId}, ${opts.scope},
+              ${opts.userId},
+              ${opts.prev.consecFailures}, ${opts.prev.failureHours},
+              ${opts.prev.cooldownHours},
+              ${opts.next.consecFailures}, ${opts.next.failureHours},
+              ${opts.next.cooldownHours})
+    `);
+  } catch (err) {
+    // Audit is best-effort with respect to the surrounding save —
+    // never let an audit-write hiccup break the underlying threshold
+    // change the admin actually asked for — but we MUST surface the
+    // failure so on-call notices an audit gap instead of silently
+    // losing history. Log structured context for triage.
+    logger.error(
+      {
+        err,
+        orgId: opts.orgId,
+        subscriptionId: opts.subscriptionId,
+        scope: opts.scope,
+        userId: opts.userId,
+      },
+      "delivery-alert threshold audit insert failed",
+    );
+  }
+}
+
+const AUDIT_PAGE_SIZE = 25;
+const AUDIT_PAGE_MAX = 100;
+
+function clampLimit(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return AUDIT_PAGE_SIZE;
+  return Math.min(Math.max(Math.floor(n), 1), AUDIT_PAGE_MAX);
+}
+
+export async function listOrgThresholdAudits(
+  orgId: number,
+  opts: { limit?: unknown; beforeId?: unknown } = {},
+): Promise<{ entries: ThresholdAuditEntry[]; nextBeforeId: number | null }> {
+  await ensureAuditTable();
+  const limit = clampLimit(opts.limit);
+  const beforeId = Number(opts.beforeId);
+  const useBefore = Number.isFinite(beforeId) && beforeId > 0;
+  const r = await db.execute(sql`
+    SELECT id, org_id, subscription_id, scope, changed_at, changed_by_user_id,
+           prev_consec_failures, prev_failure_hours, prev_cooldown_hours,
+           next_consec_failures, next_failure_hours, next_cooldown_hours
+      FROM webhook_delivery_alert_threshold_audits
+     WHERE org_id = ${orgId}
+       AND scope = 'org'
+       ${useBefore ? sql`AND id < ${beforeId}` : sql``}
+     ORDER BY id DESC
+     LIMIT ${limit + 1}
+  `);
+  const rows = (r as unknown as { rows: AuditRow[] }).rows;
+  const entries = rows.slice(0, limit).map(rowToAudit);
+  const nextBeforeId = rows.length > limit && entries.length > 0
+    ? entries[entries.length - 1]!.id
+    : null;
+  return { entries, nextBeforeId };
+}
+
+export async function listSubscriptionThresholdAudits(
+  orgId: number,
+  subscriptionId: number,
+  opts: { limit?: unknown; beforeId?: unknown } = {},
+): Promise<{ entries: ThresholdAuditEntry[]; nextBeforeId: number | null }> {
+  await ensureAuditTable();
+  const limit = clampLimit(opts.limit);
+  const beforeId = Number(opts.beforeId);
+  const useBefore = Number.isFinite(beforeId) && beforeId > 0;
+  const r = await db.execute(sql`
+    SELECT id, org_id, subscription_id, scope, changed_at, changed_by_user_id,
+           prev_consec_failures, prev_failure_hours, prev_cooldown_hours,
+           next_consec_failures, next_failure_hours, next_cooldown_hours
+      FROM webhook_delivery_alert_threshold_audits
+     WHERE org_id = ${orgId}
+       AND subscription_id = ${subscriptionId}
+       AND scope = 'subscription'
+       ${useBefore ? sql`AND id < ${beforeId}` : sql``}
+     ORDER BY id DESC
+     LIMIT ${limit + 1}
+  `);
+  const rows = (r as unknown as { rows: AuditRow[] }).rows;
+  const entries = rows.slice(0, limit).map(rowToAudit);
+  const nextBeforeId = rows.length > limit && entries.length > 0
+    ? entries[entries.length - 1]!.id
+    : null;
+  return { entries, nextBeforeId };
 }
 
 export interface DeliveryFailureAlertState {
@@ -436,6 +644,9 @@ export async function setOrgDeliveryAlertThresholds(opts: {
 }): Promise<OrgDeliveryAlertThresholds> {
   await ensureOrgThresholdsTable();
   const slots = parseOverrideSlots(opts.overrides);
+  // Capture the prior slot values before we overwrite them so the
+  // audit row can show on-call exactly what changed (old → new).
+  const prior = await getOrgDeliveryAlertThresholds(opts.orgId);
   await db.execute(sql`
     INSERT INTO webhook_delivery_alert_thresholds
       (org_id, consec_failures, failure_hours, cooldown_hours,
@@ -449,6 +660,14 @@ export async function setOrgDeliveryAlertThresholds(opts: {
       updated_at         = NOW(),
       updated_by_user_id = EXCLUDED.updated_by_user_id
   `);
+  await recordThresholdAudit({
+    orgId: opts.orgId,
+    subscriptionId: null,
+    scope: "org",
+    userId: opts.userId,
+    prev: prior.overrides,
+    next: slots,
+  });
   return getOrgDeliveryAlertThresholds(opts.orgId);
 }
 
@@ -459,9 +678,25 @@ export async function setOrgDeliveryAlertThresholds(opts: {
 export async function setSubscriptionDeliveryAlertOverrides(opts: {
   subscriptionId: number;
   overrides: unknown;
+  // Task #1324 — caller threads in the org id (already resolved via
+  // `getSubscription`) and the actor user id so the audit row can be
+  // scoped to the right org for the history endpoint and identify
+  // who flipped the override.
+  orgId: number;
+  userId: number | null;
 }): Promise<void> {
   await ensureStateTable();
   const slots = parseOverrideSlots(opts.overrides);
+  // Capture the prior override slots before we overwrite them so the
+  // audit row reflects the actual old → new diff.
+  const priorRes = await db.execute(sql`
+    SELECT consec_failures_override, failure_hours_override,
+           cooldown_hours_override
+      FROM webhook_subscription_alert_state
+     WHERE subscription_id = ${opts.subscriptionId}
+  `);
+  const priorRow = (priorRes as unknown as { rows: StateRow[] }).rows[0];
+  const prev = rowToOverrides(priorRow);
   await db.execute(sql`
     INSERT INTO webhook_subscription_alert_state
       (subscription_id, consec_failures_override, failure_hours_override,
@@ -474,6 +709,14 @@ export async function setSubscriptionDeliveryAlertOverrides(opts: {
       cooldown_hours_override  = EXCLUDED.cooldown_hours_override,
       updated_at               = NOW()
   `);
+  await recordThresholdAudit({
+    orgId: opts.orgId,
+    subscriptionId: opts.subscriptionId,
+    scope: "subscription",
+    userId: opts.userId,
+    prev,
+    next: slots,
+  });
 }
 
 const MAX_SNOOZE_HOURS = 24 * 30;

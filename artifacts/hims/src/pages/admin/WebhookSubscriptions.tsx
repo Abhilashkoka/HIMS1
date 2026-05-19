@@ -1367,6 +1367,145 @@ type DeliveryAlertThresholdsDTO = {
   };
 };
 
+// Task #1324 — DTO for one row in the threshold-change history feed
+// (both org-level and per-subscription endpoints return the same
+// shape). `prev` and `next` mirror the three nullable override slots;
+// a null on either side means "inherit" at that point in time.
+type ThresholdAuditEntryDTO = {
+  id: number;
+  orgId: number;
+  subscriptionId: number | null;
+  scope: "org" | "subscription";
+  changedAt: string;
+  changedByUserId: number | null;
+  prev: {
+    consecFailures: number | null;
+    failureHours: number | null;
+    cooldownHours: number | null;
+  };
+  next: {
+    consecFailures: number | null;
+    failureHours: number | null;
+    cooldownHours: number | null;
+  };
+};
+
+// Shared collapsed-by-default history list rendered under both the
+// org-level threshold settings card and the per-subscription override
+// editor. Each row shows actor + timestamp + the three slots' old →
+// new diff so admins can answer "who changed this and when?" without
+// digging into logs.
+function ThresholdAuditHistory({
+  entries,
+  isLoading,
+  testIdPrefix,
+  defaultOpen = false,
+  onOpenChange,
+}: {
+  entries: ThresholdAuditEntryDTO[];
+  isLoading: boolean;
+  testIdPrefix: string;
+  defaultOpen?: boolean;
+  // Fires when the <details> wrapper is toggled. The per-row history
+  // uses this to lazily kick off its fetch the first time an admin
+  // expands the list, so listing 50 subscriptions doesn't fire 50
+  // audit requests on mount.
+  onOpenChange?: (open: boolean) => void;
+}) {
+  // Internal open state so user toggles persist across re-renders.
+  // The `<details>` element is React-controlled (because we pass
+  // `open`), so without our own state any parent rerender would
+  // force-collapse it back to `defaultOpen`.
+  const [open, setOpen] = useState(defaultOpen);
+  const fmtSlot = (v: number | null): string => (v == null ? "inherit" : String(v));
+  const diffSegments = (e: ThresholdAuditEntryDTO): string[] => {
+    const segs: string[] = [];
+    const fields: Array<[keyof typeof e.prev, string]> = [
+      ["consecFailures", "failures"],
+      ["failureHours", "window(h)"],
+      ["cooldownHours", "cooldown(h)"],
+    ];
+    for (const [k, label] of fields) {
+      const a = e.prev[k];
+      const b = e.next[k];
+      if (a !== b) segs.push(`${label}: ${fmtSlot(a)} → ${fmtSlot(b)}`);
+    }
+    if (segs.length === 0) segs.push("no slot change");
+    return segs;
+  };
+  return (
+    <details
+      className="mt-3 border-t pt-2 text-xs"
+      data-testid={`${testIdPrefix}-history`}
+      open={open}
+      onToggle={(e) => {
+        const next = (e.currentTarget as HTMLDetailsElement).open;
+        setOpen(next);
+        onOpenChange?.(next);
+      }}
+    >
+      <summary
+        className="cursor-pointer text-muted-foreground hover:text-foreground select-none"
+        data-testid={`${testIdPrefix}-history-toggle`}
+      >
+        Change history
+        {entries.length > 0 ? (
+          <span className="ml-1 text-[10px] text-muted-foreground">
+            ({entries.length}{entries.length >= 25 ? "+" : ""})
+          </span>
+        ) : null}
+      </summary>
+      <div className="mt-2">
+        {isLoading ? (
+          <div
+            className="text-[11px] text-muted-foreground"
+            data-testid={`${testIdPrefix}-history-loading`}
+          >
+            Loading history...
+          </div>
+        ) : entries.length === 0 ? (
+          <div
+            className="text-[11px] text-muted-foreground"
+            data-testid={`${testIdPrefix}-history-empty`}
+          >
+            No changes recorded yet.
+          </div>
+        ) : (
+          <ul
+            className="space-y-1.5"
+            data-testid={`${testIdPrefix}-history-list`}
+          >
+            {entries.map(e => (
+              <li
+                key={e.id}
+                className="rounded border border-border/60 bg-background/60 px-2 py-1.5"
+                data-testid={`${testIdPrefix}-history-row-${e.id}`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium">
+                    {e.changedByUserId == null
+                      ? "system"
+                      : `user #${e.changedByUserId}`}
+                  </span>
+                  <span
+                    className="text-muted-foreground tabular-nums"
+                    title={e.changedAt}
+                  >
+                    {new Date(e.changedAt).toLocaleString()}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[10px] text-muted-foreground font-mono">
+                  {diffSegments(e).join(" · ")}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
+  );
+}
+
 // Compact inline snooze chip rendered next to each subscription's row
 // actions. Three states:
 //   - Muted     → amber chip with "Until {time}" + Unmute button
@@ -1396,6 +1535,28 @@ function DeliveryAlertSnoozeControl({
   isMutating: boolean;
   isSavingOverrides: boolean;
 }) {
+  // Task #1324 — gate the per-row history fetch on the popover being
+  // expanded so we don't N+1 the page with one audits request per
+  // subscription on mount. The request kicks off the first time the
+  // admin expands the override editor for this row.
+  const [historyEnabled, setHistoryEnabled] = useState(false);
+  const auditsQuery = useQuery<{
+    entries: ThresholdAuditEntryDTO[];
+    nextBeforeId: number | null;
+  }>({
+    queryKey: ["public-api-webhook-delivery-alert-thresholds-audits", "sub", subscriptionId],
+    queryFn: () =>
+      jsonFetch(`/public-api/webhooks/${subscriptionId}/delivery-alert/thresholds/audits`),
+    enabled: historyEnabled,
+  });
+  // Refetch the history right after a save lands so the new audit
+  // row shows up under the editor without an extra click.
+  useEffect(() => {
+    if (historyEnabled && !isSavingOverrides) {
+      void auditsQuery.refetch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSavingOverrides]);
   // Task #1289 — local form state for the per-row threshold override
   // editor. Hydrated from `state` on every open so a popover that's
   // been left dangling picks up server-side changes (e.g. another
@@ -1684,6 +1845,16 @@ function DeliveryAlertSnoozeControl({
                 Last paged {new Date(state.lastAlertAt).toLocaleString()} (streak {state.lastAlertStreak})
               </div>
             ) : null}
+            {/* Task #1324 — per-subscription override history, lazy
+                loaded the first time the admin expands it. */}
+            <ThresholdAuditHistory
+              entries={auditsQuery.data?.entries ?? []}
+              isLoading={auditsQuery.isLoading}
+              testIdPrefix={`delivery-alert-thresholds-sub-${subscriptionId}`}
+              onOpenChange={(open) => {
+                if (open) setHistoryEnabled(true);
+              }}
+            />
           </div>
         ) : null}
       </PopoverContent>
@@ -12401,6 +12572,30 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #1324 — org-level threshold-change history. Loaded for any
+  // org admin viewing the settings card, refetched on every save so
+  // the new row appears immediately under the editor.
+  const orgThresholdAuditsQuery = useQuery<{
+    entries: ThresholdAuditEntryDTO[];
+    nextBeforeId: number | null;
+  }>({
+    queryKey: ["public-api-webhook-delivery-alert-thresholds-audits"],
+    queryFn: () =>
+      jsonFetch("/public-api/webhooks/delivery-alert-thresholds/audits"),
+    enabled: isOrgAdmin,
+  });
+  useEffect(() => {
+    if (saveOrgDeliveryAlertThresholdsMutation.isSuccess) {
+      void qc.invalidateQueries({
+        queryKey: ["public-api-webhook-delivery-alert-thresholds-audits"],
+      });
+    }
+  }, [
+    saveOrgDeliveryAlertThresholdsMutation.isSuccess,
+    saveOrgDeliveryAlertThresholdsMutation.submittedAt,
+    qc,
+  ]);
+
   // Per-org alert destinations. When a channel is set here it overrides
   // the platform default for that channel; channels left blank fall back
   // to the platform default.
@@ -14662,6 +14857,14 @@ export default function WebhookSubscriptions() {
                   Loading thresholds...
                 </div>
               )}
+              {/* Task #1324 — collapsed-by-default change history so
+                  admins can answer "who bumped consec-failures from
+                  5 to 50?" without digging into server logs. */}
+              <ThresholdAuditHistory
+                entries={orgThresholdAuditsQuery.data?.entries ?? []}
+                isLoading={orgThresholdAuditsQuery.isLoading}
+                testIdPrefix="delivery-alert-thresholds-org"
+              />
             </div>
           ) : null}
           {retentionQuery.data && retentionQuery.data.recentTicks.length > 0 ? (

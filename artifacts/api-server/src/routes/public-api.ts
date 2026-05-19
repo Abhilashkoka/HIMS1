@@ -132,6 +132,8 @@ import {
   getOrgDeliveryAlertThresholds,
   setOrgDeliveryAlertThresholds,
   setSubscriptionDeliveryAlertOverrides,
+  listOrgThresholdAudits,
+  listSubscriptionThresholdAudits,
   THRESHOLD_LIMITS as DELIVERY_ALERT_THRESHOLD_LIMITS,
 } from "../services/public-api/delivery-failure-alerts";
 import {
@@ -3951,6 +3953,25 @@ router.get(
   }
 );
 
+// Task #1324 — paginated history of org-level threshold changes
+// scoped to the caller's org. Cursored by `beforeId` (the
+// `nextBeforeId` from the previous page) so admins can scroll back
+// without skipped/duplicated rows even while new edits land.
+router.get(
+  "/public-api/webhooks/delivery-alert-thresholds/audits",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const page = await listOrgThresholdAudits(orgId, {
+      limit: req.query["limit"],
+      beforeId: req.query["beforeId"],
+    });
+    return res.json(page);
+  }
+);
+
 router.put(
   "/public-api/webhooks/delivery-alert-thresholds",
   requireAuth,
@@ -4004,6 +4025,8 @@ router.put(
       await setSubscriptionDeliveryAlertOverrides({
         subscriptionId: subId,
         overrides: parsed.data,
+        orgId,
+        userId: userIdOf(req),
       });
       const state = await getDeliveryFailureAlertState(subId, orgId);
       return res.json({ state });
@@ -4012,6 +4035,29 @@ router.put(
         error: e instanceof Error ? e.message : "failed to save overrides",
       });
     }
+  }
+);
+
+// Task #1324 — per-subscription threshold change history. Scoped to
+// the subscription AND the caller's org so a leaked subscription id
+// from another tenant returns 404 instead of leaking history.
+router.get(
+  "/public-api/webhooks/:id/delivery-alert/thresholds/audits",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgId, subId, scope);
+    if (!sub) return res.status(404).json({ error: "not_found" });
+    const page = await listSubscriptionThresholdAudits(orgId, subId, {
+      limit: req.query["limit"],
+      beforeId: req.query["beforeId"],
+    });
+    return res.json(page);
   }
 );
 
