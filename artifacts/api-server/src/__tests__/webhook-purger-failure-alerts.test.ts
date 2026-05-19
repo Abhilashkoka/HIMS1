@@ -49,6 +49,12 @@ type StateRow = {
   // the same purger can escalate again.
   escalated_at: Date | null;
   escalation_count: number;
+  // Task #1300 — set when an admin presses "Acknowledge incident";
+  // suppresses the open-incident escalator without muting the
+  // original alert. Cleared on recovery so a future incident is not
+  // silently muted by the previous incident's acknowledgement.
+  acknowledged_at: Date | null;
+  acknowledged_by_user_id: number | null;
 };
 const stateRows = new Map<string, StateRow>();
 
@@ -71,6 +77,10 @@ type HistoryEventRow = {
   webhook_attempted: boolean;
   webhook_sent: boolean;
   escalated: boolean;
+  // Task #1300 — captures who acknowledged an open incident on a
+  // matching `event_type='acknowledged'` history row. Null on every
+  // other event type so the audit panel can attribute the action.
+  acknowledged_by_user_id: number | null;
   occurred_at: Date;
 };
 const historyRows: HistoryEventRow[] = [];
@@ -269,6 +279,8 @@ vi.mock("@workspace/db", () => ({
           open_incident_at: null,
           escalated_at: null,
           escalation_count: 0,
+          acknowledged_at: null,
+          acknowledged_by_user_id: null,
         };
         // The snooze upsert binds (key, untilIso, userId) and updates
         // the snooze columns. The last-alert upsert binds (key,
@@ -337,7 +349,8 @@ vi.mock("@workspace/db", () => ({
         //   latestError|null,
         //   emailAttempted, emailSent, emailRecipientCount,
         //   slackAttempted, slackSent,
-        //   webhookAttempted, webhookSent, nowIso
+        //   webhookAttempted, webhookSent, escalated,
+        //   acknowledgedByUserId|null, nowIso  (Task #1300)
         const purgerKey = stringParams[0] ?? "";
         const eventType = stringParams[1] ?? "alerted";
         const severity =
@@ -355,6 +368,20 @@ vi.mock("@workspace/db", () => ({
           tailStrings.find(
             s => s !== startedIso && s !== occurredIso,
           ) ?? null;
+        // Task #1300 — the acknowledgePurgerAlert writer passes the
+        // acknowledging user as a *numeric* bind tucked between the
+        // boolean dispatch flags and the trailing occurred_at ISO. We
+        // special-case event_type='acknowledged' so the captured user
+        // ID doesn't accidentally land in `email_recipient_count`
+        // (which the existing parsing pulled from the last numeric
+        // param). Non-ack inserts keep their current shape.
+        const isAck = eventType === "acknowledged";
+        const acknowledgedByUserId = isAck
+          ? numParams[numParams.length - 1] ?? null
+          : null;
+        const emailRecipientCount = isAck
+          ? 0
+          : numParams[numParams.length - 1] ?? 0;
         historyRows.push({
           id: historyNextId++,
           purger_key: purgerKey,
@@ -363,11 +390,11 @@ vi.mock("@workspace/db", () => ({
           streak_count: numParams[0] ?? 0,
           streak_started_at: startedIso ? new Date(startedIso) : null,
           failure_hours_elapsed:
-            numParams.length > 1 ? numParams[1] ?? null : null,
+            !isAck && numParams.length > 1 ? numParams[1] ?? null : null,
           latest_error: latestError,
           email_attempted: boolParams[0] === true,
           email_sent: boolParams[1] === true,
-          email_recipient_count: numParams[numParams.length - 1] ?? 0,
+          email_recipient_count: emailRecipientCount,
           slack_attempted: boolParams[2] === true,
           slack_sent: boolParams[3] === true,
           webhook_attempted: boolParams[4] === true,
@@ -375,6 +402,7 @@ vi.mock("@workspace/db", () => ({
           // Task #1291 — the escalator passes `escalated=true` as the
           // 7th boolean bind; first-cross dispatches default to false.
           escalated: boolParams[6] === true,
+          acknowledged_by_user_id: acknowledgedByUserId,
           occurred_at: occurredIso ? new Date(occurredIso) : new Date(),
         });
         return { rows: [] };
@@ -394,6 +422,10 @@ vi.mock("@workspace/db", () => ({
       // Task #508 — UPDATE clearing open_incident_at on recovery.
       // Task #1291 — the recovery UPDATE also clears escalated_at so a
       // future incident can re-escalate; mirror that here.
+      // Task #1300 — the same recovery UPDATE also clears the
+      // `acknowledged_at` / `acknowledged_by_user_id` columns so a
+      // future incident on the same purger isn't silently muted by
+      // the prior incident's "I'm working on it" acknowledgement.
       if (
         text.includes("update purger_failure_alert_state") &&
         text.includes("open_incident_at = null")
@@ -405,6 +437,39 @@ vi.mock("@workspace/db", () => ({
           if (text.includes("escalated_at = null")) {
             existing.escalated_at = null;
           }
+          if (text.includes("acknowledged_at = null")) {
+            existing.acknowledged_at = null;
+            existing.acknowledged_by_user_id = null;
+          }
+        }
+        return { rows: [] };
+      }
+      // Task #1300 — UPDATE stamping acknowledged_at + the acknowledging
+      // user (the "Acknowledge incident" admin action). The matching
+      // production statement also guards with
+      // `AND open_incident_at IS NOT NULL AND acknowledged_at IS NULL`
+      // — we honour that here so an idempotent re-press is a no-op
+      // (the service-layer caller has already short-circuited on
+      // `already_acknowledged`, but we keep the mock honest).
+      if (
+        text.includes("update purger_failure_alert_state") &&
+        text.includes("acknowledged_at") &&
+        text.includes("acknowledged_by_user_id") &&
+        !text.includes("acknowledged_at = null")
+      ) {
+        const stringParams = params.filter(p => typeof p === "string") as string[];
+        const numParams = params.filter(p => typeof p === "number") as number[];
+        const key = stringParams.find(s => isPurgerKeyString(s));
+        const stampIso = stringParams.find(s => !isPurgerKeyString(s));
+        const userId = numParams[0] ?? null;
+        const existing = key ? stateRows.get(key) : undefined;
+        if (
+          existing &&
+          existing.open_incident_at != null &&
+          existing.acknowledged_at == null
+        ) {
+          existing.acknowledged_at = stampIso ? new Date(stampIso) : new Date();
+          existing.acknowledged_by_user_id = userId;
         }
         return { rows: [] };
       }
@@ -509,6 +574,7 @@ import {
   pruneOldAlertHistory,
   evaluateOpenIncidentEscalations,
   DEFAULT_ESCALATE_HOURS,
+  acknowledgePurgerAlert,
 } from "../services/public-api/purger-failure-alerts";
 
 function pushTick(
@@ -1759,5 +1825,211 @@ describe("evaluateOpenIncidentEscalations (Task #1291)", () => {
     expect(fetchCalls).toHaveLength(0);
     expect(adminAlertUpserts).toHaveLength(0);
     delete process.env["PURGER_ALERT_ESCALATE_HOURS"];
+  });
+});
+
+// =====================================================================
+// Task #1300 — admin "Acknowledge incident" control.
+//
+// `acknowledgePurgerAlert` is the service that powers the new
+// /public-api/webhooks/purger-alerts/:key/acknowledge endpoint and the
+// PurgerAlertSnoozeControl "Acknowledge incident" button. Unlike a
+// snooze it must NOT mute the original alert — it only suppresses the
+// open-incident escalator from re-paging on-call while the admin is
+// actively investigating.
+//
+// The coverage below pins down:
+//   - the happy path: open incident → ack → state.acknowledgedAt set,
+//     decision='acknowledged', and a history row attributes the user
+//   - idempotence: a second press returns 'already_acknowledged' and
+//     does NOT overwrite the first acknowledger's identity (so the
+//     audit trail keeps the earliest claim)
+//   - guard: pressing Ack with no open incident returns
+//     'no_open_incident' without writing the state row
+//   - the escalator treats an acknowledged row exactly the way it
+//     treats an already-escalated row (decision='acknowledged',
+//     no paging)
+//   - the recovery path clears acknowledged_at/by so a future incident
+//     on the same purger isn't silently muted by the previous one's
+//     acknowledgement
+// =====================================================================
+
+describe("acknowledgePurgerAlert (Task #1300)", () => {
+  it("acknowledges an open incident, sets acknowledgedAt, and records an audit row", async () => {
+    const openedAt = new Date(Date.now() - 60 * 60 * 1000);
+    stateRows.set("shared_view_events", {
+      purger_key: "shared_view_events",
+      last_alert_at: openedAt,
+      last_alert_streak: 4,
+      snoozed_until: null,
+      snoozed_by_user_id: null,
+      snoozed_at: null,
+      open_incident_at: openedAt,
+      escalated_at: null,
+      escalation_count: 0,
+      acknowledged_at: null,
+      acknowledged_by_user_id: null,
+    });
+    const r = await acknowledgePurgerAlert({
+      purgerKey: "shared_view_events",
+      userId: 42,
+    });
+    expect(r.decision).toBe("acknowledged");
+    expect(r.state.acknowledgedAt).not.toBeNull();
+    expect(r.state.acknowledgedByUserId).toBe(42);
+    // The underlying state row has the columns populated.
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.acknowledged_at).not.toBeNull();
+    expect(row.acknowledged_by_user_id).toBe(42);
+    // History row attributes the acknowledger.
+    const events = await listPurgerAlertHistory({
+      purgerKey: "shared_view_events",
+      sinceDays: 30,
+      limit: 50,
+    });
+    const ack = events.find(e => e.eventType === "acknowledged");
+    expect(ack).toBeDefined();
+    expect(ack?.acknowledgedByUserId).toBe(42);
+    expect(ack?.streakCount).toBe(4);
+    // Ack is NOT a mute — no dispatch side effects are expected.
+    expect(mailCalls).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+    expect(adminAlertResolves).toHaveLength(0);
+  });
+
+  it("is idempotent: a second press returns 'already_acknowledged' and preserves the first acknowledger", async () => {
+    const openedAt = new Date(Date.now() - 30 * 60 * 1000);
+    stateRows.set("delivery_body", {
+      purger_key: "delivery_body",
+      last_alert_at: openedAt,
+      last_alert_streak: 2,
+      snoozed_until: null,
+      snoozed_by_user_id: null,
+      snoozed_at: null,
+      open_incident_at: openedAt,
+      escalated_at: null,
+      escalation_count: 0,
+      acknowledged_at: null,
+      acknowledged_by_user_id: null,
+    });
+    const first = await acknowledgePurgerAlert({
+      purgerKey: "delivery_body",
+      userId: 11,
+    });
+    expect(first.decision).toBe("acknowledged");
+    const firstAckedAt = stateRows.get("delivery_body")!.acknowledged_at;
+    expect(firstAckedAt).not.toBeNull();
+
+    const second = await acknowledgePurgerAlert({
+      purgerKey: "delivery_body",
+      userId: 99,
+    });
+    expect(second.decision).toBe("already_acknowledged");
+    // First acknowledger is preserved — the audit trail must keep
+    // attributing the page to whoever signalled "I'm working on it"
+    // first, not the most recent button-presser.
+    const row = stateRows.get("delivery_body")!;
+    expect(row.acknowledged_by_user_id).toBe(11);
+    expect(row.acknowledged_at).toBe(firstAckedAt);
+    // No second history row was appended for the re-press.
+    const events = await listPurgerAlertHistory({
+      purgerKey: "delivery_body",
+      sinceDays: 30,
+      limit: 50,
+    });
+    expect(events.filter(e => e.eventType === "acknowledged")).toHaveLength(1);
+  });
+
+  it("returns 'no_open_incident' (no write) when there is nothing to acknowledge", async () => {
+    // No row at all — the state-row read returns the default-shaped
+    // state with openIncidentAt=null and the service must short-circuit.
+    const r = await acknowledgePurgerAlert({
+      purgerKey: "shared_view_events",
+      userId: 7,
+    });
+    expect(r.decision).toBe("no_open_incident");
+    expect(r.state.acknowledgedAt).toBeNull();
+    expect(r.state.acknowledgedByUserId).toBeNull();
+    // No state row was created (the ack UPDATE is gated on
+    // open_incident_at IS NOT NULL, and the service skips the write
+    // up-front when no incident is open).
+    expect(stateRows.get("shared_view_events")).toBeUndefined();
+    // And no audit history row was emitted for the no-op.
+    const events = await listPurgerAlertHistory({ sinceDays: 30, limit: 50 });
+    expect(events).toHaveLength(0);
+  });
+
+  it("evaluateOpenIncidentEscalations skips an acknowledged row with decision='acknowledged' (no paging)", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://generic.example/hook";
+    // Seed an open incident well past the escalation threshold AND
+    // already acknowledged by an admin. The escalator must short-
+    // circuit on the ack — no re-page, no escalated_at stamp.
+    const openedAt = new Date(
+      Date.now() - (DEFAULT_ESCALATE_HOURS + 3) * 60 * 60 * 1000,
+    );
+    stateRows.set("shared_view_events", {
+      purger_key: "shared_view_events",
+      last_alert_at: openedAt,
+      last_alert_streak: 6,
+      snoozed_until: null,
+      snoozed_by_user_id: null,
+      snoozed_at: null,
+      open_incident_at: openedAt,
+      escalated_at: null,
+      escalation_count: 0,
+      acknowledged_at: new Date(Date.now() - 10 * 60 * 1000),
+      acknowledged_by_user_id: 42,
+    });
+    const r = await evaluateOpenIncidentEscalations();
+    expect(r).toHaveLength(1);
+    expect(r[0]?.decision).toBe("acknowledged");
+    expect(r[0]?.dispatch).toBeNull();
+    // No out-of-band paging fired.
+    expect(fetchCalls).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+    expect(adminAlertUpserts).toHaveLength(0);
+    // The escalator did NOT pre-stamp escalated_at — once the
+    // acknowledgement is cleared (by recovery) a future incident
+    // should still be free to escalate normally.
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.escalated_at).toBeNull();
+    expect(row.escalation_count).toBe(0);
+    // The acknowledgement itself was left intact.
+    expect(row.acknowledged_at).not.toBeNull();
+    expect(row.acknowledged_by_user_id).toBe(42);
+  });
+
+  it("recovery clears acknowledged_at and acknowledged_by_user_id so a future incident isn't silently muted", async () => {
+    // Pre-existing state: an acknowledged open incident.
+    const openedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    stateRows.set("shared_view_events", {
+      purger_key: "shared_view_events",
+      last_alert_at: openedAt,
+      last_alert_streak: 3,
+      snoozed_until: null,
+      snoozed_by_user_id: null,
+      snoozed_at: null,
+      open_incident_at: openedAt,
+      escalated_at: null,
+      escalation_count: 0,
+      acknowledged_at: new Date(Date.now() - 30 * 60 * 1000),
+      acknowledged_by_user_id: 42,
+    });
+    // A healthy tick arrives — recovery path runs and must clear the
+    // ack columns alongside open_incident_at / escalated_at.
+    pushTick(sharedViewHistory, { ago: { minutes: 0 }, success: true });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("no_failure");
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.open_incident_at).toBeNull();
+    expect(row.escalated_at).toBeNull();
+    expect(row.acknowledged_at).toBeNull();
+    expect(row.acknowledged_by_user_id).toBeNull();
+    // A subsequent escalator pass sees no open incident at all (the
+    // SELECT filters on open_incident_at IS NOT NULL), so it cannot
+    // accidentally inherit the previous incident's ack mute.
+    const esc = await evaluateOpenIncidentEscalations();
+    expect(esc).toEqual([]);
   });
 });
