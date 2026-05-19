@@ -1499,7 +1499,17 @@ export async function postPurgerAlertWebhook(
   signingSecret?: string,
 ): Promise<PurgerWebhookPostResult> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
+  // Task #1364 — track whether the abort was triggered by our own
+  // deadline timer (a timeout) vs an unrelated network failure so the
+  // catch block can surface "Timed out after Ns" instead of the
+  // generic, opaque "The operation was aborted" string that
+  // AbortController hands back. Admins can then tell at a glance
+  // whether a Slack/PagerDuty URL is too slow vs DNS/TCP-broken.
+  let timedOutByDeadline = false;
+  const timer = setTimeout(() => {
+    timedOutByDeadline = true;
+    ctrl.abort();
+  }, WEBHOOK_TIMEOUT_MS);
   try {
     // Task #1287 — pre-format the payload for well-known providers
     // (Slack/Teams) before signing/sending so receivers get a native
@@ -1558,8 +1568,19 @@ export async function postPurgerAlertWebhook(
       responseSnippet: bodySnippet || null,
     };
   } catch (e) {
-    const reason =
-      e instanceof Error ? e.message : typeof e === "string" ? e : "Network error";
+    // Task #1364 — when the failure was triggered by our own deadline
+    // timer we synthesize a human-readable "Timed out after Ns"
+    // string so the per-URL grid, "Last test results" list, and the
+    // persisted audit row all distinguish a slow endpoint from a real
+    // network / DNS / TCP failure. Otherwise fall through to whatever
+    // the underlying fetch error reported.
+    const reason = timedOutByDeadline
+      ? `Timed out after ${Math.round(WEBHOOK_TIMEOUT_MS / 1000)}s`
+      : e instanceof Error
+        ? e.message
+        : typeof e === "string"
+          ? e
+          : "Network error";
     return {
       ok: false,
       statusCode: null,

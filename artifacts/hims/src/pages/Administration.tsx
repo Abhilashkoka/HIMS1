@@ -3420,13 +3420,32 @@ export function PurgerAlertTab() {
                       <td className="px-3 py-2 text-xs">
                         {d.lastErrorAt ? (
                           <div className="space-y-0.5">
-                            <div className="text-destructive whitespace-nowrap">
-                              {fmtSince(d.lastErrorAt)}
+                            <div className="text-destructive whitespace-nowrap flex items-center gap-1">
+                              <span>{fmtSince(d.lastErrorAt)}</span>
                               {d.lastErrorStatusCode != null && (
                                 <span className="text-muted-foreground ml-1">
                                   (HTTP {d.lastErrorStatusCode})
                                 </span>
                               )}
+                              {/* Task #1364 — surface a distinct "Timeout"
+                                  badge when the failing POST was aborted on
+                                  the WEBHOOK_TIMEOUT_MS deadline so admins
+                                  can tell a slow endpoint apart from a real
+                                  network / DNS / TCP error without opening
+                                  the history drawer. */}
+                              {d.lastErrorStatusCode == null &&
+                                d.lastErrorMessage &&
+                                /^Timed out after/i.test(
+                                  d.lastErrorMessage,
+                                ) && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-amber-700 border-amber-300 text-[10px] ml-1"
+                                    data-testid={`badge-purger-alert-webhook-timeout-${d.url}`}
+                                  >
+                                    Timeout
+                                  </Badge>
+                                )}
                             </div>
                             {d.lastErrorMessage && (
                               <div
@@ -3647,8 +3666,23 @@ if not hmac.compare_digest(v1, expected):
                         </div>
                       )
                     ) : (
-                      <div className="text-destructive break-words">
-                        {w.error ?? "Delivery failed"}
+                      <div className="text-destructive break-words flex items-start gap-1.5 flex-wrap">
+                        {/* Task #1364 — same Timeout badge as the per-URL
+                            grid so the synthetic "Send test alert" result
+                            also distinguishes an aborted-on-deadline
+                            destination from a generic network failure. */}
+                        {w.statusCode == null &&
+                          w.error &&
+                          /^Timed out after/i.test(w.error) && (
+                            <Badge
+                              variant="outline"
+                              className="text-amber-700 border-amber-300 text-[10px]"
+                              data-testid={`badge-purger-alert-test-timeout-${w.url}`}
+                            >
+                              Timeout
+                            </Badge>
+                          )}
+                        <span>{w.error ?? "Delivery failed"}</span>
                       </div>
                     )}
                   </div>
