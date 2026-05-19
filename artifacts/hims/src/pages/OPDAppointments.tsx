@@ -658,7 +658,7 @@ function TodayAppointments({ appointments, doctors, loading, filterDate, filterD
   );
 }
 
-function BookAppointment({ step, setStep, data, setData, departments, doctors, slots, loadSlots,
+export function BookAppointment({ step, setStep, data, setData, departments, doctors, slots, loadSlots,
   patientSearch, setPatientSearch, patientResults, setPatientResults, searchPatients, onBook, loading,
   referralSearch, setReferralSearch, referralResults, setReferralResults, searchReferralPartners,
   bookedPatientIds, justBooked, clearJustBooked, onResetBookingForm, onGoToToday }: any) {
