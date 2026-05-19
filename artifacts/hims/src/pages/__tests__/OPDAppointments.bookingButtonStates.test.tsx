@@ -279,6 +279,13 @@ describe("Task #1377 — OPDAppointments booking 409 branches", () => {
     vi.restoreAllMocks();
     try {
       window.localStorage.clear();
+      // The page's booked-patient hint is persisted in sessionStorage
+      // (`hims_opd_booked_hint_v1`). Without clearing it here, a
+      // successful book in one test re-hydrates `bookedPatientIds` in
+      // the next test and replaces the "Confirm Appointment" CTA with
+      // the disabled "Appointment Already Booked" state, breaking
+      // walkToConfirmStep's button lookup.
+      window.sessionStorage.clear();
     } catch {
       /* ignore */
     }
