@@ -13,7 +13,7 @@ import {
   type SharedViewEventPayload,
 } from "../../realtime/sharedViewEventsBus";
 import { logger } from "../../lib/logger";
-import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
+import { evaluatePurgerFailureAlert, notifyPurgerTickOutcome } from "./purger-failure-alerts";
 
 // Realtime channel name used to push shared-view edit/delete notifications
 // to the WebhookSubscriptions page so the toast appears within seconds of
@@ -2837,6 +2837,24 @@ export async function pruneOldSharedViewEvents(
     `);
   } catch (e) {
     console.error("[PublicAPI] failed to record shared-view events purge tick history:", e);
+  }
+  // Task #513: in-app `tick_failed` admin alert that flips active on
+  // the first failed tick and resolves on the next successful tick.
+  // Best-effort: wrapped in its own try so an alerting failure can't
+  // shadow the underlying prune outcome (re-thrown below). Runs
+  // alongside `evaluatePurgerFailureAlert` (which is the threshold-
+  // gated on-call pager) so admins see the failure immediately AND
+  // on-call gets paged only when the streak is long enough to matter.
+  // Mirrors the same wiring in `purgeOldDeliveryBodies` so the
+  // notifier coverage is symmetric across both webhook purgers.
+  try {
+    await notifyPurgerTickOutcome({
+      purgerKey: "shared_view_events",
+      success,
+      error: errorMsg,
+    });
+  } catch (e) {
+    console.error("[PublicAPI] purger tick-outcome alert failed:", e);
   }
   // Task #500: out-of-band notification when the purger has been
   // failing repeatedly. Wrapped in its own try/catch so an alerting

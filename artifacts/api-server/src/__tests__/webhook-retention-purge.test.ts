@@ -114,12 +114,20 @@ vi.mock("@workspace/db", () => ({
       // WEBHOOK_DELIVERY_BODY_BYTES_WARN is set; capture those calls
       // so the threshold test can assert on them.
       if (text.includes("admin_alerts")) {
+        // The code is always present as a string bind param, but its
+        // position depends on the call site (upsert puts it first;
+        // resolve puts it after the resolved_by / resolved_by_username
+        // binds). Scan all params for the alert code string instead
+        // of hard-coding an index so both call sites are captured.
+        const code = String(
+          params.find(p => typeof p === "string" && p.startsWith("webhooks.")) ?? "",
+        );
         if (text.includes("insert into admin_alerts")) {
-          adminAlertCalls.push({ kind: "upsert", code: String(params[0] ?? "") });
+          adminAlertCalls.push({ kind: "upsert", code });
           return { rows: [], rowCount: 1 };
         }
         if (text.includes("update admin_alerts")) {
-          adminAlertCalls.push({ kind: "resolve", code: String(params[0] ?? "") });
+          adminAlertCalls.push({ kind: "resolve", code });
           return { rows: [], rowCount: 1 };
         }
         return { rows: [], rowCount: 0 };
@@ -896,5 +904,98 @@ describe("delivery body bytes-held warn threshold override", () => {
     const warn = await getBytesHeldWarnThresholdSetting();
     expect(batch.override).toBe(4321);
     expect(warn.override).toBe(9_999_999);
+  });
+});
+
+// Task #513 — in-app `tick_failed` admin alert on the delivery-body
+// purger. Distinct from the threshold-gated `repeated_failures`
+// alert (which only escalates to on-call after N consecutive failures):
+// `tick_failed` flips active on the very first failed tick of a
+// streak so admins who open the alert bell see the issue immediately,
+// and resolves on the very next successful tick. Dedup is enforced
+// by the admin_alerts `ON CONFLICT (code)` path so re-failing ticks
+// within the same streak never spam a new row. The shared-view-events
+// purger wires the same helper with its own code in its own test
+// file so coverage is symmetric across both webhook purgers.
+describe("Task #513: delivery-body purger tick_failed admin alert", () => {
+  const TICK_FAILED_CODE = "webhooks.delivery_body_purger.tick_failed";
+
+  function upsertsFor(code: string): number {
+    return adminAlertCalls.filter(c => c.kind === "upsert" && c.code === code).length;
+  }
+  function resolvesFor(code: string): number {
+    return adminAlertCalls.filter(c => c.kind === "resolve" && c.code === code).length;
+  }
+
+  it("raises the alert on the first failed tick after a streak of successes", async () => {
+    // Two successful ticks first — these go through the `resolve`
+    // path (idempotent no-op when nothing's active).
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(0);
+
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+
+    // The first failure raises the alert exactly once.
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+  });
+
+  it("does not spam additional alert rows for subsequent failed ticks in the same streak", async () => {
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+
+    // Three failures, but dedup is via ON CONFLICT (code) so the
+    // helper just refreshes the SAME row each time. The test mock
+    // captures every upsert call, so we expect exactly three calls
+    // against the `tick_failed` code — production's ON CONFLICT
+    // collapses them to a single active row. We filter on the
+    // tick-failed code specifically because the threshold-gated
+    // `evaluatePurgerFailureAlert` ALSO runs from the same purger
+    // and will upsert its own `repeated_failures` alert once the
+    // 3-consec streak threshold is crossed — that's expected and
+    // covered by `webhook-purger-failure-alerts.test.ts`.
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(3);
+  });
+
+  it("resolves the alert on the very next successful tick after a failure", async () => {
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+    expect(resolvesFor(TICK_FAILED_CODE)).toBe(0);
+
+    // Recovery tick — every successful tick goes through
+    // resolveAdminAlert, idempotently clearing the row.
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(resolvesFor(TICK_FAILED_CODE)).toBeGreaterThanOrEqual(1);
+    // And the recovery tick must NOT also have raised a new alert.
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+  });
+
+  it("flips back to raised on a new failure after a recovery", async () => {
+    // ok → error → ok → error: assert the alert flips raise/resolve
+    // cleanly across the full transition cycle so a flapping purger
+    // produces matching pairs of bell updates rather than getting
+    // stuck in either state.
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 }))
+      .rejects.toThrow(/simulated purge failure/);
+
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(2);
+    expect(resolvesFor(TICK_FAILED_CODE)).toBeGreaterThanOrEqual(1);
   });
 });

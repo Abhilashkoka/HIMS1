@@ -3,7 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
-import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
+import { evaluatePurgerFailureAlert, notifyPurgerTickOutcome } from "./purger-failure-alerts";
 import { evaluateDeliveryFailureAlert } from "./delivery-failure-alerts";
 import emitter from "../../realtime/realtimeEmitter";
 import { ALL_WEBHOOK_EVENT_NAMES, RETIRED_EVENT_NAMES } from "./webhook-events";
@@ -3536,6 +3536,24 @@ export async function purgeOldDeliveryBodies(opts: {
   // table state. Best-effort; runs even on failed ticks so a stalling
   // purger that lets storage drift up still gets flagged.
   await reconcileBytesHeldAlert();
+  // Task #513: in-app `tick_failed` alert that flips active on the
+  // first failed tick and resolves on the next successful tick.
+  // Wrapped in its own try so an alerting failure cannot shadow the
+  // tick outcome (which is re-thrown below). Runs alongside the
+  // threshold-gated `evaluatePurgerFailureAlert` below so admins see
+  // the failure in the bell immediately AND on-call gets paged once
+  // the streak is long enough to matter. Mirrors the same wiring in
+  // `pruneOldSharedViewEvents` so coverage is symmetric across both
+  // webhook purgers.
+  try {
+    await notifyPurgerTickOutcome({
+      purgerKey: "delivery_body",
+      success,
+      error: errorMsg,
+    });
+  } catch (e) {
+    console.error("[Webhooks] purger tick-outcome alert failed:", e);
+  }
   // Task #500: out-of-band notification when this purger has been
   // failing repeatedly. Wrapped in its own try/catch so an alerting
   // hiccup can't shadow the underlying purge outcome (re-thrown

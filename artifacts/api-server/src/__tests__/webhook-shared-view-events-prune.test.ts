@@ -45,6 +45,23 @@ const PURGE_HISTORY_CAP = 200;
 // records a row with success=false and the captured error.
 let nextDeleteError: Error | null = null;
 
+// Task #513 — capture admin_alerts upserts and resolves so the
+// notifier-wiring tests can assert the `tick_failed` alert flips
+// active on the first failed tick and resolves on the next
+// successful tick. The matcher scans the param list for a code
+// starting with "webhooks." rather than relying on positional
+// binds — the production INSERT has many columns and a future
+// reorder would otherwise silently break this assertion.
+type AdminAlertCall =
+  | { kind: "upsert"; code: string }
+  | { kind: "resolve"; code: string };
+const adminAlertCalls: AdminAlertCall[] = [];
+function extractWebhookCode(params: unknown[]): string | undefined {
+  return params.find(
+    (p): p is string => typeof p === "string" && p.startsWith("webhooks."),
+  );
+}
+
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
   if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
@@ -81,6 +98,30 @@ vi.mock("@workspace/db", () => ({
       ) {
         inserts.push({ kind: "create" });
         return { rows: [] };
+      }
+
+      // Task #513 — admin_alerts upsert / resolve capture. Production
+      // upserts via INSERT ... ON CONFLICT (code) so we match on the
+      // INSERT and on the targeted UPDATE that the resolve helper
+      // runs. Code is recovered from the param list (see
+      // `extractWebhookCode` above) rather than positional binds so a
+      // future column reorder doesn't silently mis-map the assertion.
+      if (text.includes("insert into admin_alerts")) {
+        const code = extractWebhookCode(params);
+        if (code) adminAlertCalls.push({ kind: "upsert", code });
+        return { rows: [{ id: 1 }] };
+      }
+      if (
+        text.includes("update admin_alerts") &&
+        text.includes("resolved_at")
+      ) {
+        const code = extractWebhookCode(params);
+        if (code) adminAlertCalls.push({ kind: "resolve", code });
+        // resolveAdminAlert returns truthy when a row was actually
+        // flipped to resolved. We always return one row so the
+        // helper reports `resolved: true`; the test cases that care
+        // about "no-op resolve" assert on the count, not the boolean.
+        return { rows: [{ id: 1 }] };
       }
       // Bootstrap probes that look up information_schema. Pretend the
       // legacy `webhook_saved_views` table doesn't exist so the
@@ -260,6 +301,10 @@ beforeEach(() => {
   // clears it on consumption, but we belt-and-brace here for the
   // failure-path tests that bail out before consumption).
   nextDeleteError = null;
+  // Task #513 — reset alert capture so each test starts from a
+  // clean slate. The notifier-wiring tests at the bottom of the
+  // file rely on this to assert exact call counts per code.
+  adminAlertCalls.length = 0;
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"];
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"];
 });
@@ -551,5 +596,78 @@ describe("getSharedViewEventsPurgeHistory", () => {
     expect(stats.lastTickError).toBeNull();
     expect(stats.lastPurgeAt).not.toBeNull();
     expect(stats.lastPurgeCleared).toBe(1);
+  });
+});
+
+// Task #513 — in-app `tick_failed` admin alert on the shared-view-events
+// purger. Mirrors the delivery-body coverage in
+// `webhook-retention-purge.test.ts` so both webhook purgers exercise
+// the same notifier helper symmetrically. The alert flips active on
+// the first failed tick of a streak and resolves on the very next
+// successful tick; dedup is via the admin_alerts ON CONFLICT (code)
+// path so re-failing ticks in the same streak never spam new rows.
+describe("Task #513: shared-view-events purger tick_failed admin alert", () => {
+  const TICK_FAILED_CODE = "webhooks.shared_view_events_purger.tick_failed";
+
+  function upsertsFor(code: string): number {
+    return adminAlertCalls.filter(c => c.kind === "upsert" && c.code === code).length;
+  }
+  function resolvesFor(code: string): number {
+    return adminAlertCalls.filter(c => c.kind === "resolve" && c.code === code).length;
+  }
+
+  it("raises the alert on the first failed tick after a streak of successes", async () => {
+    await pruneOldSharedViewEvents();
+    await pruneOldSharedViewEvents();
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(0);
+
+    nextDeleteError = new Error("boom");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow(/boom/);
+
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+  });
+
+  it("does not spam additional alert rows for subsequent failed ticks in the same streak", async () => {
+    nextDeleteError = new Error("boom 1");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+    nextDeleteError = new Error("boom 2");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+    nextDeleteError = new Error("boom 3");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+
+    // Three failures, but the helper just upserts the SAME stable
+    // `tick_failed` code each time. Production's ON CONFLICT (code)
+    // collapses them to a single active row. We filter on the
+    // tick-failed code specifically because the threshold-gated
+    // `evaluatePurgerFailureAlert` ALSO runs from the same purger
+    // and will upsert its own `repeated_failures` alert once the
+    // 3-consec streak threshold is crossed — that's expected and
+    // covered by `webhook-purger-failure-alerts.test.ts`.
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(3);
+  });
+
+  it("resolves the alert on the very next successful tick after a failure", async () => {
+    nextDeleteError = new Error("boom");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+
+    await pruneOldSharedViewEvents();
+    expect(resolvesFor(TICK_FAILED_CODE)).toBeGreaterThanOrEqual(1);
+    // Recovery tick must NOT also have raised a new alert.
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(1);
+  });
+
+  it("flips back to raised on a new failure after a recovery", async () => {
+    // ok → error → ok → error: asserts a flapping purger produces
+    // matching raise/resolve pairs rather than getting stuck.
+    await pruneOldSharedViewEvents();
+    nextDeleteError = new Error("boom 1");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+    await pruneOldSharedViewEvents();
+    nextDeleteError = new Error("boom 2");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+
+    expect(upsertsFor(TICK_FAILED_CODE)).toBe(2);
+    expect(resolvesFor(TICK_FAILED_CODE)).toBeGreaterThanOrEqual(1);
   });
 });

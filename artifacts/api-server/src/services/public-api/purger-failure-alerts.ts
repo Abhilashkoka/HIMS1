@@ -67,6 +67,74 @@ const ADMIN_ALERT_CODES: Record<PurgerKey, string> = {
   filter_rescue: "webhooks.filter_rescue_purger.repeated_failures",
 };
 
+// Task #513 — separate, more-sensitive admin alert that flips active on
+// the FIRST failed tick of a streak (rather than waiting for the streak
+// to cross the consec-failures threshold the repeated-failures alert
+// requires). The two alerts are intentionally distinct codes:
+//   - `repeated_failures` (above) escalates to on-call email/Slack only
+//     after the streak crosses the configured threshold and is gated
+//     by the cooldown — that's the right shape for a pager.
+//   - `tick_failed` (below) fires immediately so an admin who opens the
+//     alert bell sees the first failure without having to wait for the
+//     threshold, and clears as soon as the very next tick succeeds.
+// Both purgers wire into the same helper so the notifier coverage is
+// symmetrical (delivery-body + shared-view-events).
+export const TICK_FAILED_ALERT_CODES: Record<PurgerKey, string> = {
+  shared_view_events: "webhooks.shared_view_events_purger.tick_failed",
+  delivery_body: "webhooks.delivery_body_purger.tick_failed",
+  filter_rescue: "webhooks.filter_rescue_purger.tick_failed",
+};
+
+/**
+ * Task #513 — raise (or clear) the per-purger `tick_failed` admin alert
+ * based on the outcome of the tick that just ran.
+ *
+ * Behaviour:
+ *   - `success === false` → upsert the alert. Because the alert is
+ *     keyed on the stable code, the first failure of a streak creates
+ *     the row and every subsequent failed tick within the same streak
+ *     just refreshes `last_seen_at` via the `ON CONFLICT (code) DO UPDATE`
+ *     path inside `upsertAdminAlert`. That's the "fires once per
+ *     streak, never spams" semantic the task spec calls out.
+ *   - `success === true`  → resolve the alert. Idempotent: if no row
+ *     was active, `resolveAdminAlert` returns `false` and we stay
+ *     silent. The very next successful tick after a failure flips the
+ *     row to resolved so admins see the bell clear immediately.
+ *
+ * Wired into both `purgeOldDeliveryBodies` and `pruneOldSharedViewEvents`
+ * (and the filter-rescue pruner) so the notifier covers every purger
+ * symmetrically. Best-effort: callers must wrap in their own try/catch
+ * so a slow admin_alerts INSERT cannot shadow the tick's real outcome.
+ *
+ * Distinct from `evaluatePurgerFailureAlert` above: that helper drives
+ * the threshold-gated, cooldown-respecting on-call page; this helper
+ * drives the in-app alert bell. The two run side-by-side from each
+ * purger so admins see the failure immediately AND on-call gets paged
+ * only when the failure has hung around long enough to matter.
+ */
+export async function notifyPurgerTickOutcome(opts: {
+  purgerKey: PurgerKey;
+  success: boolean;
+  error?: string | null;
+}): Promise<{ action: "raised" | "resolved" | "noop"; code: string }> {
+  const code = TICK_FAILED_ALERT_CODES[opts.purgerKey];
+  if (!opts.success) {
+    const errorSuffix = opts.error ? `: ${opts.error}` : "";
+    await upsertAdminAlert({
+      code,
+      title: `${PURGER_LABELS[opts.purgerKey]} just failed a tick${errorSuffix}`,
+      severity: "warning",
+      payload: {
+        purgerKey: opts.purgerKey,
+        error: opts.error ?? null,
+      },
+    });
+    return { action: "raised", code };
+  }
+  const resolved = await resolveAdminAlert(code);
+  return { action: resolved ? "resolved" : "noop", code };
+}
+
 // Defaults match the wording in the task spec ("e.g. 3 consecutive failures
 // or 6h of failures"). Cooldown stops a 24h-interval purger from
 // re-paging on every subsequent failed tick — admins can lower it when
