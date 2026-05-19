@@ -2981,6 +2981,63 @@ export function PurgerAlertTab() {
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
+  // Task #1365 — fire the synthetic test payload at a single configured
+  // webhook URL so admins iterating on one broken destination can retry
+  // just that URL without paging every other on-call channel. The
+  // backend records the attempt in the per-URL delivery audit log, so
+  // we invalidate the parent settings query (which embeds the
+  // `webhookDeliveries` summary) plus the deliveries audit list.
+  const sendTestUrl = useMutation({
+    mutationFn: async (url: string) => {
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-settings/send-test-url`,
+        {
+          method: "POST",
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ url, purgerType: "delivery_body" }),
+        },
+      );
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(body?.error || `Retry failed (HTTP ${r.status}).`);
+      }
+      return body as {
+        status: "sent" | "send_failed" | "url_not_configured";
+        url: string;
+        webhookResult: {
+          url: string;
+          ok: boolean;
+          statusCode: number | null;
+          error: string | null;
+        } | null;
+      };
+    },
+    onSuccess: (body) => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-deliveries"] });
+      const w = body.webhookResult;
+      if (body.status === "sent" && w?.ok) {
+        toast({
+          title: "Retry succeeded",
+          description: `${body.url} accepted the test payload (HTTP ${w.statusCode ?? "OK"}).`,
+        });
+      } else {
+        toast({
+          title: "Retry failed",
+          description:
+            w?.error ||
+            `Receiver rejected the test POST (HTTP ${w?.statusCode ?? "—"}).`,
+          variant: "destructive",
+        });
+      }
+    },
+    onError: (e: Error) =>
+      toast({ title: "Retry failed", description: e.message, variant: "destructive" }),
+  });
+  const sendTestUrlPending = sendTestUrl.isPending
+    ? (sendTestUrl.variables as string | undefined) ?? null
+    : null;
+
   if (isLoading) {
     return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
   }
@@ -3209,6 +3266,7 @@ export function PurgerAlertTab() {
                   <th className="px-3 py-2 text-left font-medium">URL</th>
                   <th className="px-3 py-2 text-left font-medium">Last success</th>
                   <th className="px-3 py-2 text-left font-medium">Last error</th>
+                  <th className="px-3 py-2 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -3350,6 +3408,24 @@ export function PurgerAlertTab() {
                         ) : (
                           <span className="text-muted-foreground">None</span>
                         )}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => sendTestUrl.mutate(d.url)}
+                          disabled={sendTestUrlPending !== null}
+                          title={
+                            failingNow
+                              ? "Re-run the synthetic test alert against this URL only — won't page other channels."
+                              : "Re-run the synthetic test alert against this URL only."
+                          }
+                          data-testid={`button-purger-alert-webhook-retry-${d.url}`}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                          {sendTestUrlPending === d.url ? "Retrying…" : "Retry"}
+                        </Button>
                       </td>
                     </tr>
                   );

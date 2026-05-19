@@ -2946,3 +2946,75 @@ export async function runPurgerAlertTest(
     webhookResults,
   };
 }
+
+/**
+ * Task #1365 — fire the synthetic test payload at a SINGLE configured
+ * webhook URL so admins iterating on one broken destination (rotated
+ * Slack secret, missing PagerDuty routing key, etc.) can retry just
+ * that URL without paging every other on-call channel. The request
+ * shape mirrors `runPurgerAlertTest` (synthetic stall payload, no
+ * persisted state transition) and goes through the same
+ * `sendToWebhooks` plumbing so the per-URL delivery audit log and the
+ * Per-URL delivery status grid pick the attempt up automatically.
+ *
+ * Returns the per-URL outcome plus a status enum that mirrors the
+ * fan-out variant for UI re-use:
+ *   - "sent"            — POST succeeded (2xx)
+ *   - "send_failed"     — POST attempted but failed (HTTP error or network)
+ *   - "url_not_configured" — `url` is not currently in `webhookUrls`
+ *     (defensive — admins shouldn't be able to retry deleted rows)
+ */
+export interface PurgerAlertTestUrlResult {
+  status: "sent" | "send_failed" | "url_not_configured";
+  url: string;
+  webhookResult: PurgerWebhookTestResult | null;
+}
+
+export async function runPurgerAlertTestForUrl(
+  url: string,
+  purgerType: PurgerType = "delivery_body",
+  now: Date = new Date(),
+): Promise<PurgerAlertTestUrlResult> {
+  await ensureAlertColumns();
+  const settings = await getPurgerAlertSettings();
+  const trimmed = typeof url === "string" ? url.trim() : "";
+  if (!trimmed || !settings.webhookUrls.includes(trimmed)) {
+    return { status: "url_not_configured", url: trimmed, webhookResult: null };
+  }
+  const fakeEval: PurgerEvaluationResult = {
+    purgerType,
+    status: "alerting",
+    kind: "stall",
+    message: `[TEST] ${PURGER_LABELS[purgerType]} alert — single-URL retry from Administration > Purger Alerts.`,
+    lastSuccessAt: new Date(
+      now.getTime() - settings.stallMinutes * 60_000 - 60_000,
+    ).toISOString(),
+    lastTickAt: now.toISOString(),
+    consecutiveFailureCount: settings.consecutiveFailures,
+  };
+  const link = buildWebhooksPageUrl();
+  const payload: PurgerAlertWebhookPayload = {
+    ...buildAlertPayload(fakeEval, link, now),
+    test: true,
+  };
+  const wh = await sendToWebhooks(
+    [trimmed],
+    payload,
+    { recordKind: "test", sentAt: now },
+    settings.signingSecret,
+  );
+  const r = wh.results[0] ?? null;
+  const webhookResult: PurgerWebhookTestResult | null = r
+    ? {
+        url: r.url,
+        ok: r.ok,
+        statusCode: r.statusCode,
+        error: r.error,
+      }
+    : null;
+  return {
+    status: wh.sent > 0 ? "sent" : "send_failed",
+    url: trimmed,
+    webhookResult,
+  };
+}

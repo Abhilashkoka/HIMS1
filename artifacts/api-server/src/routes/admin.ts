@@ -37,6 +37,7 @@ import {
   rotatePurgerAlertSigningSecret,
   listPurgerAlertState,
   runPurgerAlertTest,
+  runPurgerAlertTestForUrl,
   listWebhookDeliverySummaries,
   listWebhookAlertDeliveries,
   countWebhookAlertDeliveries,
@@ -1308,6 +1309,46 @@ router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, asyn
     res.json(r);
   } catch (err) { dbError(res, err); }
 });
+
+// Task #1365 — fire the same synthetic test payload at a SINGLE
+// configured webhook URL so admins iterating on one broken destination
+// (rotated Slack secret, missing PagerDuty routing key, wrong allow-
+// list) can retry just that URL without paging every other on-call
+// channel. The result is persisted in the per-URL delivery audit log,
+// so the row's last-success / last-error columns refresh automatically.
+const purgerAlertTestUrlSchema = z.object({
+  url: z.string().trim().min(1).max(2048),
+  purgerType: z
+    .enum(["delivery_body", "shared_view_events", "filter_rescue"])
+    .optional(),
+}).strict();
+
+router.post(
+  "/admin/webhook-purger-alert-settings/send-test-url",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = purgerAlertTestUrlSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    try {
+      const r = await runPurgerAlertTestForUrl(
+        parsed.data.url,
+        parsed.data.purgerType,
+      );
+      if (r.status === "url_not_configured") {
+        res.status(404).json({
+          error:
+            "URL is not in the configured webhook list — remove and re-add the row before retrying.",
+          ...r,
+        });
+        return;
+      }
+      res.json(r);
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 // Task #511 — read-only history of delivered alert/recovery
 // notifications so admins can see past purger incidents. Backed by
