@@ -982,6 +982,34 @@ export async function runPurgerSchedulerTick(): Promise<void> {
   } catch (e) {
     console.error("[Webhook Purger Stall Count Alert] Tick failed:", e);
   }
+
+  // Task #1327 — passive email alert when the daily digest itself
+  // hasn't been sent within its cadence + grace. Independent of all
+  // other alerters above so a failure in one cannot mask the others.
+  // Lazy-imported for the same isolation reason.
+  try {
+    const { tickDigestOverdueAlert } = await import(
+      "./webhook-purger-digest-overdue-alert"
+    );
+    const o = await tickDigestOverdueAlert();
+    if (
+      o.status === "alert_sent" ||
+      o.status === "alert_repeated" ||
+      o.status === "recovery_sent"
+    ) {
+      const ev = o.evaluation;
+      console.log(
+        `[Webhook Purger Digest Overdue] ${o.status}` +
+          (ev
+            ? ` (age=${ev.ageHours}h, cadence=${ev.cadenceHours}h, grace=${ev.graceHours}h).`
+            : "."),
+      );
+    } else if (o.status !== "no_change" && o.status !== "unknown") {
+      console.log(`[Webhook Purger Digest Overdue] ${o.status}`);
+    }
+  } catch (e) {
+    console.error("[Webhook Purger Digest Overdue] Tick failed:", e);
+  }
 }
 
 export function startPurgerDigestScheduler(): void {
