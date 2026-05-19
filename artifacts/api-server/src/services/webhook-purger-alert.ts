@@ -2433,7 +2433,7 @@ async function loadHistoryFor(
   const limit = Math.max(50, Math.min(200, consecutiveFailures + 20));
   if (purgerType === "delivery_body") {
     const h = await getDeliveryBodyPurgeHistory({ limit });
-    return h.runs.map((r) => ({ ranAt: r.ranAt, success: r.success !== false }));
+    return h.runs.map((r) => ({ ranAt: r.ranAt, success: r.status !== "error" }));
   }
   if (purgerType === "shared_view_events") {
     const h = await getSharedViewEventsPurgeHistory({ limit });

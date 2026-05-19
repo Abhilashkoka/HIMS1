@@ -745,7 +745,16 @@ function parseHidersSample(raw: unknown): SharedViewHider[] {
         ? (o.hiddenAt as string | Date)
         : null,
     );
-    out.push({ userId, name, hiddenAt });
+    // The `hidden_by_sample` JSON aggregation (Task #452) predates the
+    // `reason` field added in Task #451 and doesn't carry it, so the
+    // popover shows the reason only when the dedicated `/hiders`
+    // endpoint is opened. Default to null here to satisfy the typed
+    // `SharedViewHider` contract without changing what the chip
+    // renders inline.
+    const reason = typeof o.reason === "string" && o.reason.length > 0
+      ? o.reason
+      : null;
+    out.push({ userId, name, hiddenAt, reason });
   }
   return out;
 }
