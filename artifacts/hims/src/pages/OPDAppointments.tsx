@@ -52,6 +52,73 @@ function formatTime(t: string): string {
   return `${h12}:${m} ${ampm}`;
 }
 
+// --- Booked-patient hint cache (sessionStorage) ----------------------------
+// Persist the per-(branch, doctor, date) set of patient IDs that were just
+// booked so that a page refresh still shows the disabled "Appointment Already
+// Booked" state without a network round-trip. Stale entries (older than today)
+// are pruned on read so the cache effectively clears at end of day.
+const BOOKED_HINT_KEY = "hims_opd_booked_hint_v1";
+
+function todayLocalISO(): string {
+  // Use the local date (not UTC) so end-of-day pruning aligns with the
+  // receptionist's wall clock instead of shifting around UTC midnight.
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function bookedScopeKey(branchId: number | null | undefined, doctorId: string | number | null | undefined, date: string | null | undefined): string | null {
+  if (!doctorId || !date) return null;
+  return `${branchId ?? "none"}|${doctorId}|${date}`;
+}
+
+function readBookedHintStore(): Record<string, number[]> {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return {};
+    const raw = window.sessionStorage.getItem(BOOKED_HINT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const today = todayLocalISO();
+    let mutated = false;
+    const out: Record<string, number[]> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      // scope key shape: `${branch}|${doctor}|${date}` — drop entries from
+      // any past date so the cache self-clears at end of day.
+      const parts = k.split("|");
+      const date = parts[2];
+      if (!date || date < today) { mutated = true; continue; }
+      if (Array.isArray(v)) out[k] = v.filter((n) => typeof n === "number");
+    }
+    if (mutated) {
+      try { window.sessionStorage.setItem(BOOKED_HINT_KEY, JSON.stringify(out)); } catch {}
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function loadBookedHint(scopeKey: string | null): Set<number> {
+  if (!scopeKey) return new Set();
+  const store = readBookedHintStore();
+  return new Set(store[scopeKey] ?? []);
+}
+
+function saveBookedHint(scopeKey: string | null, patientId: number): void {
+  if (!scopeKey) return;
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return;
+    const store = readBookedHintStore();
+    const arr = store[scopeKey] ?? [];
+    if (!arr.includes(patientId)) arr.push(patientId);
+    store[scopeKey] = arr;
+    window.sessionStorage.setItem(BOOKED_HINT_KEY, JSON.stringify(store));
+  } catch {}
+}
+
 function calcAge(dob: string): string {
   if (!dob) return "";
   const d = new Date(dob);
@@ -86,7 +153,16 @@ export default function OPDAppointments() {
   const [actionMsg, setActionMsg] = useState("");
   const [rescheduleAppt, setRescheduleAppt] = useState<any>(null);
   const [rescheduleData, setRescheduleData] = useState<any>({ date: "", slot_start: "", slot_end: "" });
-  const [bookedPatientIds, setBookedPatientIds] = useState<Set<number>>(new Set());
+  const [bookedPatientIds, setBookedPatientIds] = useState<Set<number>>(() =>
+    loadBookedHint(bookedScopeKey(
+      selectedBranchId ?? null,
+      // initial bookData.doctor_id is "" until a doctor is chosen, so this
+      // start value is typically empty; the effect below repopulates it as
+      // soon as the form scope is known (or on a refresh that restores it).
+      "",
+      new Date().toISOString().split("T")[0],
+    ))
+  );
   const [justBooked, setJustBooked] = useState(false);
   const bookInFlightRef = useRef(false);
 
@@ -148,6 +224,14 @@ export default function OPDAppointments() {
   }, []);
 
   useEffect(() => { loadDoctors(); loadDepartments(); }, [loadDoctors, loadDepartments]);
+
+  // Keep the booked-patient hint in sync with the current booking scope
+  // (branch + doctor + date). On a fresh page load this rehydrates the
+  // disabled "Appointment Already Booked" state without any network call.
+  useEffect(() => {
+    const key = bookedScopeKey(selectedBranchId ?? null, bookData.doctor_id, bookData.date);
+    setBookedPatientIds(loadBookedHint(key));
+  }, [selectedBranchId, bookData.doctor_id, bookData.date]);
 
   useEffect(() => {
     if (subTab === "today") { loadStats(); loadAppointments(); }
@@ -236,6 +320,12 @@ export default function OPDAppointments() {
           next.add(patientId);
           return next;
         });
+        // Persist scoped to (branch, doctor, date) so a refresh keeps the
+        // disabled "Appointment Already Booked" state without a server call.
+        saveBookedHint(
+          bookedScopeKey(selectedBranchId ?? null, bookData.doctor_id, bookData.date),
+          patientId,
+        );
         setJustBooked(true);
         loadAppointments(); loadStats();
         setTimeout(() => setActionMsg(""), 5000);
