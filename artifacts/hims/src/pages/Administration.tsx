@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PasswordPolicyHint, passwordMeetsPolicy } from "@/components/PasswordPolicyHint";
@@ -2066,6 +2067,121 @@ const PURGER_LABEL: Record<PurgerAlertStateRow["purgerType"], string> = {
   shared_view_events: "Shared-view-events purger",
 };
 
+/**
+ * Task #1330 — mirror of the backend `describeWebhookUrl` helper in
+ * `artifacts/api-server/src/services/webhook-purger-alert.ts`. We
+ * resolve provider client-side so the badge updates live as the admin
+ * types in the Webhook URLs textarea, without round-tripping the
+ * server. Detection rules MUST stay in lock-step with the backend
+ * `detectWebhookProvider` — see the backend file for the canonical
+ * list. Anything unrecognised (or an invalid URL) is treated as the
+ * generic JSON payload, which is exactly what the dispatcher would
+ * actually POST at send time.
+ */
+type WebhookProvider =
+  | "slack"
+  | "teams"
+  | "pagerduty"
+  | "opsgenie"
+  | "generic";
+
+interface WebhookUrlDescription {
+  provider: WebhookProvider;
+  label: string;
+  description: string;
+}
+
+const WEBHOOK_PROVIDER_INFO: Record<
+  WebhookProvider,
+  { label: string; description: string }
+> = {
+  slack: {
+    label: "Slack",
+    description:
+      "Will be delivered as a Slack-native message with a severity-coloured attachment and a 'View dashboard' button.",
+  },
+  teams: {
+    label: "Microsoft Teams",
+    description:
+      "Will be delivered as a Teams MessageCard with themeColor, sections and a 'View dashboard' action.",
+  },
+  pagerduty: {
+    label: "PagerDuty",
+    description:
+      "Will be delivered as a PagerDuty Events API v2 incident (trigger on alert, resolve on recovery).",
+  },
+  opsgenie: {
+    label: "Opsgenie",
+    description:
+      "Will be delivered as an Opsgenie Alert API request (create on alert, close on recovery).",
+  },
+  generic: {
+    label: "Generic JSON",
+    description:
+      "Will be delivered as the generic HIMS JSON payload (purger, kind, message, since, dashboardUrl).",
+  },
+};
+
+function describeWebhookUrl(url: string): WebhookUrlDescription {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { provider: "generic", ...WEBHOOK_PROVIDER_INFO.generic };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "hooks.slack.com" && parsed.pathname.startsWith("/services/")) {
+    return { provider: "slack", ...WEBHOOK_PROVIDER_INFO.slack };
+  }
+  if (host === "webhook.office.com" || host.endsWith(".webhook.office.com")) {
+    return { provider: "teams", ...WEBHOOK_PROVIDER_INFO.teams };
+  }
+  if (host === "events.pagerduty.com" || host === "events.eu.pagerduty.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path === "/v2/enqueue" || path.startsWith("/v2/enqueue/")) {
+      return { provider: "pagerduty", ...WEBHOOK_PROVIDER_INFO.pagerduty };
+    }
+  }
+  if (host === "api.opsgenie.com" || host === "api.eu.opsgenie.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path === "/v2/alerts" || path.startsWith("/v2/alerts/")) {
+      return { provider: "opsgenie", ...WEBHOOK_PROVIDER_INFO.opsgenie };
+    }
+  }
+  return { provider: "generic", ...WEBHOOK_PROVIDER_INFO.generic };
+}
+
+const WEBHOOK_PROVIDER_BADGE_CLASS: Record<WebhookProvider, string> = {
+  slack: "border-purple-300 text-purple-700 bg-purple-50",
+  teams: "border-indigo-300 text-indigo-700 bg-indigo-50",
+  pagerduty: "border-emerald-300 text-emerald-700 bg-emerald-50",
+  opsgenie: "border-orange-300 text-orange-700 bg-orange-50",
+  generic: "border-slate-300 text-slate-700 bg-slate-50",
+};
+
+function WebhookProviderBadge({ url }: { url: string }) {
+  const info = describeWebhookUrl(url);
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge
+            variant="outline"
+            className={`text-[10px] ${WEBHOOK_PROVIDER_BADGE_CLASS[info.provider]}`}
+            data-testid={`badge-webhook-provider-${info.provider}`}
+            data-provider={info.provider}
+          >
+            {info.label}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs text-xs">
+          {info.description}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 /** Task #511 — fully-qualified label map for the history list, which
  *  also includes the filter-rescue purger. We keep the narrower
  *  PURGER_LABEL above for the current-status table because that table
@@ -3224,6 +3340,36 @@ export function PurgerAlertTab() {
               {webhooksError}
             </p>
           )}
+          {/* Task #1330 — live channel-format preview, updates as the
+              admin types so they can confirm at a glance whether each
+              URL will land as a Slack card, Teams MessageCard, or
+              generic JSON BEFORE saving. */}
+          {(() => {
+            const lines = webhooksText
+              .split(/\n+/)
+              .map((l) => l.trim())
+              .filter(Boolean);
+            if (lines.length === 0) return null;
+            return (
+              <ul
+                className="space-y-1 pt-1"
+                data-testid="list-purger-alert-webhook-preview"
+              >
+                {lines.map((url, idx) => (
+                  <li
+                    key={`${idx}-${url}`}
+                    className="flex items-center gap-2 text-xs"
+                    data-testid={`row-purger-alert-webhook-preview-${idx}`}
+                  >
+                    <WebhookProviderBadge url={url} />
+                    <span className="font-mono text-muted-foreground truncate">
+                      {url}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            );
+          })()}
         </div>
 
         <div className="rounded-md border">

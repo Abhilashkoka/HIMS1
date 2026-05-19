@@ -1180,6 +1180,61 @@ export function detectWebhookProvider(url: string): FormattedWebhookProvider {
   return "generic";
 }
 
+/**
+ * Task #1330 — human-readable description of what a configured alert
+ * webhook URL will actually receive. The Purger Alerts settings UI
+ * renders this as a small badge next to each URL so admins can sanity-
+ * check (before saving) whether a pasted URL will land as a pretty
+ * Slack card, a Teams MessageCard, a PagerDuty/Opsgenie incident, or
+ * generic JSON.
+ *
+ * Returns a stable label + short tooltip per provider. Unparseable URLs
+ * and any URL that doesn't match a known provider host+path shape
+ * collapse to the generic shape — matching what the dispatcher would
+ * actually do at send time.
+ */
+export interface WebhookUrlDescription {
+  provider: FormattedWebhookProvider;
+  label: string;
+  description: string;
+}
+
+const WEBHOOK_URL_DESCRIPTIONS: Record<
+  FormattedWebhookProvider,
+  Omit<WebhookUrlDescription, "provider">
+> = {
+  slack: {
+    label: "Slack",
+    description:
+      "Posts a Slack-native message with a severity-coloured attachment and a 'View dashboard' button.",
+  },
+  teams: {
+    label: "Microsoft Teams",
+    description:
+      "Posts a Teams MessageCard with themeColor, sections, and a 'View dashboard' action.",
+  },
+  pagerduty: {
+    label: "PagerDuty",
+    description:
+      "Posts a PagerDuty Events API v2 incident (trigger on alert, resolve on recovery).",
+  },
+  opsgenie: {
+    label: "Opsgenie",
+    description:
+      "Posts an Opsgenie Alert API request (create on alert, close on recovery).",
+  },
+  generic: {
+    label: "Generic JSON",
+    description:
+      "Posts the generic HIMS JSON payload (purger, kind, message, since, dashboardUrl).",
+  },
+};
+
+export function describeWebhookUrl(url: string): WebhookUrlDescription {
+  const provider = detectWebhookProvider(url);
+  return { provider, ...WEBHOOK_URL_DESCRIPTIONS[provider] };
+}
+
 /** Map our internal alert kind to an Opsgenie priority. Stall is the
  *  loudest (P1) so on-call gets paged immediately; consecutive-failure
  *  spirals are P2; recoveries close at P5 (informational). */
