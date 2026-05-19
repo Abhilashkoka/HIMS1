@@ -1,6 +1,8 @@
 import { ReactNode, useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Sidebar } from "./Sidebar";
-import { Menu, Building2 } from "lucide-react";
+import { Menu, Building2, RefreshCw } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 import { NotificationBell } from "@/components/NotificationBell";
 import { InboxBellMenu } from "@/components/InboxBellMenu";
 import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
@@ -42,6 +44,36 @@ export function Layout({ children }: LayoutProps) {
     ? selectedBranchName
     : (user?.branchName || (user?.branchId ? `Branch #${user.branchId}` : "All branches"));
   const showHeader = isAuthenticated || showAdminBell || canSwitch;
+  // Manual "Refresh data" button in the header. Even though React Query
+  // is configured to refetch on window focus + reconnect, the focus
+  // event isn't reliably fired when the app runs inside an iframe (the
+  // Replit Canvas preview, an embedded portal, etc.) because the parent
+  // page owns focus, not the iframe's window. This button gives the
+  // user an unambiguous way to force every active query on the current
+  // page to refetch from the server.
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [refreshing, setRefreshing] = useState(false);
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      // `invalidateQueries()` marks every cached query stale AND, for
+      // queries currently mounted on screen, triggers a refetch. That's
+      // exactly the "pull latest from server" behaviour the user wants.
+      await queryClient.invalidateQueries();
+      toast({ title: "Data refreshed", description: "Showing the latest from the server." });
+    } catch (err: any) {
+      toast({
+        title: "Refresh failed",
+        description: err?.message || "Could not refresh data. Try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(STORAGE_KEY) === "true"; } catch { return false; }
   });
@@ -127,6 +159,22 @@ export function Layout({ children }: LayoutProps) {
               enabled={showApiReplicaUptime}
               className="hidden sm:inline-flex"
             />
+            {isAuthenticated && (
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={refreshing}
+                aria-label="Refresh data"
+                title="Refresh data on this page"
+                data-testid="button-refresh-data"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent border border-border transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+                />
+                <span className="hidden sm:inline">{refreshing ? "Refreshing…" : "Refresh"}</span>
+              </button>
+            )}
             <EntitySwitcher />
             {canSwitch && <BranchSwitcher />}
             {showReceptionInboxBell && (

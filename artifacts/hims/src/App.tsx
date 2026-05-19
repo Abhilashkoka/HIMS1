@@ -147,7 +147,15 @@ const queryClient = new QueryClient({
     queries: {
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-      staleTime: 30_000,
+      // staleTime: 0 — every refetch trigger (focus, reconnect, manual
+      // header refresh, route change) actually hits the server instead
+      // of being short-circuited by RQ's "fresh enough" heuristic.
+      // The 30s window we had before meant that when the app is
+      // embedded in an iframe (Replit Canvas, the published app inside
+      // an external host, etc.) the visibility/focus event still fired
+      // but RQ would skip the refetch — which is exactly what users
+      // were reporting as "data not refreshing".
+      staleTime: 0,
     },
   },
 });
