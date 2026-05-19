@@ -10,6 +10,7 @@ import {
 } from "../lib/branch-scope";
 import { emitRadiologyResultFinalised } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
+import { mirrorRadInvestigationToSrm } from "../lib/srm-mirror";
 import { assertPaidOrOverridden } from "../lib/payment-gate";
 
 const router = Router();
@@ -279,6 +280,8 @@ router.post("/radiology/investigations", requireAuth, requireRbac("radiology",nu
         ${report_template_id || null}, ${cpt_code || null}, ${aerb_dose_category || 'non_ionising'}
       ) RETURNING *
     `);
+    const created = result.rows[0] as { id?: number } | undefined;
+    if (created?.id) await mirrorRadInvestigationToSrm(created.id);
     res.status(201).json(result.rows[0]);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -328,6 +331,7 @@ router.put("/radiology/investigations/:id", requireAuth, requireRbac("radiology"
       WHERE id = ${id} RETURNING *
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
+    await mirrorRadInvestigationToSrm(id);
     res.json(result.rows[0]);
   } catch (err: any) {
     res.status(500).json({ error: err.message });

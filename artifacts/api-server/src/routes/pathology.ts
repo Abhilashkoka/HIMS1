@@ -26,6 +26,7 @@ import {
   activityLogTable,
 } from "@workspace/db/schema";
 import { paramId } from "../lib/query";
+import { mirrorLabTestToSrm } from "../lib/srm-mirror";
 import {
   CreatePathTestMasterBody,
   UpdatePathTestMasterBody,
@@ -125,6 +126,7 @@ router.post("/pathology/test-master", requireAuth, requireRbac("lab",null,null,"
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const [test] = await db.insert(pathTestMasterTable).values(body.data).returning();
+    if (test?.id) await mirrorLabTestToSrm(test.id);
     res.status(201).json(test);
   } catch (err: any) { dbError(res, err); }
 });
@@ -153,6 +155,7 @@ router.patch("/pathology/test-master/:id", requireAuth, requireRbac("lab",null,n
       .where(eq(pathTestMasterTable.id, id))
       .returning();
     if (!test) { res.status(404).json({ error: "Test not found" }); return; }
+    await mirrorLabTestToSrm(test.id);
     res.json(test);
   } catch (err: any) { dbError(res, err); }
 });
