@@ -11,6 +11,10 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
 
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: { id: 1 } }),
+}));
+
 import { authFetch } from "@/lib/authFetch";
 import { PurgerAlertTab } from "../Administration";
 

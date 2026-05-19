@@ -2992,9 +2992,61 @@ export function PurgerAlertTab() {
   const [historyFailuresOnly, setHistoryFailuresOnly] = useState(false);
   // Task #1367 — admin-selectable trailing window size for the per-URL
   // delivery history dialog. Defaults to 20 to preserve prior behaviour.
-  // Kept for the current page session (carries across dialog reopen
-  // while PurgerAlertTab stays mounted); not persisted to storage.
-  const [historyLimit, setHistoryLimit] = useState<20 | 50 | 100>(20);
+  // Task #1382 — persisted per-admin in localStorage (keyed by user id)
+  // so the choice survives page reloads and re-mounts of the
+  // Administration page. Each admin gets their own remembered value
+  // because the storage key embeds their user id; signed-out / unknown
+  // users fall back to a non-persisted in-memory default. The
+  // "Failures only" toggle above is intentionally not persisted.
+  const { user: currentUser } = useAuth();
+  const historyLimitStorageKey =
+    currentUser?.id != null
+      ? `hims:purger-alert:history-limit:${currentUser.id}`
+      : null;
+  const [historyLimit, setHistoryLimitState] = useState<20 | 50 | 100>(() => {
+    if (typeof window === "undefined" || !historyLimitStorageKey) return 20;
+    try {
+      const raw = window.localStorage.getItem(historyLimitStorageKey);
+      const parsed = raw == null ? NaN : Number(raw);
+      if (parsed === 20 || parsed === 50 || parsed === 100) return parsed;
+    } catch {
+      // Ignore storage access errors (private mode, quota, etc.) and
+      // fall back to the default — persistence is a nice-to-have.
+    }
+    return 20;
+  });
+  // If the signed-in admin changes while this tab is mounted (e.g.
+  // after a re-login), re-read their stored preference so we don't
+  // keep showing the previous user's value. We always reset to either
+  // the new admin's stored value or the 20-default — never leave the
+  // previous admin's selection in place, even when the new admin has
+  // no stored preference yet.
+  useEffect(() => {
+    if (typeof window === "undefined" || !historyLimitStorageKey) {
+      setHistoryLimitState(20);
+      return;
+    }
+    let next: 20 | 50 | 100 = 20;
+    try {
+      const raw = window.localStorage.getItem(historyLimitStorageKey);
+      const parsed = raw == null ? NaN : Number(raw);
+      if (parsed === 20 || parsed === 50 || parsed === 100) {
+        next = parsed;
+      }
+    } catch {
+      // Storage unavailable — fall back to the default.
+    }
+    setHistoryLimitState(next);
+  }, [historyLimitStorageKey]);
+  const setHistoryLimit = (value: 20 | 50 | 100) => {
+    setHistoryLimitState(value);
+    if (typeof window === "undefined" || !historyLimitStorageKey) return;
+    try {
+      window.localStorage.setItem(historyLimitStorageKey, String(value));
+    } catch {
+      // ignore
+    }
+  };
   const historyQuery = useQuery<WebhookDeliveryHistoryResponse>({
     queryKey: [
       "admin-purger-alert-deliveries",
