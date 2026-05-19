@@ -794,6 +794,67 @@ describe("listWebhookDeliverySummaries — signatureRejected (Task #1374)", () =
   });
 });
 
+describe("listWebhookDeliverySummaries — provider + pagerDutyRoutingKeyMissing (Task #1355)", () => {
+  it("sets provider and pagerDutyRoutingKeyMissing correctly per provider hostname", async () => {
+    const slackUrl = `https://hooks.slack.com/services/T000/B000/__patest__-${process.pid}`;
+    const teamsUrl = `https://example.webhook.office.com/webhookb2/__patest__-${process.pid}`;
+    const pdNoKeyUrl = `https://events.pagerduty.com/v2/enqueue`;
+    const pdWithKeyQueryUrl = `https://events.pagerduty.com/v2/enqueue?routing_key=R0000000000000000000000000000001`;
+    const pdWithKeyPathUrl = `https://events.eu.pagerduty.com/v2/enqueue/R0000000000000000000000000000002`;
+    const opsgenieUrl = `https://api.opsgenie.com/v2/alerts`;
+    const genericUrl = `https://example.com/__patest__/generic-${process.pid}`;
+    const garbageUrl = `not-a-url`;
+
+    const urls = [
+      slackUrl,
+      teamsUrl,
+      pdNoKeyUrl,
+      pdWithKeyQueryUrl,
+      pdWithKeyPathUrl,
+      opsgenieUrl,
+      genericUrl,
+      garbageUrl,
+    ];
+    await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery
+       WHERE url IN (${sql.join(urls.map((u) => sql`${u}`), sql`, `)})
+    `);
+
+    const summaries = await listWebhookDeliverySummaries(urls);
+    const byUrl = new Map(summaries.map((s) => [s.url, s]));
+
+    expect(byUrl.get(slackUrl)?.provider).toBe("slack");
+    expect(byUrl.get(slackUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    expect(byUrl.get(teamsUrl)?.provider).toBe("teams");
+    expect(byUrl.get(teamsUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    // PagerDuty URL without a routing key (no query, no path suffix) →
+    // provider=pagerduty AND the warning flag fires.
+    expect(byUrl.get(pdNoKeyUrl)?.provider).toBe("pagerduty");
+    expect(byUrl.get(pdNoKeyUrl)?.pagerDutyRoutingKeyMissing).toBe(true);
+
+    // PagerDuty URLs WITH a routing key (either ?routing_key=... or
+    // /v2/enqueue/<key>) must NOT flag the warning.
+    expect(byUrl.get(pdWithKeyQueryUrl)?.provider).toBe("pagerduty");
+    expect(byUrl.get(pdWithKeyQueryUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    expect(byUrl.get(pdWithKeyPathUrl)?.provider).toBe("pagerduty");
+    expect(byUrl.get(pdWithKeyPathUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    expect(byUrl.get(opsgenieUrl)?.provider).toBe("opsgenie");
+    expect(byUrl.get(opsgenieUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    expect(byUrl.get(genericUrl)?.provider).toBe("generic");
+    expect(byUrl.get(genericUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+
+    // Unparseable URLs fall back to "generic" and never flag the
+    // PagerDuty warning.
+    expect(byUrl.get(garbageUrl)?.provider).toBe("generic");
+    expect(byUrl.get(garbageUrl)?.pagerDutyRoutingKeyMissing).toBe(false);
+  });
+});
+
 // Touch the digest module so the new alert columns roll out alongside
 // the existing settings table even if a test only imports the digest path.
 describe("settings table compatibility", () => {
