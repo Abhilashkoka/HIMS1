@@ -131,10 +131,23 @@ const CrmCustomerHealth = lazy(() => import("@/pages/crm/CustomerHealth"));
 const CrmPartners = lazy(() => import("@/pages/crm/Partners"));
 const CrmReports = lazy(() => import("@/pages/crm/Reports"));
 
+// Keep dashboards and lists fresh:
+// - `refetchOnWindowFocus`: when the user comes back to the tab (or the
+//   preview iframe), every visible query refetches automatically so
+//   counters, queues and dashboard widgets reflect what happened
+//   elsewhere while they were away.
+// - `refetchOnReconnect`: same idea after a network drop.
+// - `staleTime: 30s`: avoids a refetch storm on every render but is
+//   short enough that focus-triggered refetches actually re-hit the
+//   API (otherwise React Query treats the data as fresh and skips).
+// Login and logout (see AuthContext) additionally invalidate / clear
+// the cache so per-user data never leaks across sessions.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      staleTime: 30_000,
     },
   },
 });

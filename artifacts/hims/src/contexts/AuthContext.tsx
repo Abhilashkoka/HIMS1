@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ROUTER_BASE,
   buildLoginRedirectPath,
@@ -111,6 +112,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isLoading: true,
   });
 
+  // React Query cache handle — used to wipe per-user data on logout and
+  // to force every active query to refetch fresh data after login so the
+  // new user never sees stale dashboards/lists from the previous session.
+  const queryClient = useQueryClient();
+
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -154,6 +160,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {}
     }
     clearStored();
+
+    // Drop every cached query so the next user never sees the previous
+    // user's data flash on screen before a refetch lands. Safe to call
+    // even when nothing is cached.
+    try { queryClient.clear(); } catch {}
 
     // Move the URL bar to `/login` (optionally with `?redirect=<current>`)
     // before flipping React state. We use `replaceState` so the current
@@ -205,7 +216,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
     refreshingRef.current = promise;
     return promise;
-  }, [logout]);
+  }, [logout, queryClient]);
 
   const scheduleTokenRefresh = useCallback(() => {
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -281,6 +292,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { success: false, mfaRequired: true, mfaToken: data.mfaToken };
       }
       setStored(data.accessToken, data.refreshToken, data.user);
+      // Defensive: cache should already be empty if the previous session
+      // logged out cleanly, but clear it again so a hard refresh that
+      // arrived at /login with a stale RQ cache still gets a clean slate.
+      try { queryClient.clear(); } catch {}
       setState({
         user: data.user,
         accessToken: data.accessToken,
@@ -307,6 +322,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const data = await res.json();
       setStored(data.accessToken, data.refreshToken, data.user);
+      try { queryClient.clear(); } catch {}
       setState({
         user: data.user,
         accessToken: data.accessToken,
