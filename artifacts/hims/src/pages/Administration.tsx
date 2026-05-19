@@ -2987,9 +2987,44 @@ export function PurgerAlertTab() {
   // Task #1302 - selected URL drives the per-URL trailing delivery
   // history dialog. Null when the dialog is closed.
   const [historyUrl, setHistoryUrl] = useState<string | null>(null);
-  // Task #1340 — "Failures only" toggle inside the history dialog. Lives
-  // in component state so it resets on every dialog open (no persistence).
-  const [historyFailuresOnly, setHistoryFailuresOnly] = useState(false);
+  // Task #1340 — "Failures only" toggle inside the history dialog.
+  // Task #1361 — persisted per-browser via localStorage so admins
+  // triaging a flaky webhook don't have to re-enable it every time
+  // they reopen the dialog. Survives reloads and switching between
+  // URLs. Clearing the localStorage key (or flipping the toggle off)
+  // resets the preference.
+  const [historyFailuresOnly, setHistoryFailuresOnly] = useState<boolean>(
+    () => {
+      if (typeof window === "undefined") return false;
+      try {
+        return (
+          window.localStorage.getItem(
+            "hims:purger-alert:history-failures-only",
+          ) === "1"
+        );
+      } catch {
+        return false;
+      }
+    },
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (historyFailuresOnly) {
+        window.localStorage.setItem(
+          "hims:purger-alert:history-failures-only",
+          "1",
+        );
+      } else {
+        window.localStorage.removeItem(
+          "hims:purger-alert:history-failures-only",
+        );
+      }
+    } catch {
+      // Ignore storage failures (private mode, quota, etc.) — the
+      // toggle still works for the current session.
+    }
+  }, [historyFailuresOnly]);
   // Task #1367 — admin-selectable trailing window size for the per-URL
   // delivery history dialog. Defaults to 20 to preserve prior behaviour.
   // Task #1382 — persisted per-admin in localStorage (keyed by user id)
@@ -2997,7 +3032,9 @@ export function PurgerAlertTab() {
   // Administration page. Each admin gets their own remembered value
   // because the storage key embeds their user id; signed-out / unknown
   // users fall back to a non-persisted in-memory default. The
-  // "Failures only" toggle above is intentionally not persisted.
+  // "Failures only" toggle above is persisted per-browser via
+  // localStorage too (Task #1361, shared across admins on the same
+  // browser); see its definition for the storage key.
   const { user: currentUser } = useAuth();
   const historyLimitStorageKey =
     currentUser?.id != null
@@ -3896,10 +3933,10 @@ if not hmac.compare_digest(v1, expected):
         onOpenChange={(o) => {
           if (!o) {
             setHistoryUrl(null);
-            // Task #1340 — reset the "Failures only" toggle so it
-            // defaults back to off the next time admins open the
-            // dialog (state is per-open, not persisted).
-            setHistoryFailuresOnly(false);
+            // Task #1361 — keep the "Failures only" preference across
+            // dialog opens (persisted to localStorage above). Admins
+            // triaging a flaky webhook shouldn't have to re-enable it
+            // every time. Flipping the toggle off clears it.
           }
         }}
       >

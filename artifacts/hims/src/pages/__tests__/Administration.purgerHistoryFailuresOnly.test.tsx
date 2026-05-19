@@ -65,10 +65,20 @@ const FAILURE_ROW = {
 
 beforeEach(() => {
   authFetchMock.mockReset();
+  try {
+    window.localStorage.removeItem("hims:purger-alert:history-failures-only");
+  } catch {
+    // ignore
+  }
 });
 
 afterEach(() => {
   cleanup();
+  try {
+    window.localStorage.removeItem("hims:purger-alert:history-failures-only");
+  } catch {
+    // ignore
+  }
 });
 
 describe("PurgerAlertTab — Failures-only toggle on the history dialog (Task #1353)", () => {
@@ -182,6 +192,175 @@ describe("PurgerAlertTab — Failures-only toggle on the history dialog (Task #1
       ).toBeTruthy();
       expect(
         within(refreshed).queryByTestId("row-purger-alert-webhook-history-" + SUCCESS_ROW.id),
+      ).toBeNull();
+    });
+  });
+});
+
+describe("PurgerAlertTab — Failures-only preference persists across opens (Task #1361)", () => {
+  function installAuthFetchMock(historyCalls: string[]) {
+    authFetchMock.mockImplementation(async (input: string) => {
+      if (input.includes("/admin/webhook-purger-alert-deliveries?url=")) {
+        historyCalls.push(input);
+        const failuresOnly = input.includes("success=false");
+        return jsonResponse({
+          url: TARGET_URL,
+          rows: failuresOnly ? [FAILURE_ROW] : [FAILURE_ROW, SUCCESS_ROW],
+          limit: 20,
+        });
+      }
+      if (input.includes("/admin/webhook-purger-alert-settings")) {
+        return jsonResponse({
+          alertEnabled: true,
+          stallMinutes: 60,
+          consecutiveFailures: 3,
+          extraRecipients: [],
+          webhookUrls: [TARGET_URL],
+          signingSecret: "x".repeat(32),
+          smtpConfigured: true,
+          state: [],
+          webhookDeliveries: [
+            {
+              url: TARGET_URL,
+              lastSuccessAt: SUCCESS_ROW.sentAt,
+              lastSuccessStatusCode: 200,
+              lastErrorAt: FAILURE_ROW.sentAt,
+              lastErrorStatusCode: 500,
+              lastErrorMessage: FAILURE_ROW.error,
+              lastAttemptAt: FAILURE_ROW.sentAt,
+            },
+          ],
+          stallCountAlert: {
+            alertEnabled: false,
+            threshold: 5,
+            windowHours: 24,
+            state: {
+              state: "healthy",
+              stateSince: new Date().toISOString(),
+              lastCount: 0,
+              lastThreshold: 5,
+              lastWindowHours: 24,
+              lastAlertSentAt: null,
+              lastRecoverySentAt: null,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        });
+      }
+      return jsonResponse({ rows: [], hasMore: false, limit: 50, offset: 0 });
+    });
+  }
+
+  it("remembers the toggle across dialog reopens and writes localStorage", async () => {
+    const historyCalls: string[] = [];
+    installAuthFetchMock(historyCalls);
+
+    const user = userEvent.setup();
+    const { unmount } = renderTab();
+
+    const historyButton = await screen.findByTestId(
+      "button-purger-alert-webhook-history-" + TARGET_URL,
+    );
+    await user.click(historyButton);
+    await screen.findByTestId("table-purger-alert-webhook-history");
+
+    // Flip the "Failures only" switch on.
+    await user.click(
+      screen.getByTestId("switch-purger-alert-webhook-history-failures-only"),
+    );
+    await waitFor(() => {
+      expect(
+        window.localStorage.getItem("hims:purger-alert:history-failures-only"),
+      ).toBe("1");
+    });
+
+    // Close the dialog (Escape closes Radix Dialog).
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("table-purger-alert-webhook-history"),
+      ).toBeNull();
+    });
+
+    // Reopen — the toggle should still be checked and the next history
+    // fetch must include `success=false` from the get-go.
+    const lengthBeforeReopen = historyCalls.length;
+    await user.click(
+      screen.getByTestId(
+        "button-purger-alert-webhook-history-" + TARGET_URL,
+      ),
+    );
+    await screen.findByTestId("table-purger-alert-webhook-history");
+    expect(
+      (screen.getByTestId(
+        "switch-purger-alert-webhook-history-failures-only",
+      ) as HTMLButtonElement).getAttribute("data-state"),
+    ).toBe("checked");
+    await waitFor(() => {
+      expect(historyCalls.length).toBeGreaterThan(lengthBeforeReopen);
+      expect(historyCalls[historyCalls.length - 1]).toContain("success=false");
+    });
+
+    unmount();
+  });
+
+  it("rehydrates the toggle from localStorage on a fresh mount (survives reloads)", async () => {
+    window.localStorage.setItem(
+      "hims:purger-alert:history-failures-only",
+      "1",
+    );
+
+    const historyCalls: string[] = [];
+    installAuthFetchMock(historyCalls);
+
+    const user = userEvent.setup();
+    renderTab();
+
+    await user.click(
+      await screen.findByTestId(
+        "button-purger-alert-webhook-history-" + TARGET_URL,
+      ),
+    );
+    await screen.findByTestId("table-purger-alert-webhook-history");
+
+    expect(
+      (screen.getByTestId(
+        "switch-purger-alert-webhook-history-failures-only",
+      ) as HTMLButtonElement).getAttribute("data-state"),
+    ).toBe("checked");
+    // The very first history call after mount must already be the
+    // failures-only variant.
+    await waitFor(() => {
+      expect(historyCalls.length).toBeGreaterThan(0);
+      expect(historyCalls[0]).toContain("success=false");
+    });
+  });
+
+  it("flipping the toggle off clears the persisted preference", async () => {
+    window.localStorage.setItem(
+      "hims:purger-alert:history-failures-only",
+      "1",
+    );
+
+    const historyCalls: string[] = [];
+    installAuthFetchMock(historyCalls);
+
+    const user = userEvent.setup();
+    renderTab();
+
+    await user.click(
+      await screen.findByTestId(
+        "button-purger-alert-webhook-history-" + TARGET_URL,
+      ),
+    );
+    await screen.findByTestId("table-purger-alert-webhook-history");
+
+    await user.click(
+      screen.getByTestId("switch-purger-alert-webhook-history-failures-only"),
+    );
+    await waitFor(() => {
+      expect(
+        window.localStorage.getItem("hims:purger-alert:history-failures-only"),
       ).toBeNull();
     });
   });
