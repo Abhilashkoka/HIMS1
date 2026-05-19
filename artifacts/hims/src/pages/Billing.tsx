@@ -2463,6 +2463,16 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
           <div className="rounded border bg-primary/5 px-3 py-2">
             <span className="text-xs uppercase tracking-wide text-muted-foreground">Purpose</span>
             <p className="font-semibold" data-testid="text-bill-purpose">{formatBillPurpose(bill.bill_type)}</p>
+            {Array.isArray(bill.item_lines) && bill.item_lines.length > 0 && (
+              <ul
+                className="mt-1 list-disc list-inside text-xs text-foreground/80 space-y-0.5"
+                data-testid="list-bill-items"
+              >
+                {bill.item_lines.map((line: string, i: number) => (
+                  <li key={i} data-testid={`text-bill-item-${i}`}>{line}</li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="flex justify-between p-3 bg-muted rounded">
             <div>
@@ -3887,6 +3897,9 @@ function AppointmentBillingQueue() {
   });
 
   function handlePayClick(appt: any) {
+    const docLabel = appt.doctor_name
+      ? `Consultation with Dr. ${appt.doctor_name}${appt.specialization ? ` (${appt.specialization})` : ""}`
+      : null;
     setSelectedBill({
       id: appt.bill_id,
       bill_number: appt.bill_number,
@@ -3895,6 +3908,7 @@ function AppointmentBillingQueue() {
       amount_paid: appt.amount_paid,
       balance_due: appt.balance_due,
       appointmentId: appt.appointment_id,
+      item_lines: docLabel ? [docLabel] : [],
     });
     setShowPayment(true);
   }
@@ -4076,6 +4090,21 @@ function RadiologyBillingQueue() {
   });
 
   function handlePayClick(bill: any) {
+    const rawInv = bill.investigations;
+    const invArr: any[] = Array.isArray(rawInv)
+      ? rawInv
+      : typeof rawInv === "string"
+        ? (() => { try { const v = JSON.parse(rawInv); return Array.isArray(v) ? v : []; } catch { return []; } })()
+        : [];
+    const item_lines = invArr
+      .map((inv: any) => {
+        const name = inv?.name || inv?.investigation_name || inv?.serviceName;
+        if (!name) return null;
+        const modality = inv?.modality ? ` [${inv.modality}]` : "";
+        const contrast = inv?.contrast_required ? " + contrast" : "";
+        return `${name}${modality}${contrast}`;
+      })
+      .filter(Boolean) as string[];
     setSelectedBill({
       id: bill.bill_id,
       bill_number: bill.bill_number,
@@ -4084,6 +4113,7 @@ function RadiologyBillingQueue() {
       amount_paid: bill.amount_paid,
       balance_due: bill.balance_due,
       radiologyBillId: bill.id,
+      item_lines,
     });
     setShowPayment(true);
   }
@@ -4363,6 +4393,20 @@ function PathologyBillingQueue() {
   });
 
   function handlePayClick(bill: any) {
+    const rawItems = bill.items;
+    const itemArr: any[] = Array.isArray(rawItems)
+      ? rawItems
+      : typeof rawItems === "string"
+        ? (() => { try { const v = JSON.parse(rawItems); return Array.isArray(v) ? v : []; } catch { return []; } })()
+        : [];
+    const item_lines = itemArr
+      .map((it: any) => {
+        const name = it?.serviceName || it?.name || it?.test_name || it?.description;
+        if (!name) return null;
+        const qty = Number(it?.quantity) > 1 ? ` ×${Number(it.quantity)}` : "";
+        return `${name}${qty}`;
+      })
+      .filter(Boolean) as string[];
     setSelectedBill({
       id: bill.bill_id,
       bill_number: bill.bill_number,
@@ -4370,6 +4414,7 @@ function PathologyBillingQueue() {
       net_amount: bill.net_amount,
       amount_paid: bill.amount_paid,
       balance_due: bill.balance_due,
+      item_lines,
     });
     setShowPayment(true);
   }
