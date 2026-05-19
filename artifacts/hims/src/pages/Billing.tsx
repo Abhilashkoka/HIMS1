@@ -111,7 +111,7 @@ function formatDate(d: string | null) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "refund-tracker" | "exception-dashboard" | "appt-billing" | "path-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard";
+type Tab = "bill-create" | "bill-list" | "receipts" | "concessions" | "refund-tracker" | "exception-dashboard" | "appt-billing" | "path-billing" | "rad-billing" | "ot-advances" | "rates" | "doctor-rates" | "category-matrix" | "advance-rules" | "surgery-rules" | "packages" | "tax" | "payment-gate" | "rate-history" | "hc-billing" | "hc-tracker" | "hc-reports" | "counter-mgmt" | "shift-mgmt" | "counter-dashboard" | "price-list";
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "bill-create", label: "Create Bill", icon: FileText },
@@ -124,6 +124,7 @@ const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: "path-billing", label: "Pathology Billing", icon: FileText },
   { id: "rad-billing", label: "Radiology Billing", icon: Zap },
   { id: "ot-advances", label: "OT Advances", icon: Scissors },
+  { id: "price-list", label: "Price List", icon: Search },
   { id: "rates", label: "Service Rate Master", icon: LayoutList },
   { id: "doctor-rates", label: "Doctor Rate Card", icon: Stethoscope },
   { id: "category-matrix", label: "Patient Category Matrix", icon: DollarSign },
@@ -279,6 +280,7 @@ export default function Billing() {
       {activeTab === "path-billing" && <PathologyBillingQueue />}
       {activeTab === "rad-billing" && <RadiologyBillingQueue />}
       {activeTab === "ot-advances" && <OTAdvanceTracker />}
+      {activeTab === "price-list" && <PriceList />}
       {activeTab === "rates" && <ServiceRateMaster />}
       {activeTab === "doctor-rates" && <DoctorRateCard />}
       {activeTab === "category-matrix" && <PatientCategoryMatrix />}
@@ -307,6 +309,202 @@ function StatCard({ label, value, icon: Icon }: { label: string; value: number |
           <span className="text-xs text-muted-foreground">{label}</span>
         </div>
         <p className="text-xl font-semibold mt-1">{value}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+
+function PriceList() {
+  const [tab, setTab] = useState<"radiology" | "pathology">("radiology");
+  const [search, setSearch] = useState("");
+  const [modalityFilter, setModalityFilter] = useState<string>("all");
+  const [deptFilter, setDeptFilter] = useState<string>("all");
+
+  const { data: radiology = [], isLoading: radLoading } = useQuery<any[]>({
+    queryKey: ["price-list-radiology"],
+    queryFn: () => apiFetch("/radiology/investigations?active_only=true"),
+    enabled: tab === "radiology",
+    staleTime: 60_000,
+  });
+
+  const { data: pathology = [], isLoading: pathLoading } = useQuery<any[]>({
+    queryKey: ["price-list-pathology"],
+    queryFn: () => apiFetch("/pathology/test-master?active=true"),
+    enabled: tab === "pathology",
+    staleTime: 60_000,
+  });
+
+  const q = search.trim().toLowerCase();
+
+  const filteredRad = radiology.filter((r: any) => {
+    if (modalityFilter !== "all" && r.modality !== modalityFilter) return false;
+    if (!q) return true;
+    return [r.investigation_name, r.investigation_code, r.modality, r.body_region]
+      .some((v) => String(v || "").toLowerCase().includes(q));
+  });
+
+  const filteredPath = pathology.filter((t: any) => {
+    if (deptFilter !== "all" && t.department !== deptFilter) return false;
+    if (!q) return true;
+    return [t.name, t.department, t.code, t.short_name]
+      .some((v) => String(v || "").toLowerCase().includes(q));
+  });
+
+  const modalities = Array.from(new Set(radiology.map((r: any) => r.modality).filter(Boolean))).sort();
+  const departments = Array.from(new Set(pathology.map((t: any) => t.department).filter(Boolean))).sort();
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <CardTitle className="text-lg">Price List</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Read-only catalog of every active investigation and lab test with its current rate.
+              Edit prices from their respective module pages (Radiology → Investigation Master, Pathology → Test Catalog).
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 mt-3 flex-wrap">
+          <div className="flex border rounded-md">
+            <Button
+              variant={tab === "radiology" ? "default" : "ghost"}
+              size="sm"
+              className="h-8 text-xs rounded-r-none"
+              onClick={() => setTab("radiology")}
+              data-testid="tab-price-list-radiology"
+            >
+              <Zap className="h-3.5 w-3.5 mr-1" /> Radiology Investigations
+            </Button>
+            <Button
+              variant={tab === "pathology" ? "default" : "ghost"}
+              size="sm"
+              className="h-8 text-xs rounded-l-none"
+              onClick={() => setTab("pathology")}
+              data-testid="tab-price-list-pathology"
+            >
+              <FileText className="h-3.5 w-3.5 mr-1" /> Lab Tests
+            </Button>
+          </div>
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Search by name or code…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-[260px] h-8 pl-7 text-sm"
+              data-testid="input-price-list-search"
+            />
+          </div>
+          {tab === "radiology" && modalities.length > 0 && (
+            <Select value={modalityFilter} onValueChange={setModalityFilter}>
+              <SelectTrigger className="w-[140px] h-8 text-xs" data-testid="select-price-list-modality">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Modalities</SelectItem>
+                {modalities.map((m) => (
+                  <SelectItem key={m as string} value={m as string}>{m as string}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {tab === "pathology" && departments.length > 0 && (
+            <Select value={deptFilter} onValueChange={setDeptFilter}>
+              <SelectTrigger className="w-[180px] h-8 text-xs" data-testid="select-price-list-department">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Departments</SelectItem>
+                {departments.map((d) => (
+                  <SelectItem key={d as string} value={d as string}>{d as string}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent>
+        {tab === "radiology" ? (
+          radLoading ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Loading investigations…</p>
+          ) : filteredRad.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-6 text-center" data-testid="text-price-list-empty-radiology">
+              No investigations match your filter.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Code</TableHead>
+                  <TableHead>Investigation</TableHead>
+                  <TableHead>Modality</TableHead>
+                  <TableHead>Body Region</TableHead>
+                  <TableHead>Category</TableHead>
+                  <TableHead className="text-right">Duration</TableHead>
+                  <TableHead className="text-right">Base Price</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredRad.map((r: any) => (
+                  <TableRow key={r.id} data-testid={`row-price-radiology-${r.id}`}>
+                    <TableCell className="font-mono text-xs">{r.investigation_code || "--"}</TableCell>
+                    <TableCell className="text-sm font-medium">{r.investigation_name}</TableCell>
+                    <TableCell className="text-xs">{r.modality || "--"}</TableCell>
+                    <TableCell className="text-xs">{r.body_region || "--"}</TableCell>
+                    <TableCell className="text-xs capitalize">{r.category || "--"}</TableCell>
+                    <TableCell className="text-right text-xs">
+                      {r.standard_duration_mins ? `${r.standard_duration_mins} min` : "--"}
+                    </TableCell>
+                    <TableCell className="text-right font-medium" data-testid={`text-price-radiology-${r.id}`}>
+                      {r.base_price != null ? formatCurrency(r.base_price) : "--"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )
+        ) : pathLoading ? (
+          <p className="text-sm text-muted-foreground py-6 text-center">Loading lab tests…</p>
+        ) : filteredPath.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6 text-center" data-testid="text-price-list-empty-pathology">
+            No lab tests match your filter.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Code</TableHead>
+                <TableHead>Test</TableHead>
+                <TableHead>Department</TableHead>
+                <TableHead className="text-right">TAT</TableHead>
+                <TableHead className="text-right">Price</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filteredPath.map((t: any) => (
+                <TableRow key={t.id} data-testid={`row-price-pathology-${t.id}`}>
+                  <TableCell className="font-mono text-xs">{t.code || t.test_code || "--"}</TableCell>
+                  <TableCell className="text-sm font-medium">{t.name}</TableCell>
+                  <TableCell className="text-xs">{t.department || "--"}</TableCell>
+                  <TableCell className="text-right text-xs">
+                    {t.tat_minutes ? `${t.tat_minutes} min` : "--"}
+                  </TableCell>
+                  <TableCell className="text-right font-medium" data-testid={`text-price-pathology-${t.id}`}>
+                    {t.price != null ? formatCurrency(t.price) : "--"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        <div className="text-xs text-muted-foreground mt-3">
+          {tab === "radiology"
+            ? `${filteredRad.length} of ${radiology.length} investigations`
+            : `${filteredPath.length} of ${pathology.length} lab tests`}
+        </div>
       </CardContent>
     </Card>
   );
@@ -3898,7 +4096,7 @@ function AppointmentBillingQueue() {
 
   function handlePayClick(appt: any) {
     const docLabel = appt.doctor_name
-      ? `Consultation with Dr. ${appt.doctor_name}${appt.specialization ? ` (${appt.specialization})` : ""}`
+      ? `Consultation with Dr. ${appt.doctor_name}${appt.specialization ? ` (${appt.specialization})` : ""} — ${formatCurrency(appt.net_amount)}`
       : null;
     setSelectedBill({
       id: appt.bill_id,
@@ -4102,7 +4300,9 @@ function RadiologyBillingQueue() {
         if (!name) return null;
         const modality = inv?.modality ? ` [${inv.modality}]` : "";
         const contrast = inv?.contrast_required ? " + contrast" : "";
-        return `${name}${modality}${contrast}`;
+        const rate = Number(inv?.rate ?? 0) + (inv?.contrast_required ? Number(inv?.contrast_rate ?? 0) : 0);
+        const priceTag = rate > 0 ? ` — ${formatCurrency(rate)}` : "";
+        return `${name}${modality}${contrast}${priceTag}`;
       })
       .filter(Boolean) as string[];
     setSelectedBill({
@@ -4401,10 +4601,19 @@ function PathologyBillingQueue() {
         : [];
     const item_lines = itemArr
       .map((it: any) => {
-        const name = it?.serviceName || it?.name || it?.test_name || it?.description;
+        // Lab bill items are persisted with snake_case keys (see
+        // billing-engine.ts createLabBill at line ~2506: service_name,
+        // net_amount, unit_rate, quantity), but some legacy / cross-module
+        // bills use camelCase (serviceName/netAmount). Accept both so the
+        // dialog renders correctly regardless of which path produced the bill.
+        const name = it?.service_name || it?.serviceName || it?.name || it?.test_name || it?.description;
         if (!name) return null;
         const qty = Number(it?.quantity) > 1 ? ` ×${Number(it.quantity)}` : "";
-        return `${name}${qty}`;
+        const amt = Number(
+          it?.net_amount ?? it?.netAmount ?? it?.amount ?? it?.unit_rate ?? it?.unitRate ?? it?.price ?? 0,
+        );
+        const priceTag = amt > 0 ? ` — ${formatCurrency(amt)}` : "";
+        return `${name}${qty}${priceTag}`;
       })
       .filter(Boolean) as string[];
     setSelectedBill({
