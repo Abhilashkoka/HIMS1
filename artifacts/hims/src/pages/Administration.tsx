@@ -3342,31 +3342,65 @@ export function PurgerAlertTab() {
                             button does so admins can read the receiver's
                             exact rejection reason. */}
                         {d.signatureRejected && (
-                          <button
-                            type="button"
-                            onClick={() => setHistoryUrl(d.url)}
-                            className="mt-1 block w-full text-left text-[11px] font-sans text-rose-900 bg-rose-50 border border-rose-300 rounded px-2 py-1 hover:bg-rose-100 focus:bg-rose-100 focus:outline-none focus:ring-1 focus:ring-rose-400"
-                            title={
-                              "View recent delivery history for " + d.url
-                            }
+                          <div
+                            className="mt-1 text-[11px] font-sans text-rose-900 bg-rose-50 border border-rose-300 rounded px-2 py-1"
                             data-testid={`warning-purger-alert-signature-rejected-${d.url}`}
                           >
-                            <span className="font-medium">
-                              Signature rejected by receiver.
-                            </span>{" "}
-                            All {d.signatureRejectionWindowSize ?? 3} of the
-                            last {d.signatureRejectionWindowSize ?? 3}{" "}
-                            attempts came back HTTP{" "}
-                            {(d.signatureRejectionStatusCodes ?? []).join(
-                              "/",
-                            ) || "401/403"}{" "}
-                            with an error body — re-paste the signing
-                            secret on the receiver side, then{" "}
-                            <span className="underline">
-                              view delivery history
-                            </span>{" "}
-                            to read the exact rejection reason.
-                          </button>
+                            <div>
+                              <span className="font-medium">
+                                Signature rejected by receiver.
+                              </span>{" "}
+                              All {d.signatureRejectionWindowSize ?? 3} of
+                              the last {d.signatureRejectionWindowSize ?? 3}{" "}
+                              attempts came back HTTP{" "}
+                              {(d.signatureRejectionStatusCodes ?? []).join(
+                                "/",
+                              ) || "401/403"}{" "}
+                              with an error body — re-paste the signing
+                              secret on the receiver side, then re-test to
+                              confirm the rotation worked.
+                            </div>
+                            {/* Task #1386 — one-click "I've fixed it"
+                                action. Fires the same signed synthetic
+                                POST as the row's Retry button (via
+                                `sendTestUrl`), which refetches the
+                                per-URL summary on success/failure and
+                                drops the banner once the trailing window
+                                is no longer dominated by 401/403. */}
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => sendTestUrl.mutate(d.url)}
+                                disabled={sendTestUrlPending !== null}
+                                className="h-7 px-2 text-[11px] border-rose-400 bg-white text-rose-900 hover:bg-rose-100"
+                                title={
+                                  "Send a fresh signed test POST to " +
+                                  d.url +
+                                  " to confirm the new secret works."
+                                }
+                                data-testid={`button-purger-alert-signature-rejected-retest-${d.url}`}
+                              >
+                                <RefreshCw className="h-3 w-3 mr-1" />
+                                {sendTestUrlPending === d.url
+                                  ? "Re-testing…"
+                                  : "I've fixed it — re-test now"}
+                              </Button>
+                              <button
+                                type="button"
+                                onClick={() => setHistoryUrl(d.url)}
+                                className="underline text-rose-900 hover:text-rose-700 focus:outline-none focus:ring-1 focus:ring-rose-400 rounded"
+                                title={
+                                  "View recent delivery history for " +
+                                  d.url
+                                }
+                                data-testid={`button-purger-alert-signature-rejected-history-${d.url}`}
+                              >
+                                View delivery history
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2 text-xs whitespace-nowrap">
