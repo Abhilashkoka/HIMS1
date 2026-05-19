@@ -2874,17 +2874,24 @@ export function PurgerAlertTab() {
   // Task #1340 — "Failures only" toggle inside the history dialog. Lives
   // in component state so it resets on every dialog open (no persistence).
   const [historyFailuresOnly, setHistoryFailuresOnly] = useState(false);
+  // Task #1367 — admin-selectable trailing window size for the per-URL
+  // delivery history dialog. Defaults to 20 to preserve prior behaviour.
+  // Kept for the current page session (carries across dialog reopen
+  // while PurgerAlertTab stays mounted); not persisted to storage.
+  const [historyLimit, setHistoryLimit] = useState<20 | 50 | 100>(20);
   const historyQuery = useQuery<WebhookDeliveryHistoryResponse>({
     queryKey: [
       "admin-purger-alert-deliveries",
       historyUrl,
       historyFailuresOnly,
+      historyLimit,
     ],
     enabled: historyUrl != null,
     queryFn: async () => {
       const r = await authFetch(
         API + "/admin/webhook-purger-alert-deliveries?url=" +
-          encodeURIComponent(historyUrl as string) + "&limit=20" +
+          encodeURIComponent(historyUrl as string) +
+          "&limit=" + String(historyLimit) +
           (historyFailuresOnly ? "&success=false" : ""),
       );
       if (!r.ok) {
@@ -3581,6 +3588,34 @@ if not hmac.compare_digest(v1, expected):
               >
                 Failures only
               </Label>
+              {/* Task #1367 — admin-selectable trailing window size.
+                  The server already supports limit up to 200; we expose
+                  the common diagnostic sizes (20 / 50 / 100). */}
+              <Label
+                htmlFor="purger-alert-webhook-history-limit"
+                className="text-xs text-muted-foreground ml-2"
+              >
+                Window
+              </Label>
+              <Select
+                value={String(historyLimit)}
+                onValueChange={(v) =>
+                  setHistoryLimit(Number(v) as 20 | 50 | 100)
+                }
+              >
+                <SelectTrigger
+                  id="purger-alert-webhook-history-limit"
+                  className="h-7 w-24 text-xs"
+                  data-testid="select-purger-alert-webhook-history-limit"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="20">Last 20</SelectItem>
+                  <SelectItem value="50">Last 50</SelectItem>
+                  <SelectItem value="100">Last 100</SelectItem>
+                </SelectContent>
+              </Select>
               {/* Task #1352 — at-a-glance "X failures / Y attempts" counter
                   for the trailing window. Computed server-side so it stays
                   stable when the "Failures only" toggle hides green rows
