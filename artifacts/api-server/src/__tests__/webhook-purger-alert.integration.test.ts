@@ -690,6 +690,110 @@ describe("listWebhookDeliverySummaries — per-URL aggregation (Task #1286)", ()
   });
 });
 
+describe("listWebhookDeliverySummaries — signatureRejected (Task #1374)", () => {
+  it("flags a URL whose trailing 3 attempts are all 401/403 with a non-empty response snippet", async () => {
+    const url = `https://example.com/__patest__/sigrej-${process.pid}`;
+    await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}
+    `);
+    // Three recent failures, all 401, two with a non-empty response snippet.
+    const t = (mins: number) => new Date(Date.now() - mins * 60_000);
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401,
+         'HTTP 401: invalid signature',
+         '{"error":"invalid_signature"}',
+         ${t(3).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401,
+         'HTTP 401: invalid signature',
+         '{"error":"invalid_signature"}',
+         ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 403,
+         'HTTP 403: forbidden',
+         'denied by policy',
+         ${t(1).toISOString()}::timestamptz)
+    `);
+    const [summary] = await listWebhookDeliverySummaries([url]);
+    expect(summary.signatureRejected).toBe(true);
+    expect(summary.signatureRejectionWindowSize).toBe(3);
+    expect(summary.signatureRejectionStatusCodes).toEqual([401, 403]);
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+  });
+
+  it("does NOT flag a URL when the trailing window includes a non-401/403 row, a success, or empty snippets", async () => {
+    const url = `https://example.com/__patest__/sigrej-mixed-${process.pid}`;
+    const t = (mins: number) => new Date(Date.now() - mins * 60_000);
+
+    // Case A: a success in the window short-circuits the flag.
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(3).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'recovery', true, 200, NULL, NULL,
+         ${t(1).toISOString()}::timestamptz)
+    `);
+    let [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(false);
+    expect(s.signatureRejectionStatusCodes).toEqual([]);
+
+    // Case B: a 500 in the window (not a signature rejection) also clears it.
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(3).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 500, 'HTTP 500: upstream',
+         'oops', ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(1).toISOString()}::timestamptz)
+    `);
+    [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(false);
+
+    // Case C: trailing 401s but every response snippet is empty → too
+    // ambiguous (likely a generic upstream proxy), so don't flag.
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401', NULL,
+         ${t(3).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401', '',
+         ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401', '   ',
+         ${t(1).toISOString()}::timestamptz)
+    `);
+    [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(false);
+
+    // Case D: only two rows recorded — window not yet populated.
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401, 'HTTP 401',
+         'denied', ${t(1).toISOString()}::timestamptz)
+    `);
+    [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(false);
+
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+  });
+});
+
 // Touch the digest module so the new alert columns roll out alongside
 // the existing settings table even if a test only imports the digest path.
 describe("settings table compatibility", () => {

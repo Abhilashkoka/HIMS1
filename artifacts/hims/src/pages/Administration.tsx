@@ -1978,6 +1978,19 @@ interface WebhookDeliverySummary {
   provider?: "slack" | "teams" | "pagerduty" | "generic";
   /** Task #1355 — PagerDuty URLs missing a routing_key fail every POST. */
   pagerDutyRoutingKeyMissing?: boolean;
+  /** Task #1374 — trailing window of attempts all came back as 401/403
+   *  rejections with a non-empty response body from the receiver, which
+   *  almost always means the signing secret on the receiver side is
+   *  wrong (or our HMAC isn't being verified the way they expect). */
+  signatureRejected?: boolean;
+  /** Task #1374 — how many recent attempts were inspected when deriving
+   *  `signatureRejected`. Surfaced so the banner can say "all 3 of the
+   *  last 3" without hard-coding the number. */
+  signatureRejectionWindowSize?: number;
+  /** Task #1374 — distinct HTTP status codes seen in the trailing
+   *  window (e.g. `[401]` or `[401, 403]`) when `signatureRejected`
+   *  is true. */
+  signatureRejectionStatusCodes?: number[];
 }
 
 /** Task #1355 — small badge label + tone for each detected provider. */
@@ -3203,6 +3216,39 @@ export function PurgerAlertTab() {
                             {" "}<code>?routing_key=&lt;integration-key&gt;</code> or
                             {" "}<code>/v2/enqueue/&lt;integration-key&gt;</code> — POSTs will be rejected otherwise.
                           </div>
+                        )}
+                        {/* Task #1374 — sustained 401/403 with a non-empty
+                            response snippet → the receiver is silently
+                            rejecting our signature on every alert. Clicking
+                            opens the same delivery-history dialog the URL
+                            button does so admins can read the receiver's
+                            exact rejection reason. */}
+                        {d.signatureRejected && (
+                          <button
+                            type="button"
+                            onClick={() => setHistoryUrl(d.url)}
+                            className="mt-1 block w-full text-left text-[11px] font-sans text-rose-900 bg-rose-50 border border-rose-300 rounded px-2 py-1 hover:bg-rose-100 focus:bg-rose-100 focus:outline-none focus:ring-1 focus:ring-rose-400"
+                            title={
+                              "View recent delivery history for " + d.url
+                            }
+                            data-testid={`warning-purger-alert-signature-rejected-${d.url}`}
+                          >
+                            <span className="font-medium">
+                              Signature rejected by receiver.
+                            </span>{" "}
+                            All {d.signatureRejectionWindowSize ?? 3} of the
+                            last {d.signatureRejectionWindowSize ?? 3}{" "}
+                            attempts came back HTTP{" "}
+                            {(d.signatureRejectionStatusCodes ?? []).join(
+                              "/",
+                            ) || "401/403"}{" "}
+                            with an error body — re-paste the signing
+                            secret on the receiver side, then{" "}
+                            <span className="underline">
+                              view delivery history
+                            </span>{" "}
+                            to read the exact rejection reason.
+                          </button>
                         )}
                       </td>
                       <td className="px-3 py-2 text-xs whitespace-nowrap">

@@ -1694,7 +1694,42 @@ export interface PurgerWebhookDeliverySummary {
    *  PagerDuty will reject every POST in that state, so the UI surfaces
    *  an inline warning before the next incident fires. */
   pagerDutyRoutingKeyMissing: boolean;
+  /**
+   * Task #1374 — true when the trailing
+   * `SIGNATURE_REJECTED_WINDOW_SIZE` attempts for this URL are *all*
+   * 401/403 failures AND at least one of those rows carries a
+   * non-empty response snippet from the receiver. That combination is
+   * a strong signal the receiver's signature-verification step is
+   * rejecting our HMAC (rotated secret, wrong env, etc.) — every alert
+   * we POST is being silently dropped on the floor for this URL even
+   * though the network round-trip succeeds. The Purger Alerts panel
+   * lights up a dedicated banner so admins know to re-paste the
+   * signing secret on the receiver side instead of digging through
+   * the audit log.
+   */
+  signatureRejected: boolean;
+  /** Task #1374 — size of the trailing window evaluated when computing
+   *  `signatureRejected`. Surfaced so the UI can show "all 3 of the
+   *  last 3 attempts" instead of hard-coding the number client-side. */
+  signatureRejectionWindowSize: number;
+  /** Task #1374 — distinct HTTP status codes seen in the trailing
+   *  window when `signatureRejected` is true (e.g. `[401]` or
+   *  `[401, 403]`), so the banner can tell admins exactly which
+   *  rejection code the receiver returned. Empty array when not
+   *  rejected. */
+  signatureRejectionStatusCodes: number[];
 }
+
+/**
+ * Task #1374 — number of trailing attempts evaluated when flagging a
+ * URL as "signature rejected". Three is enough to rule out a single
+ * stale POST while still alerting admins quickly after a secret
+ * rotation goes wrong. Exported for tests + UI hint text.
+ */
+export const SIGNATURE_REJECTED_WINDOW_SIZE = 3;
+
+/** HTTP status codes considered signature-rejection responses. */
+const SIGNATURE_REJECTED_STATUS_CODES = new Set<number>([401, 403]);
 
 interface DeliveryRowDb {
   url: string;
@@ -1702,6 +1737,10 @@ interface DeliveryRowDb {
   status_code: number | null;
   error: string | null;
   sent_at: string | Date;
+  // Task #1374 — response_snippet is needed to detect that the
+  // receiver actually wrote a reason for the rejection (i.e. it's not
+  // a bare reverse-proxy 401 from an upstream we never reached).
+  response_snippet: string | null;
 }
 
 /**
@@ -1727,7 +1766,7 @@ export async function listWebhookDeliverySummaries(
     sql`, `,
   );
   const r = await db.execute(sql`
-    SELECT url, success, status_code, error, sent_at
+    SELECT url, success, status_code, error, sent_at, response_snippet
       FROM webhook_purger_alert_delivery
      WHERE url IN (${inList})
      ORDER BY sent_at DESC
@@ -1742,10 +1781,19 @@ export async function listWebhookDeliverySummaries(
       lastSuccess: DeliveryRowDb | null;
       lastError: DeliveryRowDb | null;
       lastAttempt: DeliveryRowDb | null;
+      // Task #1374 — trailing window of the most recent attempts (any
+      // outcome) used to detect a sustained signature-rejection
+      // pattern. Capped at SIGNATURE_REJECTED_WINDOW_SIZE.
+      trailing: DeliveryRowDb[];
     }
   >();
   for (const u of urls) {
-    byUrl.set(u, { lastSuccess: null, lastError: null, lastAttempt: null });
+    byUrl.set(u, {
+      lastSuccess: null,
+      lastError: null,
+      lastAttempt: null,
+      trailing: [],
+    });
   }
   // rows are pre-sorted DESC, so the first match per URL/outcome wins.
   for (const row of rows) {
@@ -1754,12 +1802,40 @@ export async function listWebhookDeliverySummaries(
     if (!slot.lastAttempt) slot.lastAttempt = row;
     if (row.success && !slot.lastSuccess) slot.lastSuccess = row;
     if (!row.success && !slot.lastError) slot.lastError = row;
+    if (slot.trailing.length < SIGNATURE_REJECTED_WINDOW_SIZE) {
+      slot.trailing.push(row);
+    }
   }
   return urls.map((u) => {
     const slot = byUrl.get(u)!;
     const provider = detectWebhookProvider(u);
     const pagerDutyRoutingKeyMissing =
       provider === "pagerduty" && extractPagerDutyRoutingKey(u) === "";
+    // Task #1374 — only flag signature rejection when the trailing
+    // window is fully populated AND every row in it is a 401/403
+    // failure AND at least one of those rows carries a non-empty
+    // response snippet (so we're confident the receiver itself wrote
+    // the rejection, not a generic upstream proxy). This avoids false
+    // positives on the very first POST after a URL is added.
+    let signatureRejected = false;
+    const statusCodesSeen = new Set<number>();
+    if (slot.trailing.length === SIGNATURE_REJECTED_WINDOW_SIZE) {
+      let anyNonEmptySnippet = false;
+      let allRejections = true;
+      for (const row of slot.trailing) {
+        const code = row.status_code ?? -1;
+        if (row.success || !SIGNATURE_REJECTED_STATUS_CODES.has(code)) {
+          allRejections = false;
+          break;
+        }
+        statusCodesSeen.add(code);
+        if (typeof row.response_snippet === "string"
+          && row.response_snippet.trim() !== "") {
+          anyNonEmptySnippet = true;
+        }
+      }
+      signatureRejected = allRejections && anyNonEmptySnippet;
+    }
     return {
       url: u,
       lastSuccessAt: slot.lastSuccess ? toIso(slot.lastSuccess.sent_at) : null,
@@ -1770,6 +1846,11 @@ export async function listWebhookDeliverySummaries(
       lastAttemptAt: slot.lastAttempt ? toIso(slot.lastAttempt.sent_at) : null,
       provider,
       pagerDutyRoutingKeyMissing,
+      signatureRejected,
+      signatureRejectionWindowSize: SIGNATURE_REJECTED_WINDOW_SIZE,
+      signatureRejectionStatusCodes: signatureRejected
+        ? [...statusCodesSeen].sort((a, b) => a - b)
+        : [],
     };
   });
 }
