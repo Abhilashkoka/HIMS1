@@ -12318,6 +12318,27 @@ export default function WebhookSubscriptions() {
   const [orgThreshHours, setOrgThreshHours] = useState("");
   const [orgThreshCooldown, setOrgThreshCooldown] = useState("");
   const [orgThreshDirty, setOrgThreshDirty] = useState(false);
+  // Task #1323 — client-side validation for the three threshold inputs.
+  // The PUT route already rejects out-of-range values with a 400, but we
+  // surface the same constraint inline so the admin sees an explanation
+  // next to the offending input (rather than a generic destructive
+  // toast) and we skip the network round-trip entirely. Blank = inherit
+  // env default, which is always valid.
+  const validateOrgThresh = (s: string): string | null => {
+    const t = s.trim();
+    if (t === "") return null;
+    const n = Number(t);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+      return "Must be a whole number ≥ 1";
+    }
+    return null;
+  };
+  const orgThreshConsecError = validateOrgThresh(orgThreshConsec);
+  const orgThreshHoursError = validateOrgThresh(orgThreshHours);
+  const orgThreshCooldownError = validateOrgThresh(orgThreshCooldown);
+  const hasOrgThreshError = !!(
+    orgThreshConsecError || orgThreshHoursError || orgThreshCooldownError
+  );
   useEffect(() => {
     const t = deliveryAlertThresholdsQuery.data?.thresholds;
     if (!t || orgThreshDirty) return;
@@ -12334,6 +12355,13 @@ export default function WebhookSubscriptions() {
 
   const saveOrgDeliveryAlertThresholdsMutation = useMutation({
     mutationFn: async () => {
+      // Mirror of the inline validators above: refuse to fire the
+      // request when any field is out of range so the disabled-Save
+      // gate isn't the only line of defence against a stale dirty
+      // flag.
+      if (hasOrgThreshError) {
+        throw new Error("Fix the highlighted threshold fields first");
+      }
       const parse = (s: string): number | null => {
         const t = s.trim();
         if (t === "") return null;
@@ -14489,6 +14517,7 @@ export default function WebhookSubscriptions() {
                   onClick={() => saveOrgDeliveryAlertThresholdsMutation.mutate()}
                   disabled={
                     !orgThreshDirty
+                    || hasOrgThreshError
                     || saveOrgDeliveryAlertThresholdsMutation.isPending
                   }
                   data-testid="button-save-delivery-alert-thresholds"
@@ -14514,8 +14543,24 @@ export default function WebhookSubscriptions() {
                       placeholder={String(
                         deliveryAlertThresholdsQuery.data.thresholds.envDefaults.consecFailures,
                       )}
+                      aria-invalid={orgThreshConsecError ? true : undefined}
                       data-testid="input-delivery-alert-threshold-consec"
                     />
+                    {orgThreshConsecError ? (
+                      <div
+                        className="text-[10px] text-destructive mt-1"
+                        data-testid="text-delivery-alert-threshold-consec-error"
+                      >
+                        {orgThreshConsecError}
+                      </div>
+                    ) : orgThreshConsec.trim() === "" ? (
+                      <div
+                        className="text-[10px] text-muted-foreground mt-1"
+                        data-testid="text-delivery-alert-threshold-consec-using-default"
+                      >
+                        Using env default
+                      </div>
+                    ) : null}
                     <div className="text-[10px] text-muted-foreground mt-1">
                       In effect:{" "}
                       <span data-testid="text-delivery-alert-threshold-consec-effective">
@@ -14541,8 +14586,24 @@ export default function WebhookSubscriptions() {
                       placeholder={String(
                         deliveryAlertThresholdsQuery.data.thresholds.envDefaults.failureHours,
                       )}
+                      aria-invalid={orgThreshHoursError ? true : undefined}
                       data-testid="input-delivery-alert-threshold-hours"
                     />
+                    {orgThreshHoursError ? (
+                      <div
+                        className="text-[10px] text-destructive mt-1"
+                        data-testid="text-delivery-alert-threshold-hours-error"
+                      >
+                        {orgThreshHoursError}
+                      </div>
+                    ) : orgThreshHours.trim() === "" ? (
+                      <div
+                        className="text-[10px] text-muted-foreground mt-1"
+                        data-testid="text-delivery-alert-threshold-hours-using-default"
+                      >
+                        Using env default
+                      </div>
+                    ) : null}
                     <div className="text-[10px] text-muted-foreground mt-1">
                       In effect:{" "}
                       <span data-testid="text-delivery-alert-threshold-hours-effective">
@@ -14568,8 +14629,24 @@ export default function WebhookSubscriptions() {
                       placeholder={String(
                         deliveryAlertThresholdsQuery.data.thresholds.envDefaults.cooldownHours,
                       )}
+                      aria-invalid={orgThreshCooldownError ? true : undefined}
                       data-testid="input-delivery-alert-threshold-cooldown"
                     />
+                    {orgThreshCooldownError ? (
+                      <div
+                        className="text-[10px] text-destructive mt-1"
+                        data-testid="text-delivery-alert-threshold-cooldown-error"
+                      >
+                        {orgThreshCooldownError}
+                      </div>
+                    ) : orgThreshCooldown.trim() === "" ? (
+                      <div
+                        className="text-[10px] text-muted-foreground mt-1"
+                        data-testid="text-delivery-alert-threshold-cooldown-using-default"
+                      >
+                        Using env default
+                      </div>
+                    ) : null}
                     <div className="text-[10px] text-muted-foreground mt-1">
                       In effect:{" "}
                       <span data-testid="text-delivery-alert-threshold-cooldown-effective">
