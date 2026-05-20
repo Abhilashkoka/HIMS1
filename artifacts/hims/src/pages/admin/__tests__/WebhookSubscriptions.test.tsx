@@ -1591,6 +1591,50 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(warning).toHaveAttribute("data-severity", "warning");
   });
 
+  it("Task #527: delivery-body purger warns admins after a long uptime with no tick (mirror of Task #366)", async () => {
+    // Direct delivery-body mirror of the shared-view-events Task #366
+    // regression test. Task #489 already pinned the suppress-side of
+    // `purgeStaleness` (Task #426 floor); this case pins the
+    // fire-side path — `lastPurgeAt == null`, `processUptimeMs` past
+    // 2× the configured interval, and that 2× threshold comfortably
+    // above the 5-minute floor — so a future refactor that
+    // accidentally drops the no-tick warning on the delivery-body
+    // card (e.g. flipping back to a browser-side `performance.now()`
+    // gate that resets on tab navigation, or dropping the
+    // `uptimeMs > noTickThreshold` branch entirely) trips CI on the
+    // same contract the sibling shared-view-events card already
+    // protects.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // 30 minute interval → 60 minute threshold, well above the
+      // Task #426 5-minute floor, so the floor isn't what we're
+      // exercising here — it's the natural 2× gate.
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      // 2 hours of uptime — well past the 60-minute threshold. An
+      // admin opening the page in this state must see the stall
+      // warning. Matches the shared-view-events Task #366 test
+      // (artifacts/hims/src/pages/admin/__tests__/WebhookSubscriptions.test.tsx
+      // line ~10220) one-for-one.
+      processUptimeMs: 2 * 60 * 60_000,
+    };
+
+    renderPage();
+
+    const warning = await screen.findByTestId(
+      "text-retention-stale-warning",
+    );
+    expect(warning).toHaveTextContent(
+      /purger hasn't run since startup/i,
+    );
+    expect(warning).toHaveAttribute("role", "status");
+    expect(warning).toHaveAttribute("data-severity", "warning");
+  });
+
   it("Task #259: hides the no-tick stall warning while delivery-body purger uptime is still under 2× the interval", async () => {
     // Complement to the test above: with the same configured
     // interval, an admin opening the page shortly after a replica
