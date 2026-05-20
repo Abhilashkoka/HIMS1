@@ -1979,6 +1979,13 @@ interface WebhookDeliverySummary {
   provider?: "slack" | "teams" | "pagerduty" | "generic";
   /** Task #1355 — PagerDuty URLs missing a routing_key fail every POST. */
   pagerDutyRoutingKeyMissing?: boolean;
+  /** Task #1360 — Slack URL on hooks.slack.com whose path is not the
+   *  full `/services/<team>/<channel>/<token>` shape. Slack 4xxs. */
+  slackPathMalformed?: boolean;
+  /** Task #1360 — URL has a Teams-shaped `/webhookb2/...` path but
+   *  the hostname is not on the expected `*.webhook.office.com`
+   *  pattern. Teams 4xxs. */
+  teamsHostUnexpected?: boolean;
   /** Task #1374 — trailing window of attempts all came back as 401/403
    *  rejections with a non-empty response body from the receiver, which
    *  almost always means the signing secret on the receiver side is
@@ -3568,6 +3575,34 @@ export function PurgerAlertTab() {
                             Missing PagerDuty <code>routing_key</code>. Append it as
                             {" "}<code>?routing_key=&lt;integration-key&gt;</code> or
                             {" "}<code>/v2/enqueue/&lt;integration-key&gt;</code> — POSTs will be rejected otherwise.
+                          </div>
+                        )}
+                        {/* Task #1360 — Slack URL on hooks.slack.com whose
+                            path isn't the full /services/<team>/<channel>/<token>
+                            shape. Slack 4xxs every POST otherwise. */}
+                        {d.slackPathMalformed && (
+                          <div
+                            className="mt-1 text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1"
+                            data-testid={`warning-purger-alert-slack-path-${d.url}`}
+                          >
+                            Slack URL looks incomplete. Expected
+                            {" "}<code>/services/&lt;team&gt;/&lt;channel&gt;/&lt;token&gt;</code>
+                            {" "}(e.g.
+                            {" "}<code>/services/T000/B000/xxxxxxxxxxxx</code>) — POSTs will be rejected otherwise.
+                          </div>
+                        )}
+                        {/* Task #1360 — Teams-shaped path on the wrong host
+                            (anything not *.webhook.office.com). Teams 4xxs
+                            every POST otherwise. */}
+                        {d.teamsHostUnexpected && (
+                          <div
+                            className="mt-1 text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1"
+                            data-testid={`warning-purger-alert-teams-host-${d.url}`}
+                          >
+                            Teams webhook host looks wrong. Expected a
+                            {" "}<code>*.webhook.office.com</code> URL
+                            {" "}(e.g.
+                            {" "}<code>https://&lt;tenant&gt;.webhook.office.com/webhookb2/…</code>) — POSTs will be rejected otherwise.
                           </div>
                         )}
                         {/* Task #1374 — sustained 401/403 with a non-empty

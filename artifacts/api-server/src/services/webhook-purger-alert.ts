@@ -1351,6 +1351,71 @@ export function extractPagerDutyRoutingKey(url: string): string {
   return "";
 }
 
+/**
+ * Task #1360 — true when a URL's hostname is `hooks.slack.com` (i.e.
+ * the user clearly intended a Slack incoming webhook) but the path is
+ * not the full `/services/<team>/<channel>/<token>` shape Slack
+ * requires. Common paste mistakes: only `/services/`, only the team
+ * id, or the token suffix accidentally trimmed off. Slack rejects
+ * every such POST with a 4xx, so the panel surfaces an inline amber
+ * warning before the next incident fires (same pattern as the
+ * PagerDuty `routing_key` warning above).
+ *
+ * Exported so the Administration UI and tests stay in sync with the
+ * server's detection rule. A non-Slack hostname returns false (we do
+ * not second-guess generic URLs).
+ */
+export function detectSlackPathMalformed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.hostname.toLowerCase() !== "hooks.slack.com") return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  // Expected exactly: ["services", "<team>", "<channel>", "<token>"].
+  if (segments.length !== 4) return true;
+  if (segments[0] !== "services") return true;
+  // Slack tokens are long opaque strings; treat anything obviously
+  // truncated (< 8 chars) as malformed. Real tokens are ~24 chars.
+  if (segments[3].length < 8) return true;
+  return false;
+}
+
+/**
+ * Task #1360 — true when a URL clearly looks like an MS Teams
+ * incoming webhook (path starts with `/webhookb2/`, the prefix Teams
+ * connectors and Workflow webhooks use) but the hostname is not on
+ * the expected `*.webhook.office.com` pattern. Common paste mistake:
+ * copying the URL from a Teams help doc that references
+ * `outlook.office.com` or grabbing the wrong tenant subdomain. Teams
+ * will return a 404/4xx for every POST, so the panel surfaces an
+ * inline amber warning before the next incident fires.
+ *
+ * Returns false when the host already matches the expected pattern
+ * (those URLs are correctly classified as `teams` by
+ * `detectWebhookProvider`) and false when the URL has no Teams-
+ * shaped path (we do not second-guess generic URLs).
+ */
+export function detectTeamsHostUnexpected(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  const isExpectedHost =
+    host === "webhook.office.com" || host.endsWith(".webhook.office.com");
+  if (isExpectedHost) return false;
+  // Only flag URLs that *look* like Teams webhooks via the path
+  // prefix Teams uses (`/webhookb2/...`). This avoids false-flagging
+  // unrelated office.com URLs admins might paste deliberately.
+  return path.startsWith("/webhookb2/");
+}
+
 /** Map our internal alert kind to a PagerDuty Events v2 severity. */
 function pagerDutySeverity(
   payload: PurgerAlertWebhookPayload,
@@ -1869,6 +1934,15 @@ export interface PurgerWebhookDeliverySummary {
    *  PagerDuty will reject every POST in that state, so the UI surfaces
    *  an inline warning before the next incident fires. */
   pagerDutyRoutingKeyMissing: boolean;
+  /** Task #1360 — true when the URL is on `hooks.slack.com` but the
+   *  path is not the full `/services/<team>/<channel>/<token>` shape
+   *  Slack requires. Slack will reject every POST otherwise. */
+  slackPathMalformed: boolean;
+  /** Task #1360 — true when the URL has a Teams-shaped path
+   *  (`/webhookb2/...`) but the hostname is not on the expected
+   *  `*.webhook.office.com` pattern. Teams will reject every POST
+   *  otherwise. */
+  teamsHostUnexpected: boolean;
   /**
    * Task #1374 — true when the trailing
    * `SIGNATURE_REJECTED_WINDOW_SIZE` attempts for this URL are *all*
@@ -1986,6 +2060,11 @@ export async function listWebhookDeliverySummaries(
     const provider = detectWebhookProvider(u);
     const pagerDutyRoutingKeyMissing =
       provider === "pagerduty" && extractPagerDutyRoutingKey(u) === "";
+    // Task #1360 — extend the same inline-warning pattern to Slack
+    // (host=hooks.slack.com but path is not /services/<team>/<channel>/<token>)
+    // and Teams (Teams-shaped path but host not on *.webhook.office.com).
+    const slackPathMalformed = detectSlackPathMalformed(u);
+    const teamsHostUnexpected = detectTeamsHostUnexpected(u);
     // Task #1374 — only flag signature rejection when the trailing
     // window is fully populated AND every row in it is a 401/403
     // failure AND at least one of those rows carries a non-empty
@@ -2021,6 +2100,8 @@ export async function listWebhookDeliverySummaries(
       lastAttemptAt: slot.lastAttempt ? toIso(slot.lastAttempt.sent_at) : null,
       provider,
       pagerDutyRoutingKeyMissing,
+      slackPathMalformed,
+      teamsHostUnexpected,
       signatureRejected,
       signatureRejectionWindowSize: SIGNATURE_REJECTED_WINDOW_SIZE,
       signatureRejectionStatusCodes: signatureRejected
