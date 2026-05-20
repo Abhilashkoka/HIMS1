@@ -456,7 +456,7 @@ function buildRescueFilterSignature(
 // construction. Filter pieces that are at their default ("any" /
 // false) are omitted so the chip list shows only the levers the
 // admin actually pulled, which is the whole point of the panel.
-function buildRescueShapeChips(
+export function buildRescueShapeChips(
   surface: RescueSurface,
   shape: RescueFilterShape,
 ): Array<{ key: string; label: string }> {
@@ -490,6 +490,54 @@ function buildRescueShapeChips(
     }
   }
   return chips;
+}
+
+// Task #597 — small renderer for the chip row inside a dead-end combo.
+// Extracted from the inline ternary in the org-admin top-3 panel so
+// the empty-state branch can be regression-tested without mounting
+// the 21k-line WebhookSubscriptions page. The defensive fallback line
+// only ever shows if the server captured a filter shape whose keys
+// are all at default values, or whose keys aren't recognised by
+// buildRescueShapeChips — in practice that means a newly-added or
+// legacy filter the chip helper hasn't been taught yet. The copy
+// points support at the right next step instead of leaving the admin
+// with a row of no chips and a flat "No filter pieces recorded" line.
+export const RESCUE_SHAPE_EMPTY_COPY =
+  "Banner fired with no recognised filter — likely an unknown legacy filter key, please report to support";
+
+export function RescueShapeChipsOrEmpty(props: {
+  idx: number;
+  surface: RescueSurface;
+  shape: RescueFilterShape;
+}) {
+  const chips = buildRescueShapeChips(props.surface, props.shape);
+  if (chips.length > 0) {
+    return (
+      <div
+        className="flex flex-wrap items-center gap-1"
+        data-testid={`chips-filter-rescue-shape-${props.idx}`}
+      >
+        {chips.map((chip, ci) => (
+          <Badge
+            key={chip.key}
+            variant="secondary"
+            className="font-normal"
+            data-testid={`chip-filter-rescue-shape-${props.idx}-${ci}`}
+          >
+            {chip.label}
+          </Badge>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <span
+      className="text-xs text-muted-foreground"
+      data-testid={`text-filter-rescue-shape-empty-${props.idx}`}
+    >
+      {RESCUE_SHAPE_EMPTY_COPY}
+    </span>
+  );
 }
 
 // Fire-and-forget POST. Any error is swallowed because the
@@ -15995,13 +16043,10 @@ export default function WebhookSubscriptions() {
                     // flags the server stored, never URL substrings,
                     // event names, or branch names. Combos whose
                     // active levers are all defaults (very rare —
-                    // would mean the banner fired with no filter)
-                    // fall back to a neutral label so the row never
-                    // collapses to an empty space.
-                    const chips = buildRescueShapeChips(
-                      combo.surface,
-                      combo.filterShape,
-                    );
+                    // would mean the banner fired with no recognised
+                    // filter, see Task #597) fall back to an
+                    // actionable support hint instead of an empty
+                    // row, handled inside RescueShapeChipsOrEmpty.
                     return (
                     <li
                       key={`${combo.surface}:${combo.filterSignature}`}
@@ -16013,30 +16058,11 @@ export default function WebhookSubscriptions() {
                           <Badge variant="outline" data-testid={`badge-filter-rescue-surface-${idx}`}>
                             {combo.surface === "deliveries" ? "Deliveries" : "Subscriptions"}
                           </Badge>
-                          {chips.length > 0 ? (
-                            <div
-                              className="flex flex-wrap items-center gap-1"
-                              data-testid={`chips-filter-rescue-shape-${idx}`}
-                            >
-                              {chips.map((chip, ci) => (
-                                <Badge
-                                  key={chip.key}
-                                  variant="secondary"
-                                  className="font-normal"
-                                  data-testid={`chip-filter-rescue-shape-${idx}-${ci}`}
-                                >
-                                  {chip.label}
-                                </Badge>
-                              ))}
-                            </div>
-                          ) : (
-                            <span
-                              className="text-xs text-muted-foreground"
-                              data-testid={`text-filter-rescue-shape-empty-${idx}`}
-                            >
-                              No filter pieces recorded
-                            </span>
-                          )}
+                          <RescueShapeChipsOrEmpty
+                            idx={idx}
+                            surface={combo.surface}
+                            shape={combo.filterShape}
+                          />
                         </div>
                         <p className="text-xs text-muted-foreground">
                           Last hit {new Date(combo.lastSeenAt).toLocaleString()}
