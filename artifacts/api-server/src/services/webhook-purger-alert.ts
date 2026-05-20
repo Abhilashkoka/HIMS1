@@ -1123,6 +1123,7 @@ export type FormattedWebhookProvider =
   | "teams"
   | "pagerduty"
   | "opsgenie"
+  | "google_chat"
   | "generic";
 
 export interface FormattedWebhookBody {
@@ -1177,6 +1178,17 @@ export function detectWebhookProvider(url: string): FormattedWebhookProvider {
       return "opsgenie";
     }
   }
+  // Google Chat incoming webhooks — admins paste the URL produced by
+  // a space's "Manage webhooks" dialog, which is always rooted at
+  // `chat.googleapis.com/v1/spaces/<id>/messages`. The endpoint
+  // accepts a specific `cardsV2`-shaped JSON; sending the generic
+  // payload silently renders as the stringified JSON in the chat.
+  if (host === "chat.googleapis.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path.startsWith("/v1/spaces/") && path.endsWith("/messages")) {
+      return "google_chat";
+    }
+  }
   return "generic";
 }
 
@@ -1222,6 +1234,11 @@ const WEBHOOK_URL_DESCRIPTIONS: Record<
     label: "Opsgenie",
     description:
       "Posts an Opsgenie Alert API request (create on alert, close on recovery).",
+  },
+  google_chat: {
+    label: "Google Chat",
+    description:
+      "Posts a Google Chat cardsV2 message with a severity icon, status/kind/since widgets, and a 'View dashboard' button.",
   },
   generic: {
     label: "Generic JSON",
@@ -1490,6 +1507,85 @@ function buildTeamsBody(payload: PurgerAlertWebhookPayload): unknown {
   };
 }
 
+/**
+ * Google Chat incoming webhook body. Chat doesn't accept Slack/Teams
+ * shapes — it wants a `cardsV2` array whose card has a header (title,
+ * subtitle, optional avatar) and one or more sections of widgets.
+ *
+ * We encode severity two ways so it reads well even in Chat clients
+ * that strip colour:
+ *   - The header title is prefixed with a severity emoji (red siren
+ *     for alerts, green check for recoveries) — guaranteed to render.
+ *   - The Status decoratedText widget carries a `materialIcon` with a
+ *     severity-appropriate name so modern Chat clients show a
+ *     coloured glyph next to the status row.
+ */
+function buildGoogleChatBody(payload: PurgerAlertWebhookPayload): unknown {
+  const isAlert = payload.status === "alerting";
+  const severityIcon = isAlert ? "🚨" : "✅";
+  const verb = isAlert ? "alert" : "recovered";
+  const baseTitle = `${severityIcon} ${payload.purgerLabel} ${verb}`;
+  const title = payload.test ? `[TEST] ${baseTitle}` : baseTitle;
+  const cardId = payload.test
+    ? `hims-purger-${payload.purger}-test`
+    : `hims-purger-${payload.purger}`;
+  return {
+    cardsV2: [
+      {
+        cardId,
+        card: {
+          header: {
+            title,
+            subtitle: payload.message,
+            imageType: "CIRCLE",
+          },
+          sections: [
+            {
+              widgets: [
+                {
+                  decoratedText: {
+                    topLabel: "Status",
+                    text: payload.status,
+                    startIcon: {
+                      materialIcon: {
+                        name: isAlert ? "warning" : "check_circle",
+                      },
+                    },
+                  },
+                },
+                {
+                  decoratedText: {
+                    topLabel: "Kind",
+                    text: payload.kind,
+                  },
+                },
+                {
+                  decoratedText: {
+                    topLabel: "Since",
+                    text: payload.since,
+                  },
+                },
+                {
+                  buttonList: {
+                    buttons: [
+                      {
+                        text: "View dashboard",
+                        onClick: {
+                          openLink: { url: payload.dashboardUrl },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+
 export function formatPurgerAlertWebhookBody(
   url: string,
   payload: PurgerAlertWebhookPayload,
@@ -1506,6 +1602,9 @@ export function formatPurgerAlertWebhookBody(
   }
   if (provider === "opsgenie") {
     return { provider, body: buildOpsgenieBody(payload) };
+  }
+  if (provider === "google_chat") {
+    return { provider, body: buildGoogleChatBody(payload) };
   }
   return { provider, body: payload };
 }

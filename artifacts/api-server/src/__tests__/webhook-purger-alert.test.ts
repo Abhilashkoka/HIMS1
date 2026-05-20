@@ -559,4 +559,136 @@ describe("formatPurgerAlertWebhookBody", () => {
     expect(out.provider).toBe("generic");
     expect(out.body).toBe(alertPayload);
   });
+
+  it("emits a Google Chat cardsV2 payload for chat.googleapis.com URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=t",
+      alertPayload,
+    );
+    expect(out.provider).toBe("google_chat");
+    const body = out.body as {
+      cardsV2: Array<{
+        cardId: string;
+        card: {
+          header: { title: string; subtitle: string; imageType: string };
+          sections: Array<{
+            widgets: Array<Record<string, unknown>>;
+          }>;
+        };
+      }>;
+    };
+    expect(body.cardsV2).toHaveLength(1);
+    const entry = body.cardsV2[0];
+    expect(entry.cardId).toBe("hims-purger-delivery_body");
+    expect(entry.card.header.title).toContain("Delivery-body purger");
+    expect(entry.card.header.title).toContain("alert");
+    // Severity icon — red siren for alert transitions.
+    expect(entry.card.header.title).toContain("🚨");
+    expect(entry.card.header.subtitle).toBe(alertPayload.message);
+    const widgets = entry.card.sections[0].widgets;
+    const status = widgets.find(
+      (w) =>
+        (w as { decoratedText?: { topLabel?: string } }).decoratedText
+          ?.topLabel === "Status",
+    ) as
+      | {
+          decoratedText: {
+            text: string;
+            startIcon: { materialIcon: { name: string } };
+          };
+        }
+      | undefined;
+    expect(status).toBeDefined();
+    expect(status!.decoratedText.text).toBe("alerting");
+    // Alert branch uses the warning material icon.
+    expect(status!.decoratedText.startIcon.materialIcon.name).toBe("warning");
+    const kind = widgets.find(
+      (w) =>
+        (w as { decoratedText?: { topLabel?: string } }).decoratedText
+          ?.topLabel === "Kind",
+    ) as { decoratedText: { text: string } } | undefined;
+    expect(kind?.decoratedText.text).toBe("stall");
+    const since = widgets.find(
+      (w) =>
+        (w as { decoratedText?: { topLabel?: string } }).decoratedText
+          ?.topLabel === "Since",
+    ) as { decoratedText: { text: string } } | undefined;
+    expect(since?.decoratedText.text).toBe(alertPayload.since);
+    const buttonList = widgets.find(
+      (w) => (w as { buttonList?: unknown }).buttonList,
+    ) as
+      | {
+          buttonList: {
+            buttons: Array<{
+              text: string;
+              onClick: { openLink: { url: string } };
+            }>;
+          };
+        }
+      | undefined;
+    expect(buttonList).toBeDefined();
+    expect(buttonList!.buttonList.buttons[0].text).toBe("View dashboard");
+    expect(buttonList!.buttonList.buttons[0].onClick.openLink.url).toBe(
+      alertPayload.dashboardUrl,
+    );
+  });
+
+  it("uses the success icon and 'recovered' wording for Google Chat recovery payloads", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=t",
+      recoveryPayload,
+    );
+    expect(out.provider).toBe("google_chat");
+    const body = out.body as {
+      cardsV2: Array<{
+        cardId: string;
+        card: {
+          header: { title: string };
+          sections: Array<{ widgets: Array<Record<string, unknown>> }>;
+        };
+      }>;
+    };
+    const entry = body.cardsV2[0];
+    expect(entry.cardId).toBe("hims-purger-shared_view_events");
+    expect(entry.card.header.title).toContain("recovered");
+    // Green check for the recovery branch.
+    expect(entry.card.header.title).toContain("✅");
+    const status = entry.card.sections[0].widgets.find(
+      (w) =>
+        (w as { decoratedText?: { topLabel?: string } }).decoratedText
+          ?.topLabel === "Status",
+    ) as
+      | {
+          decoratedText: {
+            text: string;
+            startIcon: { materialIcon: { name: string } };
+          };
+        }
+      | undefined;
+    expect(status?.decoratedText.text).toBe("healthy");
+    expect(status?.decoratedText.startIcon.materialIcon.name).toBe(
+      "check_circle",
+    );
+  });
+
+  it("marks Google Chat test posts with a [TEST] title and a separate cardId", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=t",
+      { ...alertPayload, test: true },
+    );
+    const body = out.body as {
+      cardsV2: Array<{ cardId: string; card: { header: { title: string } } }>;
+    };
+    expect(body.cardsV2[0].cardId).toBe("hims-purger-delivery_body-test");
+    expect(body.cardsV2[0].card.header.title.startsWith("[TEST]")).toBe(true);
+  });
+
+  it("treats other chat.googleapis.com paths as generic", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://chat.googleapis.com/v1/spaces/AAAA/threads",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
 });
