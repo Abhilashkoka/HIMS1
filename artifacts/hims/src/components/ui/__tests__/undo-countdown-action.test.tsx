@@ -207,6 +207,240 @@ describe("UndoCountdownAction", () => {
     expect(getButton().textContent).toBe("Undo (3s)");
   });
 
+  it("holds the auto-dismiss in lockstep with the visible countdown while hovered", () => {
+    // Task #576 — the hover pause test above proves the visible label
+    // freezes, but the contract from Task #550 is that the *auto-dismiss*
+    // timer is also held so the toast can't vanish while the admin is
+    // still mid-recovery. Use a tight dismissMs (3s) so that without the
+    // pause it would absolutely fire inside the hovered window, then
+    // assert onDismiss never lands until after we release the hover.
+    const onDismiss = vi.fn();
+    renderCountdown({ seconds: 5, dismissMs: 3_000, onDismiss });
+    const root = getButton().closest("li") as HTMLElement;
+    expect(root).not.toBeNull();
+
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    // Both timers are held while hovered — far past the 3s dismiss
+    // window — and the dismiss handler must not have fired.
+    expect(getButton().textContent).toBe("Undo (5s)");
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.mouseLeave(root);
+    });
+    // Once released, the auto-dismiss resumes from where it paused
+    // (3s remaining) — not from zero — and fires after that residual.
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses the countdown while focus is inside the toast and resumes when focus leaves", () => {
+    // Render a sibling button outside the toast so we have a legitimate
+    // focus target to move to when we want to release the focus-within
+    // pause. Without an external target, `focusout` would have a null
+    // relatedTarget and the component would correctly treat that as
+    // focus leaving the toast — but that's not the realistic admin
+    // flow we want to lock in.
+    const onDismiss = vi.fn();
+    render(
+      <>
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            <UndoCountdownAction
+              seconds={5}
+              dismissMs={30_000}
+              onUndo={vi.fn()}
+              onDismiss={onDismiss}
+              testId="undo-countdown"
+              altText="Undo"
+            />
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>
+        <button type="button" data-testid="outside-target">
+          outside
+        </button>
+      </>,
+    );
+    const btn = screen.getByTestId("undo-countdown") as HTMLButtonElement;
+    const outside = screen.getByTestId("outside-target") as HTMLButtonElement;
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(btn.textContent).toBe("Undo (4s)");
+
+    act(() => {
+      btn.focus();
+      // jsdom doesn't always emit focusin from .focus() the way browsers
+      // do; fire it explicitly so the closest-root listener observes it.
+      fireEvent.focusIn(btn);
+    });
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    // Focus-within holds the visible countdown.
+    expect(btn.textContent).toBe("Undo (4s)");
+
+    act(() => {
+      outside.focus();
+      fireEvent.focusOut(btn, { relatedTarget: outside });
+    });
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    // Resumes once focus has actually left the toast subtree.
+    expect(btn.textContent).toBe("Undo (3s)");
+  });
+
+  it("keeps the timer paused when focus tabs between buttons inside the same toast", () => {
+    // Render a second focusable element *inside* the toast root so we
+    // can simulate the admin tabbing between the Undo button and a
+    // sibling control inside the same toast. A focusout whose
+    // relatedTarget is still inside the toast must NOT resume the
+    // timer — that's the bug Task #550 fixed and Task #576 is locking
+    // in.
+    render(
+      <ToastPrimitives.Provider>
+        <ToastPrimitives.Root open>
+          <UndoCountdownAction
+            seconds={5}
+            dismissMs={30_000}
+            onUndo={vi.fn()}
+            onDismiss={vi.fn()}
+            testId="undo-countdown"
+            altText="Undo"
+          />
+          <button type="button" data-testid="inside-sibling">
+            close
+          </button>
+        </ToastPrimitives.Root>
+        <ToastPrimitives.Viewport />
+      </ToastPrimitives.Provider>,
+    );
+    const btn = screen.getByTestId("undo-countdown") as HTMLButtonElement;
+    const sibling = screen.getByTestId("inside-sibling") as HTMLButtonElement;
+    const root = btn.closest("li") as HTMLElement;
+    expect(root).not.toBeNull();
+    expect(root.contains(sibling)).toBe(true);
+
+    act(() => {
+      btn.focus();
+      fireEvent.focusIn(btn);
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(btn.textContent).toBe("Undo (5s)");
+
+    // Tab from the Undo button onto the sibling — relatedTarget is
+    // still inside the toast, so focus-within must stay true.
+    act(() => {
+      sibling.focus();
+      fireEvent.focusOut(btn, { relatedTarget: sibling });
+      fireEvent.focusIn(sibling);
+    });
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    // Still paused — tabbing inside the toast didn't resume.
+    expect(btn.textContent).toBe("Undo (5s)");
+  });
+
+  it("holds the auto-dismiss in lockstep while focus is inside the toast", () => {
+    // Companion to the hover-lockstep test — same contract but driven
+    // by keyboard focus instead of pointer hover.
+    const onDismiss = vi.fn();
+    render(
+      <>
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            <UndoCountdownAction
+              seconds={5}
+              dismissMs={3_000}
+              onUndo={vi.fn()}
+              onDismiss={onDismiss}
+              testId="undo-countdown"
+              altText="Undo"
+            />
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>
+        <button type="button" data-testid="outside-target">
+          outside
+        </button>
+      </>,
+    );
+    const btn = screen.getByTestId("undo-countdown") as HTMLButtonElement;
+    const outside = screen.getByTestId("outside-target") as HTMLButtonElement;
+
+    act(() => {
+      btn.focus();
+      fireEvent.focusIn(btn);
+    });
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(btn.textContent).toBe("Undo (5s)");
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    act(() => {
+      outside.focus();
+      fireEvent.focusOut(btn, { relatedTarget: outside });
+    });
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reaches the Expired terminal state once both timers complete after a pause", () => {
+    // The hover/focus pauses must defer — not skip — the eventual
+    // Expired transition. After holding through several recovery
+    // windows we still expect the button to flip to "Expired" once
+    // the residual time elapses, and the auto-dismiss to fire once
+    // its residual elapses too.
+    const onDismiss = vi.fn();
+    renderCountdown({ seconds: 2, dismissMs: 3_000, onDismiss });
+    const root = getButton().closest("li") as HTMLElement;
+    expect(root).not.toBeNull();
+
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    // Still the original label, still alive.
+    expect(getButton().textContent).toBe("Undo (2s)");
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.mouseLeave(root);
+    });
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(getButton().textContent).toBe("Expired");
+    expect(getButton()).toBeDisabled();
+    // Auto-dismiss had 3s residual when we released, so it has not
+    // fired yet at 2s past release.
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(getButton().textContent).toBe("Expired");
+  });
+
   it("exports recovery-window constants so callers cannot pick mismatched values", () => {
     // Co-locating the constants with the component is the whole point
     // of the lift — protect against an accidental future re-introduction
