@@ -186,6 +186,12 @@ export function NotificationBell() {
     let retries = 0;
     let pollTimer: number | null = null;
     let cancelled = false;
+    // Tracks whether the SSE is currently live (the server has emitted
+    // `ready`). Mirrors the WebhookSubscriptions streams' local flag —
+    // the opportunistic-reconnect handlers below need the freshest
+    // value within the same effect closure, which a React state read
+    // from inside a stale callback wouldn't give us.
+    let isConnected = false;
 
     const startPolling = () => {
       if (pollTimer !== null) return;
@@ -214,6 +220,7 @@ export function NotificationBell() {
 
       es.addEventListener("ready", () => {
         retries = 0;
+        isConnected = true;
         stopPolling();
       });
       es.addEventListener("admin_alert_change", () => {
@@ -222,6 +229,7 @@ export function NotificationBell() {
       es.onerror = () => {
         es?.close();
         es = null;
+        isConnected = false;
         startPolling();
         if (cancelled) return;
         retries += 1;
@@ -232,6 +240,46 @@ export function NotificationBell() {
         retryTimer = window.setTimeout(connect, delay);
       };
     };
+
+    // Opportunistic reconnect: when the tab regains focus or the
+    // browser reports the network came back, short-circuit any
+    // in-flight exponential-backoff timer and try a fresh connect
+    // immediately. Without this, an admin returning to a backgrounded
+    // tab after a long outage waits up to 60s on the backoff ceiling
+    // before global notifications resume — the same UX the
+    // WebhookSubscriptions saved-views + subscriptions-stream
+    // opportunistic listeners (Task #498, Task #518) were added to
+    // fix. Same gating + teardown shape so all three streams behave
+    // identically under recovery.
+    const opportunisticReconnect = () => {
+      if (cancelled) return;
+      if (isConnected) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      retries = 0;
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          /* close() is safe to call repeatedly; ignore errors */
+        }
+        es = null;
+      }
+      connect();
+    };
+    const onOnline = () => opportunisticReconnect();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "visible") opportunisticReconnect();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
 
     // Polling acts as the safety net while/if SSE is unavailable.
     startPolling();
@@ -244,6 +292,12 @@ export function NotificationBell() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [isAdmin, load, accessToken]);
 

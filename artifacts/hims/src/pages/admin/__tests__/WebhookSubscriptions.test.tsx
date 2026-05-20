@@ -12262,6 +12262,212 @@ describe("Task #498: SSE opportunistic reconnect on online / visibilitychange", 
   });
 });
 
+// ── Task #518 ────────────────────────────────────────────────────────
+// Same opportunistic-reconnect guarantee as Task #498, but for the
+// sibling `webhook_subscription_changed` SSE useEffect (the stream
+// that pushes peer admins' subscription create/update/delete events
+// into the Active table). Without these listeners an admin returning
+// to a backgrounded tab after a network outage would sit on the same
+// up-to-60s exponential-backoff ceiling before realtime subscription
+// alerts resumed — exactly the gap Task #498 fixed on the saved-views
+// stream. We mirror the Task #498 assertions but filter the captured
+// EventSources by the subscriptions-stream URL so we're only pinning
+// the stream this task touches.
+describe("Task #518: subscriptions-stream SSE opportunistic reconnect on online / visibilitychange", () => {
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    url: string;
+    onerror: ((evt: Event) => void) | null = null;
+    onopen: ((evt: Event) => void) | null = null;
+    onmessage: ((evt: MessageEvent) => void) | null = null;
+    closed = false;
+    listeners: Map<string, Array<(evt: Event | MessageEvent) => void>> =
+      new Map();
+    constructor(url: string) {
+      this.url = url;
+      MockEventSource.instances.push(this);
+    }
+    addEventListener(
+      type: string,
+      fn: (evt: Event | MessageEvent) => void,
+    ): void {
+      const arr = this.listeners.get(type) ?? [];
+      arr.push(fn);
+      this.listeners.set(type, arr);
+    }
+    removeEventListener(
+      type: string,
+      fn: (evt: Event | MessageEvent) => void,
+    ): void {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      this.listeners.set(
+        type,
+        arr.filter((f) => f !== fn),
+      );
+    }
+    dispatchEvent(_evt: Event): boolean {
+      return true;
+    }
+    close(): void {
+      this.closed = true;
+    }
+    fireError(): void {
+      this.onerror?.(new Event("error"));
+    }
+    fireReady(): void {
+      const fns = this.listeners.get("ready") ?? [];
+      for (const fn of fns) fn(new Event("ready"));
+    }
+  }
+
+  let realEventSource: typeof EventSource | undefined;
+  let realVisibilityDescriptor: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    vi.useRealTimers();
+    MockEventSource.instances.length = 0;
+    realEventSource = (
+      globalThis as unknown as { EventSource?: typeof EventSource }
+    ).EventSource;
+    (globalThis as unknown as { EventSource: unknown }).EventSource =
+      MockEventSource;
+    realVisibilityDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    authState.accessToken = "tok-task518";
+  });
+
+  afterEach(() => {
+    cleanup();
+    authState.accessToken = null;
+    if (realEventSource) {
+      (globalThis as unknown as { EventSource: unknown }).EventSource =
+        realEventSource;
+    } else {
+      delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
+    }
+    if (realVisibilityDescriptor) {
+      Object.defineProperty(
+        Document.prototype,
+        "visibilityState",
+        realVisibilityDescriptor,
+      );
+    }
+    MockEventSource.instances.length = 0;
+    vi.clearAllMocks();
+  });
+
+  // The page mounts multiple SSE useEffects on mount; filter by the
+  // subscriptions-stream URL so we're only asserting on the stream
+  // the Task #518 fix touches.
+  const SUBS_URL_RE = /\/public-api\/webhooks\/subscriptions\/stream/;
+  const subsInstances = (): MockEventSource[] =>
+    MockEventSource.instances.filter((es) => SUBS_URL_RE.test(es.url));
+
+  it("opens an immediate fresh EventSource when 'online' fires while disconnected, instead of waiting on the exponential-backoff timer", async () => {
+    renderPage();
+
+    await waitFor(() => {
+      expect(subsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = subsInstances()[0];
+    expect(first.url).toMatch(/token=tok-task518/);
+
+    await act(async () => {
+      first.fireError();
+    });
+    expect(first.closed).toBe(true);
+    expect(subsInstances().length).toBe(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(subsInstances().length).toBe(2);
+    const second = subsInstances()[1];
+    expect(second.url).toMatch(/token=tok-task518/);
+    expect(second.closed).toBe(false);
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(subsInstances().length).toBe(2);
+  });
+
+  it("opens an immediate fresh EventSource when the tab becomes visible while disconnected", async () => {
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+
+    renderPage();
+    await waitFor(() => {
+      expect(subsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = subsInstances()[0];
+
+    await act(async () => {
+      first.fireError();
+    });
+    expect(first.closed).toBe(true);
+    expect(subsInstances().length).toBe(1);
+
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(subsInstances().length).toBe(2);
+    expect(subsInstances()[1].closed).toBe(false);
+  });
+
+  it("ignores 'online' / 'visibilitychange' while the SSE is currently live (no reconnect storm)", async () => {
+    renderPage();
+    await waitFor(() => {
+      expect(subsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = subsInstances()[0];
+
+    await act(async () => {
+      first.fireReady();
+    });
+
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(subsInstances().length).toBe(1);
+    expect(first.closed).toBe(false);
+  });
+
+  it("removes the 'online' / 'visibilitychange' listeners on unmount so they can't reconnect against a torn-down effect", async () => {
+    const { unmount } = renderPage();
+    await waitFor(() => {
+      expect(subsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = subsInstances()[0];
+    await act(async () => {
+      first.fireError();
+    });
+    expect(subsInstances().length).toBe(1);
+
+    unmount();
+    expect(first.closed).toBe(true);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(subsInstances().length).toBe(1);
+  });
+});
+
 // Task #497 — the audit history card surfaces a small "Reconnecting…"
 // badge whenever the realtime SSE channel for shared-view events is
 // down. The data still catches up via the 60s REST poll, but for up
