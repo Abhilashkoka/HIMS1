@@ -9,6 +9,7 @@ import {
   numeric,
   jsonb,
   date,
+  uniqueIndex,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import {
@@ -20,11 +21,13 @@ import { crmAccountsTable } from "./accounts";
 import { crmContactsTable } from "./contacts";
 import { crmDealsTable } from "./pipelines";
 
-export const crmProposalsTable = pgTable("crm_proposals", {
+export const crmProposalsTable = pgTable(
+  "crm_proposals",
+  {
   id: serial("id").primaryKey(),
   orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
   branchId: integer("branch_id").references(() => authBranchesTable.id),
-  proposalNumber: varchar("proposal_number", { length: 50 }).unique(),
+  proposalNumber: varchar("proposal_number", { length: 50 }),
 
   dealId: integer("deal_id").references(() => crmDealsTable.id),
   accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
@@ -71,7 +74,13 @@ export const crmProposalsTable = pgTable("crm_proposals", {
   updatedBy: integer("updated_by").references(() => authUsersTable.id),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-});
+  },
+  (t) => ({
+    orgProposalNumberIdx: uniqueIndex(
+      "crm_proposals_org_proposal_number_uniq",
+    ).on(t.orgId, t.proposalNumber),
+  }),
+);
 
 export const crmProposalLineItemsTable = pgTable("crm_proposal_line_items", {
   id: serial("id").primaryKey(),

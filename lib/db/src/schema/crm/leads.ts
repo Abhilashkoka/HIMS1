@@ -8,6 +8,7 @@ import {
   integer,
   numeric,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import {
   authOrganizationsTable,
@@ -22,7 +23,7 @@ export const crmLeadsTable = pgTable(
     orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
     branchId: integer("branch_id").references(() => authBranchesTable.id),
     visibility: varchar("visibility", { length: 20 }).default("branch"),
-    leadNumber: varchar("lead_number", { length: 50 }).unique(),
+    leadNumber: varchar("lead_number", { length: 50 }),
 
     leadName: varchar("lead_name", { length: 200 }).notNull(),
     companyName: varchar("company_name", { length: 200 }),
@@ -78,6 +79,10 @@ export const crmLeadsTable = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => ({
+    orgLeadNumberIdx: uniqueIndex("crm_leads_org_lead_number_uniq").on(
+      t.orgId,
+      t.leadNumber,
+    ),
     orgBranchIdx: index("idx_crm_leads_org_branch").on(t.orgId, t.branchId),
     statusIdx: index("idx_crm_leads_status").on(t.orgId, t.leadStatus),
     assignedIdx: index("idx_crm_leads_assigned").on(t.assignedTo),

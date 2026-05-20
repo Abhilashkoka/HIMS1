@@ -10,6 +10,7 @@ import {
   jsonb,
   date,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import {
   authOrganizationsTable,
@@ -26,7 +27,7 @@ export const crmContractsTable = pgTable(
     id: serial("id").primaryKey(),
     orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
     branchId: integer("branch_id").references(() => authBranchesTable.id),
-    contractNumber: varchar("contract_number", { length: 50 }).unique(),
+    contractNumber: varchar("contract_number", { length: 50 }),
 
     accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
     dealId: integer("deal_id").references(() => crmDealsTable.id),
@@ -58,6 +59,9 @@ export const crmContractsTable = pgTable(
   (t) => ({
     accountIdx: index("idx_crm_contracts_account").on(t.accountId),
     endDateIdx: index("idx_crm_contracts_end_date").on(t.endDate),
+    orgContractNumberIdx: uniqueIndex(
+      "crm_contracts_org_contract_number_uniq",
+    ).on(t.orgId, t.contractNumber),
   }),
 );
 

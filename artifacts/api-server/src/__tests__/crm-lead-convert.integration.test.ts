@@ -87,32 +87,6 @@ beforeAll(async () => {
   `);
   firstStageId = Number((s.rows[0] as any).id);
 
-  // Anchor row: `crm_deals.deal_number` has a GLOBAL unique constraint, but
-  // `generateNumber` only scopes its `MAX` lookup per-org. The seed data ships
-  // with DEAL-2026-00001 in org_id=1, so without an anchor, this test's org
-  // would also generate DEAL-2026-00001 and collide on the global unique
-  // index. We seed a deal at org-derived suffix `${orgId * 1000}` so that
-  // `generateNumber` returns sequential numbers above any other org's range.
-  const anchorAcct = await exec(sql`
-    INSERT INTO crm_accounts (org_id, branch_id, account_name, assigned_to, created_by, updated_by)
-    VALUES (${orgId}, ${branchId}, ${`${TAG}-anchor-acct`}, ${userId}, ${userId}, ${userId})
-    RETURNING id
-  `);
-  const anchorAcctId = Number((anchorAcct.rows[0] as any).id);
-  const year = new Date().getUTCFullYear();
-  const anchorSuffix = String(orgId * 1000).padStart(5, "0");
-  await exec(sql`
-    INSERT INTO crm_deals
-      (org_id, branch_id, deal_number, account_id, pipeline_id, stage_id,
-       deal_name, deal_value, probability_pct, weighted_value,
-       assigned_to, created_by, updated_by)
-    VALUES
-      (${orgId}, ${branchId}, ${`DEAL-${year}-${anchorSuffix}`},
-       ${anchorAcctId}, ${pipelineId}, ${firstStageId},
-       'lead-convert anchor', '0', 0, '0',
-       ${userId}, ${userId}, ${userId})
-  `);
-
   actor = { userId, orgId, role: "org_admin", branchId };
 });
 

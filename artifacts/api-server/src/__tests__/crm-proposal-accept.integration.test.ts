@@ -99,12 +99,8 @@ beforeAll(async () => {
   `);
   accountId = Number((acc.rows[0] as any).id);
 
-  // Anchor row for the GLOBAL deal_number unique constraint — see the
-  // matching comment in `crm-lead-convert.integration.test.ts`. We don't
-  // mint deals via generateNumber in this suite, but the seeded deal here
-  // would otherwise still collide with another suite's anchor.
   const year = new Date().getUTCFullYear();
-  const dealNum = `DEAL-${year}-${String(orgId * 1000 + 7).padStart(5, "0")}`;
+  const dealNum = `DEAL-${year}-${String(orgId).padStart(5, "0")}`;
   const d = await exec(sql`
     INSERT INTO crm_deals
       (org_id, branch_id, deal_number, account_id, pipeline_id, stage_id,
@@ -112,7 +108,7 @@ beforeAll(async () => {
        assigned_to, created_by, updated_by)
     VALUES
       (${orgId}, ${branchId}, ${dealNum}, ${accountId}, ${pipelineId}, ${stageId},
-       'proposal-accept anchor deal', '500000', 70, '350000',
+       'proposal-accept seed deal', '500000', 70, '350000',
        ${userId}, ${userId}, ${userId})
     RETURNING id
   `);
