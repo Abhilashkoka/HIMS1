@@ -43,11 +43,28 @@ import {
   Sparkles,
   CalendarClock,
   RefreshCw,
+  ChevronDown,
+  History,
+  User as UserIcon,
+  Clock,
 } from "lucide-react";
+import { useState } from "react";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
-import { useAccountHealth, useRecomputeAccountHealth } from "@/lib/crm/hooks";
-import type { CrmAccountHealth } from "@/lib/crm/api";
+import {
+  useAccountHealth,
+  useAccountHealthHistory,
+  useRecomputeAccountHealth,
+} from "@/lib/crm/hooks";
+import type {
+  CrmAccountHealth,
+  CrmAccountHealthHistoryEntry,
+} from "@/lib/crm/api";
 import { formatDate, formatRelativeDays } from "./shared";
 import { formatDistanceToNowStrict } from "date-fns";
 
@@ -332,8 +349,166 @@ export function HealthSlot({ accountId }: { accountId: number }) {
             {h.aiSummary}
           </p>
         )}
+
+        <RecentRecomputesPanel accountId={accountId} />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Collapsible "Recent recomputes" audit panel under the health card
+ * (Task #580). Customer-success leads use this to spot click-storms, AI
+ * failures, or suspicious activity when a score keeps flipping - without
+ * having to drop to the DB.
+ *
+ * The list is fetched lazily when the panel is opened so closed cards
+ * never pay the round-trip. Hidden entirely when the endpoint returns
+ * null (account out of scope) or an empty list - same silent-fail posture
+ * as the rest of the slot.
+ */
+function RecentRecomputesPanel({ accountId }: { accountId: number }) {
+  const [open, setOpen] = useState(false);
+  const query = useAccountHealthHistory(open ? accountId : null, 10);
+
+  const entries: CrmAccountHealthHistoryEntry[] = query.data?.entries ?? [];
+  // When closed we render the trigger only; we cannot know whether there
+  // are any rows yet (we have not fetched). When open and we know the
+  // list is empty / null, collapse the trigger so the card does not show
+  // a stale-looking "Recent recomputes" header with nothing under it.
+  if (open && !query.isLoading && (query.isError || entries.length === 0)) {
+    return null;
+  }
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="border-t border-border pt-2"
+      data-testid="health-slot-history"
+    >
+      <CollapsibleTrigger
+        className="flex w-full items-center justify-between gap-2 rounded-sm py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        data-testid="health-slot-history-toggle"
+        aria-label="Toggle recent recomputes"
+      >
+        <span className="flex items-center gap-1.5">
+          <History className="h-3.5 w-3.5" />
+          Recent recomputes
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        {query.isLoading ? (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="health-slot-history-loading"
+          >
+            Loading...
+          </p>
+        ) : (
+          <ul
+            className="space-y-1.5"
+            data-testid="health-slot-history-list"
+          >
+            {entries.map((e) => (
+              <RecentRecomputeRow key={e.id} entry={e} />
+            ))}
+          </ul>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function RecentRecomputeRow({ entry }: { entry: CrmAccountHealthHistoryEntry }) {
+  const when = entry.computedAt
+    ? formatRelativeAgo(entry.computedAt)
+    : "unknown time";
+  const fullWhen = entry.computedAt
+    ? new Date(entry.computedAt).toLocaleString()
+    : "";
+  const source = entry.triggerSource;
+  return (
+    <li
+      className="flex items-start gap-2 rounded-sm border border-border/60 bg-muted/30 px-2 py-1.5 text-xs"
+      data-testid={`health-slot-history-row-${entry.id}`}
+    >
+      <Clock
+        className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1">
+        <div
+          className="flex flex-wrap items-center gap-x-2 gap-y-0.5"
+        >
+          <span
+            className="font-medium tabular-nums"
+            title={fullWhen}
+            data-testid={`health-slot-history-when-${entry.id}`}
+          >
+            {when}
+          </span>
+          <SourceBadge
+            source={source}
+            triggeredByName={entry.triggeredByName}
+            triggeredBy={entry.triggeredBy}
+          />
+          {entry.compositeScore !== null && (
+            <span
+              className="text-muted-foreground"
+              data-testid={`health-slot-history-score-${entry.id}`}
+            >
+              score {entry.compositeScore}
+              {entry.scoreGrade ? ` (${entry.scoreGrade})` : ""}
+            </span>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function SourceBadge({
+  source,
+  triggeredByName,
+  triggeredBy,
+}: {
+  source: "manual" | "scheduled" | null;
+  triggeredByName: string | null;
+  triggeredBy: number | null;
+}) {
+  if (source === "manual") {
+    const who = triggeredByName ?? (triggeredBy ? `user #${triggeredBy}` : "someone");
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-sm border border-blue-200 bg-blue-50 px-1.5 text-[10px] font-medium uppercase tracking-wide text-blue-900 dark:border-blue-900/40 dark:bg-blue-950/30 dark:text-blue-200"
+        data-testid="health-slot-history-source-manual"
+      >
+        <UserIcon className="h-2.5 w-2.5" aria-hidden />
+        Manual / {who}
+      </span>
+    );
+  }
+  if (source === "scheduled") {
+    return (
+      <span
+        className="inline-flex items-center rounded-sm border border-slate-200 bg-slate-50 px-1.5 text-[10px] font-medium uppercase tracking-wide text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-200"
+        data-testid="health-slot-history-source-scheduled"
+      >
+        Scheduled
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center rounded-sm border border-border bg-muted px-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+      data-testid="health-slot-history-source-unknown"
+    >
+      Unknown
+    </span>
   );
 }
 

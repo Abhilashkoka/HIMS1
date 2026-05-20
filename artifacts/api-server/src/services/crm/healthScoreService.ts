@@ -383,6 +383,138 @@ export async function getAccountHealthSnapshot(
 }
 
 /**
+ * One row in the per-account "Recent recomputes" audit log surfaced under
+ * the Account 360 health card. Mirrors a single `crm_account_health_scores`
+ * row plus a resolved user name for manual triggers so the UI does not have
+ * to round-trip to /users for every entry (Task #580).
+ *
+ * `triggerSource` is `null` only for legacy snapshots written before
+ * Task #569 added the column - we keep the field optional so older rows
+ * still render (the UI labels them "unknown source").
+ */
+export interface AccountHealthHistoryEntry {
+  id: number;
+  computedAt: string | null;
+  triggerSource: "manual" | "scheduled" | null;
+  triggeredBy: number | null;
+  triggeredByName: string | null;
+  compositeScore: number | null;
+  scoreGrade: string | null;
+  churnRisk: string | null;
+}
+
+/** Hard cap on rows returned by {@link getAccountHealthHistory}. */
+export const ACCOUNT_HEALTH_HISTORY_MAX_LIMIT = 50;
+/** Default page size for {@link getAccountHealthHistory}. */
+export const ACCOUNT_HEALTH_HISTORY_DEFAULT_LIMIT = 10;
+
+/**
+ * Load the chronological "Recent recomputes" audit log for one account
+ * (newest first), scoped to the caller org and branch visibility. Powers
+ * the collapsible history panel under the Account 360 health card so
+ * customer-success leads can spot click-storms, AI failures, or suspicious
+ * activity without dropping to the DB (Task #580).
+ *
+ * Returns `null` when the account does not exist or is outside the actor scope -
+ * same convention as {@link getAccountHealthSnapshot}, so the caller emits
+ * `200` + `null` and the UI hides the panel silently rather than letting
+ * the endpoint be used to probe account IDs across orgs.
+ *
+ * Returns `[]` when the account exists but has no snapshots yet.
+ *
+ * `limit` is clamped to {@link ACCOUNT_HEALTH_HISTORY_MAX_LIMIT}; invalid
+ * values fall back to {@link ACCOUNT_HEALTH_HISTORY_DEFAULT_LIMIT}.
+ */
+export async function getAccountHealthHistory(
+  actor: CrmActor,
+  accountId: number,
+  limit: number = ACCOUNT_HEALTH_HISTORY_DEFAULT_LIMIT,
+): Promise<AccountHealthHistoryEntry[] | null> {
+  // Reuse the same org+branch-scoped getter every other Account 360 widget
+  // uses. A row from another org (or one the actor cannot see) returns
+  // null here - the route layer turns it into 200 + null body.
+  const account = await getAccount(actor, accountId);
+  if (!account) return null;
+
+  const safeLimit =
+    Number.isFinite(limit) && limit > 0
+      ? Math.min(Math.floor(limit), ACCOUNT_HEALTH_HISTORY_MAX_LIMIT)
+      : ACCOUNT_HEALTH_HISTORY_DEFAULT_LIMIT;
+
+  const rows = await db
+    .select({
+      id: crmAccountHealthScoresTable.id,
+      computedAt: crmAccountHealthScoresTable.computedAt,
+      triggerSource: crmAccountHealthScoresTable.triggerSource,
+      triggeredBy: crmAccountHealthScoresTable.triggeredBy,
+      compositeScore: crmAccountHealthScoresTable.compositeScore,
+      scoreGrade: crmAccountHealthScoresTable.scoreGrade,
+      churnRisk: crmAccountHealthScoresTable.churnRisk,
+    })
+    .from(crmAccountHealthScoresTable)
+    .where(
+      and(
+        eq(crmAccountHealthScoresTable.accountId, accountId),
+        eq(crmAccountHealthScoresTable.orgId, actor.orgId),
+      ),
+    )
+    .orderBy(desc(crmAccountHealthScoresTable.computedAt))
+    .limit(safeLimit);
+
+  if (rows.length === 0) return [];
+
+  // Batch-resolve the rep names for manual rows. Org-scope the user lookup
+  // so cross-tenant ID collisions cannot leak a name from another tenant
+  // into the audit log - same isolation rule as the snapshot endpoint.
+  const userIds = Array.from(
+    new Set(
+      rows
+        .map((r) => r.triggeredBy)
+        .filter((v): v is number => typeof v === "number"),
+    ),
+  );
+  const userNames = new Map<number, string | null>();
+  if (userIds.length > 0) {
+    const userRows = await db
+      .select({
+        id: authUsersTable.id,
+        fullName: authUsersTable.fullName,
+      })
+      .from(authUsersTable)
+      .where(
+        and(
+          inArray(authUsersTable.id, userIds),
+          eq(authUsersTable.orgId, actor.orgId),
+        ),
+      );
+    for (const u of userRows) {
+      userNames.set(u.id, u.fullName ?? null);
+    }
+  }
+
+  return rows.map((r) => {
+    const ts =
+      r.triggerSource === "manual" || r.triggerSource === "scheduled"
+        ? r.triggerSource
+        : null;
+    return {
+      id: r.id,
+      computedAt:
+        r.computedAt instanceof Date
+          ? r.computedAt.toISOString()
+          : (r.computedAt as string | null) ?? null,
+      triggerSource: ts,
+      triggeredBy: r.triggeredBy ?? null,
+      triggeredByName:
+        r.triggeredBy != null ? userNames.get(r.triggeredBy) ?? null : null,
+      compositeScore: r.compositeScore ?? null,
+      scoreGrade: r.scoreGrade ?? null,
+      churnRisk: r.churnRisk ?? null,
+    };
+  });
+}
+
+/**
  * Shape of a single snapshot row as fed to {@link buildPreviousSnapshotMap}.
  * Mirrors the columns selected by the customer-health list endpoint's
  * trailing-snapshots query — kept loose (`Date | string | null`) on

@@ -49,6 +49,7 @@ import {
   buildPreviousSnapshotMap,
   buildSubScoreHistoryMap,
   claimManualBulkRecompute,
+  getAccountHealthHistory,
   getAccountHealthSnapshot,
   getLastBulkRecompute,
   getRecentBulkRecomputes,
@@ -477,6 +478,72 @@ router.post(
         "[CRM HealthScore] Manual recompute failed",
       );
       res.status(500).json({ error: "Health score recompute failed" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/accounts/:id/health/history?limit=10
+ *
+ * Chronological "Recent recomputes" audit log for a single account, newest
+ * first. Powers the collapsible history panel under the Account 360 health
+ * card so customer-success leads can spot click-storms, AI failures, or
+ * suspicious activity without dropping to the DB (Task #580).
+ *
+ * Response contract (mirrors the snapshot endpoint above so the UI can
+ * silently hide the panel when the account is out of scope):
+ *   - 200 with `{ entries: [...] }` when the account exists in scope.
+ *   - 200 with `null` body when the account does not exist or is outside
+ *     the actor scope. We deliberately conflate "not found" with "no
+ *     access" so the endpoint cannot be used to probe account IDs across
+ *     orgs - same posture as `GET /accounts/:id/health`.
+ *   - 400 when the id parameter is not a positive integer.
+ *
+ * `limit` is server-clamped (default 10, max 50). Each entry includes the
+ * trigger source / actor and the resolved rep name when manual.
+ */
+router.get(
+  "/crm/accounts/:id/health/history",
+  async (req: Request, res: Response) => {
+    const callerOrgId = requireUserOrgId(req, res);
+    if (callerOrgId === null) return;
+
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid account id" });
+      return;
+    }
+
+    const rawLimit = req.query.limit;
+    const parsedLimit =
+      typeof rawLimit === "string" || typeof rawLimit === "number"
+        ? Number(rawLimit)
+        : NaN;
+    const limit = Number.isFinite(parsedLimit) ? parsedLimit : 10;
+
+    const actor: CrmActor = {
+      userId: req.user!.userId,
+      orgId: callerOrgId,
+      branchId: req.user!.branchId ?? null,
+      role: req.user!.role ?? null,
+    };
+
+    try {
+      const entries = await getAccountHealthHistory(actor, id, limit);
+      // Mirror the snapshot endpoint null contract so the UI hides the
+      // panel silently when the account is out of scope (or missing) -
+      // never raises a toast.
+      if (entries === null) {
+        res.json(null);
+        return;
+      }
+      res.json({ entries });
+    } catch (err) {
+      logger.error(
+        { err, accountId: id, orgId: callerOrgId },
+        "[CRM] account health history fetch failed",
+      );
+      res.status(500).json({ error: "Failed to load account health history" });
     }
   },
 );

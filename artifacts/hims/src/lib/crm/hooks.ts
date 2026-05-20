@@ -47,6 +47,7 @@ import {
   type CrmProposal,
   type CrmReportSummary,
   type CrmForecast,
+  type CrmAccountHealthHistoryEntry,
   type Paginated,
 } from "./api";
 
@@ -62,6 +63,8 @@ const k = {
   accountDeals: (id: number) => ["crm", "account", id, "deals"] as const,
   accountActivities: (id: number) => ["crm", "account", id, "activities"] as const,
   accountHealth: (id: number) => ["crm", "account", id, "health"] as const,
+  accountHealthHistory: (id: number, limit: number) =>
+    ["crm", "account", id, "health", "history", limit] as const,
   contacts: (params?: CrmListParams) => ["crm", "contacts", params ?? {}] as const,
   deals: (params?: CrmListParams) => ["crm", "deals", params ?? {}] as const,
   deal: (id: number) => ["crm", "deal", id] as const,
@@ -263,9 +266,35 @@ export function useRecomputeAccountHealth(
     ...opts,
     onSuccess: (data, id, m, c) => {
       qc.invalidateQueries({ queryKey: k.accountHealth(id) });
+      qc.invalidateQueries({ queryKey: ["crm", "account", id, "health", "history"] });
       qc.invalidateQueries({ queryKey: k.account(id) });
       opts?.onSuccess?.(data, id, m, c);
     },
+  });
+}
+
+/**
+ * Chronological "Recent recomputes" audit log for one account (newest
+ * first). Drives the collapsible history panel under the Account 360
+ * health card so customer-success leads can spot click-storms, AI
+ * failures, or suspicious activity without dropping to the DB (Task #580).
+ *
+ * The mutation hook (`useRecomputeAccountHealth`) invalidates the
+ * `accountHealth` key on success; we invalidate the history key from the
+ * same mutation so a fresh manual recompute shows up on its own.
+ */
+export function useAccountHealthHistory(
+  id: number | null | undefined,
+  limit = 10,
+  opts?: Partial<UseQueryOptions<{ entries: CrmAccountHealthHistoryEntry[] } | null, ApiError>>,
+) {
+  return useQuery<{ entries: CrmAccountHealthHistoryEntry[] } | null, ApiError>({
+    queryKey: k.accountHealthHistory(id ?? -1, limit),
+    queryFn: () => accountsApi.healthHistory(id!, limit),
+    enabled: !!id && id > 0,
+    // History endpoint may not yet be wired (older API server) - never raise a toast.
+    retry: false,
+    ...opts,
   });
 }
 

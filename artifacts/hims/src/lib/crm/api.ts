@@ -512,6 +512,23 @@ export interface CrmAccountHealth {
   churnProbability?: number | null;
 }
 
+/**
+ * One row in the "Recent recomputes" audit log surfaced under the Account
+ * 360 health card (Task #580). Mirrors `AccountHealthHistoryEntry` from
+ * `healthScoreService.ts` on the server. `triggerSource` is `null` only
+ * for legacy snapshots written before Task #569 added the column.
+ */
+export interface CrmAccountHealthHistoryEntry {
+  id: number;
+  computedAt: string | null;
+  triggerSource: "manual" | "scheduled" | null;
+  triggeredBy: number | null;
+  triggeredByName: string | null;
+  compositeScore: number | null;
+  scoreGrade: string | null;
+  churnRisk: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // Endpoint wrappers
 // ---------------------------------------------------------------------------
@@ -578,6 +595,18 @@ export const accountsApi = {
    */
   recentBulkRecomputes: (limit = 10) =>
     get<{ runs: BulkRecomputeRun[] }>(`/health/recompute-all/runs`, { limit }),
+  /**
+   * Chronological audit log of recent health-score recomputes for one
+   * account, newest first. Returns `null` body when the account is out of
+   * scope (mirrors the snapshot endpoint) so the UI can hide the panel
+   * silently (Task #580). Server clamps `limit` to max 50 and defaults
+   * missing/invalid values to 10.
+   */
+  healthHistory: (id: number, limit = 10) =>
+    get<{ entries: CrmAccountHealthHistoryEntry[] } | null>(
+      `/accounts/${id}/health/history`,
+      { limit },
+    ),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
 };
 
