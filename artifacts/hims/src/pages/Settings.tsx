@@ -32,6 +32,11 @@ import SettingsOrganization from "./SettingsOrganization";
 import { lazy, Suspense, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { authFetch } from "@/lib/authFetch";
+import {
+  useUndoPauseStyle,
+  setUndoPauseStyle,
+  type UndoPauseStyle,
+} from "@/components/ui/undo-countdown-action";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
 const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
 const SettingsMfa = lazy(() => import("./SettingsMfa"));
@@ -309,6 +314,76 @@ function MyNotificationPreferences() {
         >
           {savingThreshold ? "Saving…" : "Save threshold"}
         </Button>
+      </div>
+    </div>
+  );
+}
+
+// Task #1445 — admin-facing toggle for how the held Undo countdown
+// renders its paused state. Lives in Settings → Display under an
+// "Accessibility" subheading so it sits with the other personal
+// rendering preferences (date/time/currency). Stored client-side via
+// localStorage; the SR announcement is identical across choices so
+// switching styles never changes what assistive tech hears.
+function UndoPauseStylePreference() {
+  const style = useUndoPauseStyle();
+  const options: { id: UndoPauseStyle; label: string; description: string }[] = [
+    {
+      id: "text",
+      label: "Text pip (default)",
+      description: 'Shows "· paused" next to the dimmed countdown.',
+    },
+    {
+      id: "glyph",
+      label: "Pause glyph",
+      description: "Shows a single ⏸ glyph instead of the inline word.",
+    },
+    {
+      id: "dim-only",
+      label: "Dim only",
+      description: "No inline pip — only the countdown dims while held.",
+    },
+  ];
+  return (
+    <div className="space-y-3" data-testid="field-undo-pause-style">
+      <div>
+        <Label htmlFor="undo-pause-style-select" className="font-medium">
+          Undo toast pause indicator
+        </Label>
+        <p className="text-sm text-muted-foreground mb-2">
+          Choose what the Undo countdown shows while you're hovering or
+          focused on the toast. Screen-reader announcements are the same
+          for all three.
+        </p>
+        <Select
+          value={style}
+          onValueChange={(v) => setUndoPauseStyle(v as UndoPauseStyle)}
+        >
+          <SelectTrigger
+            id="undo-pause-style-select"
+            className="max-w-sm"
+            data-testid="select-undo-pause-style"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((o) => (
+              <SelectItem
+                key={o.id}
+                value={o.id}
+                data-testid={`option-undo-pause-style-${o.id}`}
+              >
+                {o.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p
+          className="text-xs text-muted-foreground mt-1.5"
+          data-testid="hint-undo-pause-style"
+        >
+          {options.find((o) => o.id === style)?.description}
+        </p>
       </div>
     </div>
   );
@@ -728,6 +803,14 @@ export default function Settings() {
               >
                 {updateSettings.isPending ? "Saving..." : "Save Changes"}
               </Button>
+
+              <div className="pt-4 border-t">
+                <p className="text-sm font-medium mb-1">Accessibility</p>
+                <p className="text-xs text-muted-foreground mb-3">
+                  Personal preferences for how interface affordances are rendered. Saved on this device.
+                </p>
+                <UndoPauseStylePreference />
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

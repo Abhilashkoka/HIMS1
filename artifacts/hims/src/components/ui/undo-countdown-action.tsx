@@ -47,6 +47,89 @@ import { ToastAction } from "@/components/ui/toast";
 export const UNDO_COUNTDOWN_SECONDS = 11;
 export const UNDO_TOAST_DISMISS_MS = 12_000;
 
+// Task #1445 — user-level accessibility preference for how the held
+// Undo countdown surfaces its paused state. The default ("text") keeps
+// Task #574's inline "· paused" pip plus the dim. Low-vision and
+// high-contrast admins may prefer:
+//   - "glyph": a single discrete pause glyph (⏸) instead of a word —
+//     fewer letters to parse, scans faster, plays well with screen
+//     magnifiers that don't reflow narrow inline text.
+//   - "dim-only": just the dim, no extra inline content at all — for
+//     admins whose AT or theme already renders inline pips noisily.
+// The polite screen-reader announcement ("Undo countdown paused" /
+// "resumed") is identical across styles by design — the preference
+// only changes the visible cue, never what the SR hears.
+export type UndoPauseStyle = "text" | "glyph" | "dim-only";
+
+export const UNDO_PAUSE_STYLE_STORAGE_KEY = "hims.undoPauseStyle";
+export const UNDO_PAUSE_STYLE_DEFAULT: UndoPauseStyle = "text";
+export const UNDO_PAUSE_STYLE_CHANGE_EVENT = "hims:undo-pause-style-change";
+
+const UNDO_PAUSE_STYLES = new Set<UndoPauseStyle>([
+  "text",
+  "glyph",
+  "dim-only",
+]);
+
+function readStoredPauseStyle(): UndoPauseStyle {
+  if (typeof window === "undefined") return UNDO_PAUSE_STYLE_DEFAULT;
+  try {
+    const raw = window.localStorage.getItem(UNDO_PAUSE_STYLE_STORAGE_KEY);
+    if (raw && UNDO_PAUSE_STYLES.has(raw as UndoPauseStyle)) {
+      return raw as UndoPauseStyle;
+    }
+  } catch {
+    // Storage may be unavailable (private mode, disabled cookies, etc.) —
+    // fall through to the default rather than throwing into rendering.
+  }
+  return UNDO_PAUSE_STYLE_DEFAULT;
+}
+
+export function getUndoPauseStyle(): UndoPauseStyle {
+  return readStoredPauseStyle();
+}
+
+export function setUndoPauseStyle(style: UndoPauseStyle): void {
+  if (typeof window === "undefined") return;
+  if (!UNDO_PAUSE_STYLES.has(style)) return;
+  try {
+    window.localStorage.setItem(UNDO_PAUSE_STYLE_STORAGE_KEY, style);
+  } catch {
+    // Best-effort persistence — still notify so any live toasts in the
+    // same tab update immediately even if persistence failed.
+  }
+  // Notify in-tab listeners; the native `storage` event only fires
+  // across tabs, so we dispatch our own event to keep open toasts in
+  // the current tab in sync with the Settings page that just changed.
+  try {
+    window.dispatchEvent(new Event(UNDO_PAUSE_STYLE_CHANGE_EVENT));
+  } catch {
+    // CustomEvent fallback handled implicitly by `Event` in modern envs.
+  }
+}
+
+export function useUndoPauseStyle(): UndoPauseStyle {
+  const [style, setStyle] = useState<UndoPauseStyle>(() =>
+    readStoredPauseStyle(),
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = () => setStyle(readStoredPauseStyle());
+    // Cross-tab updates land via the native storage event; same-tab
+    // updates (Settings page) land via our custom event above.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === UNDO_PAUSE_STYLE_STORAGE_KEY) sync();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(UNDO_PAUSE_STYLE_CHANGE_EVENT, sync);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(UNDO_PAUSE_STYLE_CHANGE_EVENT, sync);
+    };
+  }, []);
+  return style;
+}
+
 export interface UndoCountdownActionProps {
   seconds: number;
   dismissMs: number;
@@ -221,6 +304,19 @@ export function UndoCountdownAction({
   // unpaused into more time, so showing "Paused" alongside "Expired"
   // would be misleading.
   const showPausedHint = isPaused && !expired;
+  // Task #1445 — read the per-admin accessibility preference for HOW
+  // the held state is surfaced. "text" keeps the original "· paused"
+  // pip + dim; "glyph" swaps the pip for a single ⏸ glyph; "dim-only"
+  // drops the inline cue entirely and relies on the dim alone. The
+  // polite SR announcement is unchanged across styles.
+  const pauseStyle = useUndoPauseStyle();
+  const dim = showPausedHint && pauseStyle !== "dim-only" ? 0.6 : undefined;
+  // "dim-only" intentionally still dims the label as the held cue —
+  // it's the OTHER two cues (the inline word / glyph) that this style
+  // suppresses. Without keeping the dim, the held state would be
+  // visually invisible.
+  const dimOnlyDim =
+    showPausedHint && pauseStyle === "dim-only" ? 0.6 : undefined;
   return (
     <>
       <ToastAction
@@ -239,6 +335,7 @@ export function UndoCountdownAction({
         disabled={expired}
         data-testid={testId}
         data-paused={showPausedHint ? "true" : undefined}
+        data-pause-style={showPausedHint ? pauseStyle : undefined}
         // Polite live region so screen readers announce the transition
         // to "Expired" without interrupting whatever the admin is doing.
         aria-live="polite"
@@ -247,14 +344,27 @@ export function UndoCountdownAction({
           "Expired"
         ) : showPausedHint ? (
           <>
-            <span style={{ opacity: 0.6 }}>{`Undo (${remaining}s)`}</span>
-            <span
-              aria-hidden="true"
-              data-testid={testId ? `${testId}-paused-pip` : undefined}
-              style={{ marginLeft: 6, opacity: 0.7, fontSize: "0.85em" }}
-            >
-              · paused
+            <span style={{ opacity: dim ?? dimOnlyDim }}>
+              {`Undo (${remaining}s)`}
             </span>
+            {pauseStyle === "text" && (
+              <span
+                aria-hidden="true"
+                data-testid={testId ? `${testId}-paused-pip` : undefined}
+                style={{ marginLeft: 6, opacity: 0.7, fontSize: "0.85em" }}
+              >
+                · paused
+              </span>
+            )}
+            {pauseStyle === "glyph" && (
+              <span
+                aria-hidden="true"
+                data-testid={testId ? `${testId}-paused-glyph` : undefined}
+                style={{ marginLeft: 6, opacity: 0.7, fontSize: "0.9em" }}
+              >
+                ⏸
+              </span>
+            )}
           </>
         ) : (
           `Undo (${remaining}s)`

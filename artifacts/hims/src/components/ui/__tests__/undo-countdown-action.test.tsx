@@ -4,7 +4,9 @@ import * as ToastPrimitives from "@radix-ui/react-toast";
 import {
   UndoCountdownAction,
   UNDO_COUNTDOWN_SECONDS,
+  UNDO_PAUSE_STYLE_STORAGE_KEY,
   UNDO_TOAST_DISMISS_MS,
+  setUndoPauseStyle,
 } from "../undo-countdown-action";
 
 function renderCountdown(opts: {
@@ -62,6 +64,14 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  // Reset the Task #1445 pause-style preference between tests so the
+  // default-style suite above never sees a leaked "glyph"/"dim-only"
+  // selection from the suite below (or vice versa).
+  try {
+    window.localStorage.removeItem(UNDO_PAUSE_STYLE_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
 });
 
 describe("UndoCountdownAction", () => {
@@ -535,6 +545,122 @@ describe("UndoCountdownAction", () => {
     expect(
       screen.getByTestId("undo-countdown-pause-live").textContent,
     ).toBe("");
+  });
+
+  // Task #1445 — admins can pick a calmer pause indicator. The default
+  // ("text") keeps the inline "· paused" pip — already pinned by the
+  // tests above. These cover the two alternative styles plus the live-
+  // update contract when the preference flips while a toast is open.
+  it("renders a single ⏸ glyph instead of the inline word when the 'glyph' style is selected", () => {
+    setUndoPauseStyle("glyph");
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    expect(btn.getAttribute("data-paused")).toBe("true");
+    expect(btn.getAttribute("data-pause-style")).toBe("glyph");
+    // The pip is suppressed; the glyph takes its place. Both are
+    // aria-hidden — the polite live region carries the SR cue.
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    const glyph = screen.getByTestId("undo-countdown-paused-glyph");
+    expect(glyph.textContent).toBe("⏸");
+    expect(glyph.getAttribute("aria-hidden")).toBe("true");
+    expect(btn.textContent).toBe("Undo (5s)⏸");
+    // SR announcement is unchanged across styles — that's the whole
+    // point of this preference.
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("Undo countdown paused");
+  });
+
+  it("suppresses both the inline pip and the glyph when the 'dim-only' style is selected", () => {
+    setUndoPauseStyle("dim-only");
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    expect(btn.getAttribute("data-paused")).toBe("true");
+    expect(btn.getAttribute("data-pause-style")).toBe("dim-only");
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    expect(screen.queryByTestId("undo-countdown-paused-glyph")).toBeNull();
+    // Only the countdown text — no trailing inline cue at all.
+    expect(btn.textContent).toBe("Undo (5s)");
+    // SR announcement is still emitted so the held state is never
+    // silent for assistive tech even when the visible cue is just dim.
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("Undo countdown paused");
+  });
+
+  it("falls back to the default 'text' style when storage holds an unknown value", () => {
+    // Defends against a future stale value (renamed option, bug in
+    // settings UI, manual localStorage edit) silently disabling the
+    // held cue. Unknown values must coerce to the documented default.
+    window.localStorage.setItem(UNDO_PAUSE_STYLE_STORAGE_KEY, "rainbow");
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    expect(btn.getAttribute("data-pause-style")).toBe("text");
+    expect(btn.textContent).toBe("Undo (5s)· paused");
+  });
+
+  it("updates an open toast live when the admin changes the pause style in another tab", () => {
+    // Settings page lives on the same tab as the toast (same-tab
+    // updates use our custom event), but admins also commonly keep
+    // Settings open in a second tab. The hook listens to the native
+    // `storage` event so the open toast picks up the change without
+    // requiring a page reload.
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    expect(btn.textContent).toBe("Undo (5s)· paused");
+    act(() => {
+      window.localStorage.setItem(UNDO_PAUSE_STYLE_STORAGE_KEY, "glyph");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: UNDO_PAUSE_STYLE_STORAGE_KEY,
+          newValue: "glyph",
+        }),
+      );
+    });
+    expect(btn.textContent).toBe("Undo (5s)⏸");
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    expect(
+      screen.getByTestId("undo-countdown-paused-glyph"),
+    ).not.toBeNull();
+  });
+
+  it("updates an open toast live when the admin changes the pause style in the same tab", () => {
+    // Same-tab update path — Settings page calls setUndoPauseStyle()
+    // which dispatches our custom event. The open toast must reflect
+    // the change immediately (no reload, no remount).
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    expect(btn.textContent).toBe("Undo (5s)· paused");
+    act(() => {
+      setUndoPauseStyle("dim-only");
+    });
+    expect(btn.textContent).toBe("Undo (5s)");
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    expect(screen.queryByTestId("undo-countdown-paused-glyph")).toBeNull();
+    // Held state must remain machine-readable for tests / styling
+    // hooks even when the inline cue is suppressed.
+    expect(btn.getAttribute("data-paused")).toBe("true");
+    expect(btn.getAttribute("data-pause-style")).toBe("dim-only");
   });
 
   it("exports recovery-window constants so callers cannot pick mismatched values", () => {
