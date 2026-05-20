@@ -18,6 +18,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const upsertAdminAlertMock = vi.fn(async (_input: unknown) => {});
 const resolveAdminAlertMock = vi.fn(async (_code: string) => true);
 const dbExecuteMock = vi.fn(async (_q: unknown) => ({ rows: [] as unknown[] }));
+const isEmailConfiguredMock = vi.fn(() => false);
+const sendMailMock = vi.fn(async (_msg: unknown) => true);
+const getAdminEmailsForOrgMock = vi.fn(async (_orgId: number | null) => [] as string[]);
+const getDigestExtraRecipientsMock = vi.fn(async () => [] as string[]);
+const getDigestExcludedRecipientsMock = vi.fn(async () => [] as string[]);
 
 vi.mock("@workspace/db", () => ({
   db: {
@@ -30,6 +35,17 @@ vi.mock("../services/admin-alerts", () => ({
   resolveAdminAlert: (code: string) => resolveAdminAlertMock(code),
 }));
 
+vi.mock("../services/email", () => ({
+  isEmailConfigured: () => isEmailConfiguredMock(),
+  sendMail: (msg: unknown) => sendMailMock(msg),
+}));
+
+vi.mock("../services/admin-alert-digest", () => ({
+  getAdminEmailsForOrg: (orgId: number | null) => getAdminEmailsForOrgMock(orgId),
+  getDigestExtraRecipients: () => getDigestExtraRecipientsMock(),
+  getDigestExcludedRecipients: () => getDigestExcludedRecipientsMock(),
+}));
+
 beforeEach(() => {
   upsertAdminAlertMock.mockReset();
   upsertAdminAlertMock.mockResolvedValue(undefined as unknown as void);
@@ -39,6 +55,16 @@ beforeEach(() => {
   resolveAdminAlertMock.mockResolvedValue(true);
   dbExecuteMock.mockReset();
   dbExecuteMock.mockResolvedValue({ rows: [] });
+  isEmailConfiguredMock.mockReset();
+  isEmailConfiguredMock.mockReturnValue(false);
+  sendMailMock.mockReset();
+  sendMailMock.mockResolvedValue(true);
+  getAdminEmailsForOrgMock.mockReset();
+  getAdminEmailsForOrgMock.mockResolvedValue([]);
+  getDigestExtraRecipientsMock.mockReset();
+  getDigestExtraRecipientsMock.mockResolvedValue([]);
+  getDigestExcludedRecipientsMock.mockReset();
+  getDigestExcludedRecipientsMock.mockResolvedValue([]);
   // Clear env overrides between tests so the defaults apply unless a
   // test deliberately sets one.
   delete process.env.CRM_HEALTH_ALERT_STALE_HOURS;
@@ -411,5 +437,404 @@ describe("sweepHealthRecomputeAlerts", () => {
     expect(r.alertsResolved).toBe(0);
     expect(upsertAdminAlertMock).not.toHaveBeenCalled();
     expect(resolveAdminAlertMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Task #641 — immediate email-paging on top of the in-app admin alert.
+ *
+ * The pure transition decision (`decideEmailAction`) is exercised
+ * exhaustively first, then the higher-level `dispatchHealthAlertTransitionEmail`
+ * is exercised against mocked load/persist state + sendMail to assert the
+ * cooldown / no-recipient / failure paths produce the right side effects.
+ */
+describe("decideEmailAction", () => {
+  const baseEval = (status: "healthy" | "alerting") =>
+    ({
+      orgId: 7,
+      status,
+      reason: status === "alerting" ? "stale" : null,
+      message: "",
+      hoursSinceLastRun: 0,
+      failureRatio: 0,
+    }) as const;
+
+  it("pages immediately on the first observed alerting state (prior=null)", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({ prior: null, evaluation: baseEval("alerting") }),
+    ).toBe("send_alert");
+  });
+
+  it("does NOT send a recovery email when there was never a prior alert", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({ prior: null, evaluation: baseEval("healthy") }),
+    ).toBe("noop");
+  });
+
+  it("pages on the healthy → alerting transition", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({
+        prior: {
+          orgId: 7,
+          state: "healthy",
+          lastReason: null,
+          lastAlertSentAt: null,
+          lastRecoverySentAt: null,
+        },
+        evaluation: baseEval("alerting"),
+      }),
+    ).toBe("send_alert");
+  });
+
+  it("suppresses repeat emails while alerting is sustained (cooldown)", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({
+        prior: {
+          orgId: 7,
+          state: "alerting",
+          lastReason: "stale",
+          lastAlertSentAt: "2026-04-27T05:00:00.000Z",
+          lastRecoverySentAt: null,
+        },
+        evaluation: baseEval("alerting"),
+      }),
+    ).toBe("noop");
+  });
+
+  it("sends a recovery email on the alerting → healthy transition", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({
+        prior: {
+          orgId: 7,
+          state: "alerting",
+          lastReason: "stale",
+          lastAlertSentAt: "2026-04-27T05:00:00.000Z",
+          lastRecoverySentAt: null,
+        },
+        evaluation: baseEval("healthy"),
+      }),
+    ).toBe("send_recovery");
+  });
+
+  it("does nothing on healthy → healthy", async () => {
+    const { decideEmailAction } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    expect(
+      decideEmailAction({
+        prior: {
+          orgId: 7,
+          state: "healthy",
+          lastReason: null,
+          lastAlertSentAt: null,
+          lastRecoverySentAt: "2026-04-27T05:00:00.000Z",
+        },
+        evaluation: baseEval("healthy"),
+      }),
+    ).toBe("noop");
+  });
+});
+
+describe("dispatchHealthAlertTransitionEmail", () => {
+  const NOW = new Date("2026-04-28T05:00:00.000Z");
+  const thresholds = { staleHours: 26, failureRatio: 0.25 };
+  const alertingEval = {
+    orgId: 7,
+    status: "alerting" as const,
+    reason: "stale" as const,
+    message: "stale msg",
+    hoursSinceLastRun: 30,
+    failureRatio: 0,
+  };
+  const healthyEval = {
+    orgId: 7,
+    status: "healthy" as const,
+    reason: null,
+    message: "ok",
+    hoursSinceLastRun: 1,
+    failureRatio: 0,
+  };
+
+  /**
+   * Drive the in-module `loadEmailState` SELECT by faking the rows it
+   * sees on disk for org 7. All other db.execute calls (CREATE TABLE,
+   * INSERT ... ON CONFLICT) resolve as empty no-ops by default.
+   */
+  function setPersistedState(
+    state: { state: "healthy" | "alerting"; last_reason: string | null } | null,
+  ) {
+    dbExecuteMock.mockImplementation(async (q: unknown) => {
+      const text = String(
+        (q as { queryChunks?: Array<{ value?: string[] }> }).queryChunks
+          ?.map((c) => (c && Array.isArray(c.value) ? c.value.join("") : ""))
+          .join("") ?? "",
+      );
+      if (text.includes("FROM crm_health_recompute_alert_email_state")) {
+        if (!state) return { rows: [] };
+        return {
+          rows: [
+            {
+              org_id: 7,
+              state: state.state,
+              last_reason: state.last_reason,
+              last_alert_sent_at: null,
+              last_recovery_sent_at: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+  }
+
+  it("fails closed (noop) when SMTP is not configured", async () => {
+    isEmailConfiguredMock.mockReturnValue(false);
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+    expect(r.action).toBe("noop");
+    expect(r.reason).toBe("email_not_configured");
+    expect(sendMailMock).not.toHaveBeenCalled();
+    expect(getAdminEmailsForOrgMock).not.toHaveBeenCalled();
+  });
+
+  it("sends an alert email to org admins + extra recipients on first incident", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState(null);
+    getAdminEmailsForOrgMock.mockResolvedValue(["admin@example.com"]);
+    getDigestExtraRecipientsMock.mockResolvedValue(["ops@example.com"]);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("send_alert");
+    expect(r.reason).toBeUndefined();
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+    const msg = sendMailMock.mock.calls[0][0] as {
+      to: string[];
+      subject: string;
+      text: string;
+    };
+    expect(msg.to).toEqual(["admin@example.com", "ops@example.com"]);
+    expect(msg.subject).toMatch(/stalled/);
+    expect(msg.text).toContain("stale msg");
+  });
+
+  it("suppresses repeat emails while the alert is sustained (cooldown)", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState({ state: "alerting", last_reason: "stale" });
+    getAdminEmailsForOrgMock.mockResolvedValue(["admin@example.com"]);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("noop");
+    expect(r.reason).toBe("cooldown_active_alert");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  it("sends a recovery email when an alerting org swings back to healthy", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState({ state: "alerting", last_reason: "stale" });
+    getAdminEmailsForOrgMock.mockResolvedValue(["admin@example.com"]);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      healthyEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("send_recovery");
+    expect(r.reason).toBeUndefined();
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+    const msg = sendMailMock.mock.calls[0][0] as { subject: string };
+    expect(msg.subject).toMatch(/recovered/i);
+  });
+
+  it("does not send a recovery when the org has no prior alert state on record", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState(null);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      healthyEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("noop");
+    expect(r.reason).toBe("no_prior_to_recover");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  it("reports send_failed and does NOT persist state when sendMail returns false (so next sweep retries)", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState(null);
+    getAdminEmailsForOrgMock.mockResolvedValue(["admin@example.com"]);
+    sendMailMock.mockResolvedValue(false);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("send_alert");
+    expect(r.reason).toBe("send_failed");
+    // No INSERT into the state table should have been issued — the call
+    // count after sendMail returns false should be: ensureTable + load.
+    const insertCalls = dbExecuteMock.mock.calls.filter((c) => {
+      const text = String(
+        (c[0] as { queryChunks?: Array<{ value?: string[] }> }).queryChunks
+          ?.map((ch) => (ch && Array.isArray(ch.value) ? ch.value.join("") : ""))
+          .join("") ?? "",
+      );
+      return text.includes(
+        "INSERT INTO crm_health_recompute_alert_email_state",
+      );
+    });
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it("strips addresses on the digest exclusion list (opt-out) from the final recipients", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState(null);
+    getAdminEmailsForOrgMock.mockResolvedValue([
+      "admin@example.com",
+      "Optout@Example.com",
+    ]);
+    getDigestExtraRecipientsMock.mockResolvedValue(["ops@example.com"]);
+    // Case-insensitive match — admin "Optout@Example.com" is on the
+    // opt-out list as "optout@example.com" and must be dropped.
+    getDigestExcludedRecipientsMock.mockResolvedValue(["optout@example.com"]);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("send_alert");
+    expect(r.reason).toBeUndefined();
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+    const msg = sendMailMock.mock.calls[0][0] as { to: string[] };
+    expect(msg.to).toEqual(["admin@example.com", "ops@example.com"]);
+    expect(msg.to).not.toContain("Optout@Example.com");
+  });
+
+  it("reports no_recipients when both admins and extras are empty", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    setPersistedState(null);
+    getAdminEmailsForOrgMock.mockResolvedValue([]);
+    getDigestExtraRecipientsMock.mockResolvedValue([]);
+
+    const { dispatchHealthAlertTransitionEmail } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await dispatchHealthAlertTransitionEmail(
+      alertingEval,
+      thresholds,
+      NOW,
+    );
+
+    expect(r.action).toBe("send_alert");
+    expect(r.reason).toBe("no_recipients");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("sweepHealthRecomputeAlerts email integration", () => {
+  const NOW = new Date("2026-04-28T05:00:00.000Z");
+
+  it("counts emailsSent and recoveryEmailsSent alongside in-app alert counts", async () => {
+    isEmailConfiguredMock.mockReturnValue(true);
+    getAdminEmailsForOrgMock.mockResolvedValue(["admin@example.com"]);
+
+    // Two orgs: org 7 alerting (no prior state -> send_alert),
+    // org 8 healthy (no prior state -> noop).
+    const runs = [
+      {
+        org_id: 7,
+        completed_at: new Date(
+          NOW.getTime() - 30 * 60 * 60 * 1000,
+        ).toISOString(),
+        ok_count: 50,
+        failed_count: 0,
+        total_count: 50,
+      },
+      {
+        org_id: 8,
+        completed_at: new Date(NOW.getTime() - 1 * 60 * 60 * 1000).toISOString(),
+        ok_count: 50,
+        failed_count: 0,
+        total_count: 50,
+      },
+    ];
+
+    dbExecuteMock.mockImplementation(async (q: unknown) => {
+      const text = String(
+        (q as { queryChunks?: Array<{ value?: string[] }> }).queryChunks
+          ?.map((c) => (c && Array.isArray(c.value) ? c.value.join("") : ""))
+          .join("") ?? "",
+      );
+      if (text.includes("FROM crm_health_recompute_runs")) {
+        return { rows: runs };
+      }
+      // No persisted email state for either org.
+      return { rows: [] };
+    });
+
+    const { sweepHealthRecomputeAlerts } = await import(
+      "../services/crm/healthRecomputeAlerts"
+    );
+    const r = await sweepHealthRecomputeAlerts(NOW);
+
+    expect(r.alertsRaised).toBe(1);
+    expect(r.emailsSent).toBe(1);
+    expect(r.recoveryEmailsSent).toBe(0);
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
   });
 });

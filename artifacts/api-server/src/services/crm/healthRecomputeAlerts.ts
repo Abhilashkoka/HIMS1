@@ -46,6 +46,12 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
+import { isEmailConfigured, sendMail } from "../email";
+import {
+  getAdminEmailsForOrg,
+  getDigestExcludedRecipients,
+  getDigestExtraRecipients,
+} from "../admin-alert-digest";
 
 /**
  * Default thresholds. Both can be overridden via env so on-call can dial
@@ -370,6 +376,381 @@ export interface SweepResult {
   evaluations: EvaluationResult[];
   alertsRaised: number;
   alertsResolved: number;
+  /** Transition emails dispatched (healthy → alerting). */
+  emailsSent: number;
+  /** Recovery emails dispatched (alerting → healthy). */
+  recoveryEmailsSent: number;
+}
+
+/**
+ * Per-org email transition state for the health-recompute alert.
+ *
+ * Used purely to suppress repeat emails while an org's alert is
+ * sustained — the in-app admin alert (`admin_alerts` row) already
+ * tracks first-raised vs last-seen and is fine to keep upserting on
+ * every sweep, but firing an email to every org admin on every
+ * 60-second sweep tick would page on-call into the ground.
+ *
+ * One row per org, lazily created. Transitions detected by comparing
+ * the persisted `state` against the latest evaluation.
+ */
+let emailStateTableReady: Promise<void> | null = null;
+
+function ensureEmailStateTable(): Promise<void> {
+  if (!emailStateTableReady) {
+    emailStateTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS crm_health_recompute_alert_email_state (
+          org_id                 INTEGER PRIMARY KEY,
+          state                  TEXT NOT NULL DEFAULT 'healthy',
+          state_since            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_reason            TEXT,
+          last_alert_sent_at     TIMESTAMPTZ,
+          last_recovery_sent_at  TIMESTAMPTZ,
+          updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+    })().catch((err) => {
+      emailStateTableReady = null;
+      throw err;
+    });
+  }
+  return emailStateTableReady;
+}
+
+export interface HealthAlertEmailState {
+  orgId: number;
+  state: "healthy" | "alerting";
+  lastReason: AlertReason | null;
+  lastAlertSentAt: string | null;
+  lastRecoverySentAt: string | null;
+}
+
+interface EmailStateRowDb {
+  org_id: number | string;
+  state: string;
+  last_reason: string | null;
+  last_alert_sent_at: string | Date | null;
+  last_recovery_sent_at: string | Date | null;
+}
+
+async function loadEmailState(
+  orgId: number,
+): Promise<HealthAlertEmailState | null> {
+  await ensureEmailStateTable();
+  const r = await db.execute(sql`
+    SELECT org_id, state, last_reason, last_alert_sent_at, last_recovery_sent_at
+      FROM crm_health_recompute_alert_email_state
+     WHERE org_id = ${orgId}
+  `);
+  const rows = (r as unknown as { rows: EmailStateRowDb[] }).rows ?? [];
+  const row = rows[0];
+  if (!row) return null;
+  const iso = (v: string | Date | null): string | null =>
+    v === null ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  const state = row.state === "alerting" ? "alerting" : "healthy";
+  const lastReason: AlertReason | null =
+    row.last_reason === "stale" || row.last_reason === "high_failure_rate"
+      ? row.last_reason
+      : null;
+  return {
+    orgId: Number(row.org_id),
+    state,
+    lastReason,
+    lastAlertSentAt: iso(row.last_alert_sent_at),
+    lastRecoverySentAt: iso(row.last_recovery_sent_at),
+  };
+}
+
+async function persistEmailState(input: {
+  orgId: number;
+  state: "healthy" | "alerting";
+  reason: AlertReason | null;
+  alertSentAt: Date | null;
+  recoverySentAt: Date | null;
+  now: Date;
+}): Promise<void> {
+  await ensureEmailStateTable();
+  await db.execute(sql`
+    INSERT INTO crm_health_recompute_alert_email_state
+      (org_id, state, state_since, last_reason,
+       last_alert_sent_at, last_recovery_sent_at, updated_at)
+    VALUES
+      (${input.orgId}, ${input.state}, ${input.now.toISOString()}::timestamptz,
+       ${input.reason},
+       ${input.alertSentAt ? input.alertSentAt.toISOString() : null}::timestamptz,
+       ${input.recoverySentAt ? input.recoverySentAt.toISOString() : null}::timestamptz,
+       ${input.now.toISOString()}::timestamptz)
+    ON CONFLICT (org_id) DO UPDATE SET
+      state                 = EXCLUDED.state,
+      last_reason           = EXCLUDED.last_reason,
+      state_since           = CASE
+        WHEN crm_health_recompute_alert_email_state.state = EXCLUDED.state
+          THEN crm_health_recompute_alert_email_state.state_since
+        ELSE EXCLUDED.state_since
+      END,
+      last_alert_sent_at    = COALESCE(EXCLUDED.last_alert_sent_at,
+                                       crm_health_recompute_alert_email_state.last_alert_sent_at),
+      last_recovery_sent_at = COALESCE(EXCLUDED.last_recovery_sent_at,
+                                       crm_health_recompute_alert_email_state.last_recovery_sent_at),
+      updated_at            = EXCLUDED.updated_at
+  `);
+}
+
+export type EmailAction = "send_alert" | "send_recovery" | "noop";
+
+/**
+ * Pure decision function for the email transition gate. Exposed for
+ * unit tests so we can pin every branch of the state machine without
+ * touching the database / SMTP layer:
+ *
+ *   prior=healthy  + eval=alerting  → send_alert
+ *   prior=alerting + eval=healthy   → send_recovery
+ *   prior=alerting + eval=alerting  → noop (cooldown — already paged)
+ *   prior=healthy  + eval=healthy   → noop (nothing to say)
+ *   prior=null     + eval=healthy   → noop (no first-run spam)
+ *   prior=null     + eval=alerting  → send_alert (genuine first incident)
+ *
+ * `prior=null` means we have never tracked this org before. We must
+ * still page on an alerting first observation — that's exactly the
+ * "scheduler died on day one" case the task is trying to surface.
+ */
+export function decideEmailAction(input: {
+  prior: HealthAlertEmailState | null;
+  evaluation: EvaluationResult;
+}): EmailAction {
+  const prior = input.prior?.state ?? "healthy";
+  const next = input.evaluation.status;
+  if (prior === "healthy" && next === "alerting") return "send_alert";
+  if (prior === "alerting" && next === "healthy") return "send_recovery";
+  return "noop";
+}
+
+export interface HealthAlertEmailRender {
+  subject: string;
+  text: string;
+  html: string;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function renderHealthAlertEmail(
+  evaluation: EvaluationResult,
+  thresholds: { staleHours: number; failureRatio: number },
+): HealthAlertEmailRender {
+  const reasonLabel =
+    evaluation.reason === "stale"
+      ? "Nightly recompute has stalled"
+      : "Nightly recompute has elevated failures";
+  const subject = `[HIMS] CRM health-score recompute alert — ${reasonLabel} (org ${evaluation.orgId})`;
+  const hours =
+    evaluation.hoursSinceLastRun === null
+      ? "(unknown)"
+      : `${evaluation.hoursSinceLastRun.toFixed(1)}h`;
+  const ratio =
+    evaluation.failureRatio === null
+      ? "(unknown)"
+      : `${(evaluation.failureRatio * 100).toFixed(1)}%`;
+  const text = [
+    `CRM health-score nightly recompute alert for org ${evaluation.orgId}.`,
+    ``,
+    evaluation.message,
+    ``,
+    `Hours since last scheduled run: ${hours}`,
+    `Latest run failure ratio:       ${ratio}`,
+    `Thresholds: stale > ${thresholds.staleHours}h, failure ratio > ${(thresholds.failureRatio * 100).toFixed(1)}%`,
+    ``,
+    `Open the CRM reports page to investigate: /crm/reports`,
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
+    <h2 style="margin:0 0 8px 0;font-size:18px;color:#B91C1C">CRM health-score recompute alert</h2>
+    <p style="margin:0 0 12px 0">${escapeHtml(evaluation.message)}</p>
+    <table style="border-collapse:collapse;width:100%;max-width:520px">
+      <tr><td style="padding:4px 8px;color:#6B7280">Org</td><td style="padding:4px 8px;font-weight:600">${evaluation.orgId}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Alert reason</td><td style="padding:4px 8px;font-weight:600">${escapeHtml(reasonLabel)}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Hours since last run</td><td style="padding:4px 8px">${escapeHtml(hours)}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Latest failure ratio</td><td style="padding:4px 8px">${escapeHtml(ratio)}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Stale threshold</td><td style="padding:4px 8px">&gt; ${thresholds.staleHours}h</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Failure-ratio threshold</td><td style="padding:4px 8px">&gt; ${(thresholds.failureRatio * 100).toFixed(1)}%</td></tr>
+    </table>
+    <p style="margin-top:16px"><a href="/crm/reports" style="color:#2563EB">Open the CRM reports page &rarr;</a></p>
+    <p style="color:#9CA3AF;font-size:11px;margin-top:24px">
+      You are receiving this because you are an org admin for this tenant. Configure additional recipients in Administration &rsaquo; Admin alert digest settings.
+    </p>
+  </div>`;
+  return { subject, text, html };
+}
+
+export function renderHealthRecoveryEmail(
+  evaluation: EvaluationResult,
+  recoveredAt: Date,
+): HealthAlertEmailRender {
+  const subject = `[HIMS] CRM health-score recompute recovered (org ${evaluation.orgId})`;
+  const ts = recoveredAt.toISOString();
+  const text = [
+    `CRM health-score nightly recompute for org ${evaluation.orgId} has recovered.`,
+    ``,
+    `A healthy run was observed at ${ts} after a previous alert.`,
+    ``,
+    `Open the CRM reports page: /crm/reports`,
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
+    <h2 style="margin:0 0 8px 0;font-size:18px;color:#047857">CRM health-score recompute recovered</h2>
+    <p style="margin:0 0 12px 0">Org ${evaluation.orgId} just observed a healthy nightly recompute at ${escapeHtml(ts)} after a previous alert.</p>
+    <p style="margin-top:16px"><a href="/crm/reports" style="color:#2563EB">Open the CRM reports page &rarr;</a></p>
+  </div>`;
+  return { subject, text, html };
+}
+
+export interface DispatchEmailResult {
+  action: EmailAction;
+  /** Reason we did not send when action=noop. */
+  reason?:
+    | "email_not_configured"
+    | "no_recipients"
+    | "cooldown_active_alert"
+    | "no_prior_to_recover"
+    | "no_change"
+    | "send_failed";
+  recipients?: string[];
+}
+
+/**
+ * Drive the per-org email side of the sweep. Loads the persisted email
+ * state, decides what (if any) email to send, sends it, and persists
+ * the new state. Always safe to call — fail-closes when SMTP is not
+ * configured and never throws into the calling sweep.
+ *
+ * The cooldown is naturally provided by the persisted state: once a
+ * transition has been recorded, every subsequent call with the same
+ * status is a `noop`. The alert state only resets when a healthy run
+ * is observed, which itself produces a recovery email.
+ */
+export async function dispatchHealthAlertTransitionEmail(
+  evaluation: EvaluationResult,
+  thresholds: { staleHours: number; failureRatio: number },
+  now: Date = new Date(),
+): Promise<DispatchEmailResult> {
+  // Fail-closed when no SMTP is configured. We deliberately skip even
+  // the state lookup in this case so dev / test environments don't
+  // accumulate phantom transitions that would suddenly trigger a fat
+  // backlog of "recovered" emails the day SMTP is enabled.
+  if (!isEmailConfigured()) {
+    return { action: "noop", reason: "email_not_configured" };
+  }
+
+  let prior: HealthAlertEmailState | null = null;
+  try {
+    prior = await loadEmailState(evaluation.orgId);
+  } catch (err) {
+    console.error(
+      `[CRM HealthAlerts] failed to load email state for org ${evaluation.orgId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return { action: "noop", reason: "send_failed" };
+  }
+
+  const action = decideEmailAction({ prior, evaluation });
+  if (action === "noop") {
+    return {
+      action,
+      reason:
+        prior?.state === "alerting" && evaluation.status === "alerting"
+          ? "cooldown_active_alert"
+          : prior === null && evaluation.status === "healthy"
+            ? "no_prior_to_recover"
+            : "no_change",
+    };
+  }
+
+  let recipients: string[] = [];
+  try {
+    const [admins, extras, excluded] = await Promise.all([
+      getAdminEmailsForOrg(evaluation.orgId),
+      getDigestExtraRecipients(),
+      getDigestExcludedRecipients(),
+    ]);
+    // Honor the platform-wide opt-out list: addresses on the exclusion
+    // list have asked not to receive digest-style operational mail, and
+    // the finance-override / webhook-rescue paging both already filter
+    // through the same list, so we do too.
+    const excludedLower = new Set(excluded.map((e) => e.toLowerCase()));
+    recipients = [...new Set([...admins, ...extras])]
+      .filter((r) => !excludedLower.has(r.toLowerCase()))
+      .sort();
+  } catch (err) {
+    console.error(
+      `[CRM HealthAlerts] failed to resolve recipients for org ${evaluation.orgId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return { action, reason: "send_failed" };
+  }
+
+  if (recipients.length === 0) {
+    // Still persist the state — otherwise the recovery email would
+    // never fire either (we'd be stuck reporting "no_prior_to_recover").
+    try {
+      await persistEmailState({
+        orgId: evaluation.orgId,
+        state: evaluation.status,
+        reason: evaluation.reason,
+        alertSentAt: null,
+        recoverySentAt: null,
+        now,
+      });
+    } catch {
+      // Best-effort.
+    }
+    return { action, reason: "no_recipients", recipients: [] };
+  }
+
+  const { subject, text, html } =
+    action === "send_alert"
+      ? renderHealthAlertEmail(evaluation, thresholds)
+      : renderHealthRecoveryEmail(evaluation, now);
+
+  let ok = false;
+  try {
+    ok = await sendMail({ to: recipients, subject, text, html });
+  } catch (err) {
+    console.error(
+      `[CRM HealthAlerts] sendMail threw for org ${evaluation.orgId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    ok = false;
+  }
+
+  if (!ok) {
+    // Do NOT persist a new state on a send failure — we want the next
+    // sweep to retry the same transition rather than silently swallow
+    // a missed page.
+    return { action, reason: "send_failed", recipients };
+  }
+
+  try {
+    await persistEmailState({
+      orgId: evaluation.orgId,
+      state: evaluation.status,
+      reason: evaluation.reason,
+      alertSentAt: action === "send_alert" ? now : null,
+      recoverySentAt: action === "send_recovery" ? now : null,
+      now,
+    });
+  } catch (err) {
+    console.error(
+      `[CRM HealthAlerts] failed to persist email state for org ${evaluation.orgId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
+  return { action, recipients };
 }
 
 interface LatestRunRow {
@@ -468,6 +849,8 @@ export async function sweepHealthRecomputeAlerts(
   const evaluations: EvaluationResult[] = [];
   let alertsRaised = 0;
   let alertsResolved = 0;
+  let emailsSent = 0;
+  let recoveryEmailsSent = 0;
 
   for (const run of latestPerOrg) {
     const override = overrides.get(run.orgId) ?? {
@@ -485,6 +868,34 @@ export async function sweepHealthRecomputeAlerts(
       failureRatio,
     });
     evaluations.push(result);
+
+    // Dispatch the per-incident email (transition-gated; cooldown is
+    // provided by the persisted state). This runs BEFORE the admin-alert
+    // upsert/resolve so an email send-failure path can be retried on
+    // the next sweep without having to also re-flip the in-app alert.
+    try {
+      const dispatch = await dispatchHealthAlertTransitionEmail(
+        result,
+        { staleHours, failureRatio },
+        now,
+      );
+      if (dispatch.action === "send_alert" && dispatch.reason === undefined) {
+        emailsSent += 1;
+      } else if (
+        dispatch.action === "send_recovery" &&
+        dispatch.reason === undefined
+      ) {
+        recoveryEmailsSent += 1;
+      }
+    } catch (err) {
+      // Defence in depth — dispatchHealthAlertTransitionEmail already
+      // catches its own errors, but a stray throw must never crash the
+      // sweep.
+      console.error(
+        `[CRM HealthAlerts] email dispatch threw for org ${run.orgId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
 
     const code = alertCodeForOrg(run.orgId);
     if (result.status === "alerting") {
@@ -529,5 +940,11 @@ export async function sweepHealthRecomputeAlerts(
     }
   }
 
-  return { evaluations, alertsRaised, alertsResolved };
+  return {
+    evaluations,
+    alertsRaised,
+    alertsResolved,
+    emailsSent,
+    recoveryEmailsSent,
+  };
 }

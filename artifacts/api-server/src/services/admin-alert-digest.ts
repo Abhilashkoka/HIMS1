@@ -463,6 +463,19 @@ export async function updateDigestSettings(
  * NOT used for org-scoped digests because that column has no org binding
  * and would leak one tenant's alert content to every legacy admin.
  */
+/**
+ * Resolve admin email recipients for an org. Public wrapper around the
+ * private `getAdminEmails` so other modules (e.g. per-incident alert
+ * emails dispatched outside the digest cadence) can reuse exactly the
+ * same role-resolution rules — keeping "who counts as an org admin"
+ * defined in one place.
+ */
+export async function getAdminEmailsForOrg(
+  orgId: number | null,
+): Promise<string[]> {
+  return getAdminEmails(orgId);
+}
+
 async function getAdminEmails(orgId: number | null = null): Promise<string[]> {
   const usersTbl = await db.execute(sql`
     SELECT 1 FROM information_schema.tables WHERE table_name='auth_users'
