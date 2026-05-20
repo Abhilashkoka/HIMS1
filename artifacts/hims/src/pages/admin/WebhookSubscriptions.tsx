@@ -57,6 +57,38 @@ import { SaveViewDialog } from "./webhook-subscriptions/SaveViewDialog";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+// Task #521 — format the elapsed-since-offline copy for the audit
+// card's "Reconnecting…" badge (added in Task #497). Admins triaging
+// an unfamiliar quiet panel can't otherwise tell a 30-second blip
+// (normal proxy churn) from a 10-minute silence (worth checking
+// proxy / network / token expiry). Hoisted to module scope so the
+// unit tests can import and pin the copy directly if needed, and so
+// it doesn't reallocate on every render of the giant component.
+//
+// Output shape, by elapsed bucket:
+//   <  60s → "offline Ns"           (e.g. "offline 14s")
+//   <  60m → "offline Nm Ss"        (e.g. "offline 2m 14s")
+//   ≥  60m → "offline Nh Mm"        (e.g. "offline 1h 5m")
+//
+// Negative or non-finite inputs are clamped to 0 so a system-clock
+// skew between the offline-since stamp and `Date.now()` can't render
+// a nonsense "offline -3s" label.
+export function formatSseOfflineFor(elapsedMs: number): string {
+  const safe = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  const totalSeconds = Math.floor(safe / 1000);
+  if (totalSeconds < 60) {
+    return `offline ${totalSeconds}s`;
+  }
+  if (totalSeconds < 3600) {
+    const m = Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return `offline ${m}m ${s}s`;
+  }
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  return `offline ${h}h ${m}m`;
+}
+
 // localStorage helpers shared by the Active subscriptions table and the
 // Recent deliveries log. Hoisted to module scope so the deliveries-log
 // useState initializers (which run synchronously on first render) can read
@@ -4685,6 +4717,38 @@ export default function WebhookSubscriptions() {
   // happens during render which is fine — the ref is only read when
   // the next interval fires, after commit.
   sseConnectedRef.current = sharedSseConnected;
+  // Task #521 — when the SSE channel drops, the "Reconnecting…" badge
+  // (Task #497) gives admins no sense of HOW LONG it's been quiet. A
+  // 30-second blip is normal proxy churn; a 10-minute silence is
+  // worth checking token expiry / network. Pin the wall-clock moment
+  // `sharedSseConnected` last flipped to false so the badge can show
+  // a live-updating "offline 2m 14s" hint.
+  const [sharedSseOfflineSince, setSharedSseOfflineSince] = useState<
+    number | null
+  >(() => (sharedSseConnected ? null : Date.now()));
+  useEffect(() => {
+    if (sharedSseConnected) {
+      setSharedSseOfflineSince(null);
+    } else {
+      // Only stamp on the falling edge — if we're already offline we
+      // must NOT keep resetting the clock to "now" on every re-render,
+      // otherwise the elapsed-time copy would freeze at 0s and the
+      // whole point of the badge is lost.
+      setSharedSseOfflineSince((prev) => prev ?? Date.now());
+    }
+  }, [sharedSseConnected]);
+  // Tick once per second while offline so the badge text re-renders.
+  // The tick state is intentionally unused except to invalidate; the
+  // formatter below reads `Date.now()` directly so we don't have to
+  // store an intermediate "elapsed ms" value.
+  const [, setSharedSseOfflineTick] = useState(0);
+  useEffect(() => {
+    if (sharedSseOfflineSince === null) return;
+    const id = window.setInterval(() => {
+      setSharedSseOfflineTick((n) => (n + 1) % 1_000_000);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sharedSseOfflineSince]);
   // Used by `presenceClockTick`-aware nodes — referencing it here keeps
   // the symbol live for the JSX below while the actual interval lives
   // inside the hook.
@@ -18756,7 +18820,32 @@ export default function WebhookSubscriptions() {
                   data-testid="badge-shared-view-history-realtime-offline"
                 >
                   <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  Reconnecting…
+                  {/* Task #521 — show admins HOW LONG the realtime
+                      channel has been silent. The elapsed-time copy
+                      lives in a separate <span> with its own testid
+                      so the unit tests can pin the formatted string
+                      against the offline-since timestamp without
+                      having to also match the wrapping "Reconnecting"
+                      label. While `sharedSseOfflineSince` is null
+                      (i.e. we're still on the initial render before
+                      the falling-edge effect has stamped it) we just
+                      render the bare "Reconnecting…" label rather
+                      than a misleading "offline 0s". */}
+                  {sharedSseOfflineSince === null ? (
+                    "Reconnecting…"
+                  ) : (
+                    <>
+                      Reconnecting (
+                      <span
+                        data-testid="text-shared-view-history-realtime-offline-elapsed"
+                      >
+                        {formatSseOfflineFor(
+                          Date.now() - sharedSseOfflineSince,
+                        )}
+                      </span>
+                      )
+                    </>
+                  )}
                 </Badge>
               )}
             </div>

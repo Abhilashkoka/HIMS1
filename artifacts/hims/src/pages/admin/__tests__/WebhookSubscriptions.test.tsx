@@ -1222,7 +1222,7 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: toastSpy, dismiss: vi.fn(), toasts: [] }),
 }));
 
-import WebhookSubscriptions from "../WebhookSubscriptions";
+import WebhookSubscriptions, { formatSseOfflineFor } from "../WebhookSubscriptions";
 
 function renderPage() {
   const qc = new QueryClient({
@@ -12419,6 +12419,185 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
         screen.getByTestId("badge-shared-view-history-realtime-offline"),
       ).toBeInTheDocument();
     });
+  });
+
+  // Task #521 — the bare "Reconnecting…" badge from Task #497 gives
+  // admins no sense of HOW LONG the realtime channel has been quiet,
+  // so triaging a quiet panel means opening dev tools to tell a 30s
+  // proxy blip from a 10m token-expiry silence. The badge now carries
+  // an elapsed-time hint of the form "offline 2m 14s" that ticks
+  // every second and resets the moment SSE re-attaches. These tests
+  // pin both the initial copy (driven by the offline-since timestamp
+  // stamped on the falling edge) and the reset on reconnect.
+  it("shows the elapsed offline time on the badge and ticks it forward", async () => {
+    // Render under real timers (the page's React Query setup and the
+    // findByTestId poll both depend on real timers to advance), then
+    // pin `Date.now()` directly via a spy so we can simulate the
+    // wall clock walking forward without having to wait whole real
+    // seconds for the per-second interval to fire.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+
+    renderPage();
+    await screen.findByTestId("card-shared-view-history");
+
+    // First render after the falling-edge effect: the offline-since
+    // stamp captured the same NOW the format call sees, so the badge
+    // should read "offline 0s".
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-shared-view-history-realtime-offline-elapsed"),
+      ).toHaveTextContent("offline 0s");
+    });
+
+    // Walk the clock forward by 134_000 ms (2m 14s). The format
+    // helper reads Date.now() on every render, so once the per-second
+    // tick interval fires the badge re-renders with the updated
+    // elapsed copy from the task's worked example. The interval runs
+    // on real time, so wait ~1.1s for it to fire at least once.
+    nowSpy.mockReturnValue(NOW + 134_000);
+    await waitFor(
+      () => {
+        expect(
+          screen.getByTestId(
+            "text-shared-view-history-realtime-offline-elapsed",
+          ),
+        ).toHaveTextContent("offline 2m 14s");
+      },
+      { timeout: 3000 },
+    );
+
+    // And one more bucket up — 3_700_000 ms lands in the ≥1h branch
+    // and should format as "offline 1h 1m", proving the helper's
+    // three bucket boundaries are wired up end-to-end through the
+    // badge.
+    nowSpy.mockReturnValue(NOW + 3_700_000);
+    await waitFor(
+      () => {
+        expect(
+          screen.getByTestId(
+            "text-shared-view-history-realtime-offline-elapsed",
+          ),
+        ).toHaveTextContent("offline 1h 1m");
+      },
+      { timeout: 3000 },
+    );
+
+    nowSpy.mockRestore();
+  });
+
+  it("resets the offline-since timer when SSE reconnects, then restamps on the next drop", async () => {
+    // This test exercises the round-trip: offline → connected (badge
+    // gone, timer cleared) → offline again (badge back, elapsed copy
+    // restarts at 0s rather than continuing from the previous gap).
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    authState.accessToken = "test-access-token";
+
+    type Listener = (e: unknown) => void;
+    const instances: FakeEventSource[] = [];
+    class FakeEventSource {
+      url: string;
+      listeners: Record<string, Listener[]> = {};
+      onerror: ((e: unknown) => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        this.url = url;
+        instances.push(this);
+      }
+      addEventListener(name: string, cb: Listener) {
+        (this.listeners[name] ??= []).push(cb);
+      }
+      removeEventListener(name: string, cb: Listener) {
+        const arr = this.listeners[name];
+        if (!arr) return;
+        const idx = arr.indexOf(cb);
+        if (idx >= 0) arr.splice(idx, 1);
+      }
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    renderPage();
+    await screen.findByTestId("card-shared-view-history");
+
+    // We're already offline on mount; the offline-since stamp
+    // captured NOW and the format call sees NOW, so the badge
+    // should read "offline 0s".
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-shared-view-history-realtime-offline-elapsed"),
+      ).toHaveTextContent("offline 0s");
+    });
+
+    // SSE comes up: the `ready` listener flips sharedSseConnected
+    // to true, the badge disappears and the offline-since stamp is
+    // cleared so the NEXT drop starts the timer from zero rather
+    // than the cumulative previous gap.
+    const sharedEsIdx = instances.findIndex((i) =>
+      i.url.includes("/saved-views/events/stream"),
+    );
+    expect(sharedEsIdx).toBeGreaterThanOrEqual(0);
+    await act(async () => {
+      const live = instances[sharedEsIdx];
+      (live.listeners["ready"] ?? []).forEach((cb) => cb({}));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("badge-shared-view-history-realtime-offline"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Jump the simulated wall clock forward by a full minute while
+    // we're connected. The offline-since stamp must NOT survive
+    // across a reconnect — so when we drop again the new elapsed
+    // copy should restart at 0s, not jump to "1m 0s" from
+    // cumulative wall-clock drift.
+    nowSpy.mockReturnValue(NOW + 65_000);
+
+    await act(async () => {
+      const live = instances[sharedEsIdx];
+      live.onerror?.({});
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-shared-view-history-realtime-offline-elapsed"),
+      ).toHaveTextContent("offline 0s");
+    });
+
+    nowSpy.mockRestore();
+  });
+});
+
+// Task #521 — pin the elapsed-time helper itself, independent of the
+// React badge wiring above. The bucket boundaries (<60s / <60m / ≥60m)
+// are the load-bearing contract for the admin-facing copy, so a unit
+// test here catches refactors that change the format string without
+// having to spin up the full page render.
+describe("formatSseOfflineFor", () => {
+  it("formats sub-minute gaps as bare seconds", () => {
+    expect(formatSseOfflineFor(0)).toBe("offline 0s");
+    expect(formatSseOfflineFor(14_000)).toBe("offline 14s");
+    expect(formatSseOfflineFor(59_999)).toBe("offline 59s");
+  });
+
+  it("formats sub-hour gaps as Nm Ss including the worked-example case from the task", () => {
+    // The task description literally calls out "Reconnecting (offline
+    // 2m 14s)" as the desired admin-facing copy.
+    expect(formatSseOfflineFor(60_000)).toBe("offline 1m 0s");
+    expect(formatSseOfflineFor(134_000)).toBe("offline 2m 14s");
+    expect(formatSseOfflineFor(3_599_000)).toBe("offline 59m 59s");
+  });
+
+  it("formats hour-plus gaps as Nh Mm and clamps weird inputs to 0s", () => {
+    expect(formatSseOfflineFor(3_600_000)).toBe("offline 1h 0m");
+    expect(formatSseOfflineFor(3_900_000)).toBe("offline 1h 5m");
+    // Negative / NaN guards: a system-clock skew between the
+    // offline-since stamp and Date.now() must not render "offline
+    // -3s" to admins.
+    expect(formatSseOfflineFor(-3_000)).toBe("offline 0s");
+    expect(formatSseOfflineFor(Number.NaN)).toBe("offline 0s");
   });
 });
 
