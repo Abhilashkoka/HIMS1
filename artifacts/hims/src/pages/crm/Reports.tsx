@@ -3,15 +3,19 @@
 // also see a small "Customer success admin" panel that can force a
 // fresh AI health-score recompute across every account in the org.
 import { useEffect, useMemo, useState } from "react";
-import { BarChart3, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
+import { BarChart3, Bell, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   useForecast,
+  useHealthAlertSettings,
   useLastBulkAccountHealth,
   useRecentBulkAccountHealthRuns,
   useRecomputeAllAccountHealth,
+  useSaveHealthAlertSettings,
 } from "@/lib/crm/hooks";
 import type { BulkRecomputeRun } from "@/lib/crm/api";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
@@ -168,6 +172,7 @@ export default function CrmReports() {
               serverNextAvailableAt={serverNextAvailableAt}
             />
           )}
+          {isAdmin && <HealthAlertThresholdsCard />}
           </div>
         </div>
       </PageBody>
@@ -504,4 +509,187 @@ export function formatRetryAfterCopy(nextAvailableAtIso: string): string {
     return `You can try again now (cooldown ended at ${wallClock}).`;
   }
   return `Try again in ${formatCountdownClock(remainingMs)} (at ${wallClock}).`;
+}
+
+/**
+ * Task #640 — Settings card that lets org admins tune the nightly
+ * health-score alert thresholds without involving engineering. Two
+ * inputs:
+ *
+ *   - "Alert when stale (hours)" — fires the per-org admin alert when
+ *     the last *scheduled* recompute is older than this many hours.
+ *     Stored in `crm_health_alert_settings.stale_hours`.
+ *   - "Alert above failure %" — fires when failed/total of the latest
+ *     scheduled run exceeds this percentage. Stored as an integer
+ *     percent so the input round-trips losslessly.
+ *
+ * Blank inputs clear the override and fall back to the env/default.
+ * The card always shows the current *effective* value alongside the
+ * built-in default, so admins know what the sweep will use right now
+ * even before they touch anything.
+ *
+ * The PUT endpoint is admin-gated and tenant-scoped server-side; this
+ * card is only rendered for admins so non-admins never see it.
+ */
+function HealthAlertThresholdsCard() {
+  const settings = useHealthAlertSettings();
+  const save = useSaveHealthAlertSettings();
+  const { toast } = useToast();
+  const [staleHoursInput, setStaleHoursInput] = useState<string>("");
+  const [failureRatioInput, setFailureRatioInput] = useState<string>("");
+  const [hydrated, setHydrated] = useState(false);
+
+  // Hydrate the inputs from the server the first time the query lands.
+  // Blank string when no override is configured so the placeholder
+  // ("e.g. 26") is visible and a save-with-blank clears the override.
+  useEffect(() => {
+    if (!settings.data || hydrated) return;
+    const o = settings.data.override;
+    setStaleHoursInput(o.staleHours !== null ? String(o.staleHours) : "");
+    setFailureRatioInput(
+      o.failureRatioPct !== null ? String(o.failureRatioPct) : "",
+    );
+    setHydrated(true);
+  }, [settings.data, hydrated]);
+
+  function parseInput(raw: string, min: number, max: number): number | null | "invalid" {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) return "invalid";
+    if (n < min || n > max) return "invalid";
+    return n;
+  }
+
+  function handleSave() {
+    const stale = parseInput(staleHoursInput, 1, 168);
+    if (stale === "invalid") {
+      toast({
+        variant: "destructive",
+        title: "Invalid staleness threshold",
+        description: "Enter a whole number of hours between 1 and 168, or leave blank.",
+      });
+      return;
+    }
+    const ratio = parseInput(failureRatioInput, 1, 100);
+    if (ratio === "invalid") {
+      toast({
+        variant: "destructive",
+        title: "Invalid failure threshold",
+        description: "Enter a whole number between 1 and 100, or leave blank.",
+      });
+      return;
+    }
+    save.mutate(
+      { staleHours: stale, failureRatioPct: ratio },
+      {
+        onSuccess: () => {
+          toast({
+            title: "Alert thresholds saved",
+            description:
+              "The next nightly sweep will use the new values for your org.",
+          });
+        },
+        onError: (err) => {
+          toast({
+            variant: "destructive",
+            title: "Couldn't save alert thresholds",
+            description: err.body?.error ?? err.message,
+          });
+        },
+      },
+    );
+  }
+
+  const data = settings.data;
+
+  return (
+    <Card data-testid="card-health-alert-thresholds">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Bell className="h-4 w-4 text-amber-500" />
+          Alert thresholds
+        </CardTitle>
+        <CardDescription>
+          Tune when the nightly health-score job pages your admins.
+          Blank = use the default.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {settings.isLoading ? (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="text-alert-thresholds-loading"
+          >
+            Loading thresholds…
+          </p>
+        ) : settings.isError || !data ? (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="text-alert-thresholds-error"
+          >
+            Couldn't load alert thresholds.
+          </p>
+        ) : (
+          <>
+            <div className="space-y-1">
+              <Label htmlFor="alert-stale-hours" className="text-xs">
+                Alert when stale (hours)
+              </Label>
+              <Input
+                id="alert-stale-hours"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={168}
+                placeholder={`e.g. ${data.defaults.staleHours}`}
+                value={staleHoursInput}
+                onChange={(e) => setStaleHoursInput(e.target.value)}
+                data-testid="input-alert-stale-hours"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Currently {data.effective.staleHours} h
+                {data.override.staleHours === null
+                  ? ` (default ${data.defaults.staleHours} h)`
+                  : " (org override)"}
+                .
+              </p>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="alert-failure-pct" className="text-xs">
+                Alert above failure %
+              </Label>
+              <Input
+                id="alert-failure-pct"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={100}
+                placeholder={`e.g. ${data.defaults.failureRatioPct}`}
+                value={failureRatioInput}
+                onChange={(e) => setFailureRatioInput(e.target.value)}
+                data-testid="input-alert-failure-pct"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Currently {data.effective.failureRatioPct}%
+                {data.override.failureRatioPct === null
+                  ? ` (default ${data.defaults.failureRatioPct}%)`
+                  : " (org override)"}
+                .
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleSave}
+              disabled={save.isPending}
+              data-testid="button-save-alert-thresholds"
+            >
+              {save.isPending ? "Saving…" : "Save thresholds"}
+            </Button>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
 }

@@ -611,6 +611,27 @@ export const accountsApi = {
 };
 
 /**
+ * Task #640 — nightly health-score alert threshold settings for the
+ * caller's org. `override` carries the persisted per-org row (NULL on
+ * a field means "fall through to env/default"); `effective` is the
+ * resolved value the sweep will actually use; `defaults` is the
+ * built-in baseline shown as helper text under each input.
+ */
+export interface HealthAlertSettings {
+  override: { staleHours: number | null; failureRatioPct: number | null };
+  effective: { staleHours: number; failureRatioPct: number };
+  defaults: { staleHours: number; failureRatioPct: number };
+}
+
+export const healthAlertSettingsApi = {
+  get: () => get<HealthAlertSettings>(`/health/alert-settings`),
+  save: (body: {
+    staleHours: number | null;
+    failureRatioPct: number | null;
+  }) => put<HealthAlertSettings>(`/health/alert-settings`, body),
+};
+
+/**
  * Server-side shape returned by `GET /api/crm/health/recompute-all/last-run`.
  *
  * `lastRun` is null when the org has never had a bulk recompute. The UI

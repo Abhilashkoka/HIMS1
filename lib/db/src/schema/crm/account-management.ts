@@ -159,3 +159,32 @@ export const crmHealthRecomputeRunsTable = pgTable(
     ).on(t.orgId, t.triggerSource, t.completedAt),
   }),
 );
+
+/**
+ * Task #640 — Per-org overrides for the nightly health-score alert
+ * thresholds. The sweep in `healthRecomputeAlerts.ts` resolves each
+ * threshold with the precedence: per-org override (this table) → env
+ * var → built-in default. Storing the overrides per-org (rather than
+ * globally) lets a chatty tenant lift their failure-ratio ceiling
+ * without making every other org noisy too.
+ *
+ * `failureRatioPct` is stored as an integer percent (0–100) instead of
+ * a float, so the UI input ("alert above %") round-trips losslessly
+ * and admins reading the row never see `0.249999998` in the JSON.
+ */
+export const crmHealthAlertSettingsTable = pgTable(
+  "crm_health_alert_settings",
+  {
+    orgId: integer("org_id")
+      .primaryKey()
+      .references(() => authOrganizationsTable.id),
+    /** NULL → fall through to env/default. */
+    staleHours: integer("stale_hours"),
+    /** Integer percent 1..100; NULL → fall through to env/default. */
+    failureRatioPct: integer("failure_ratio_pct"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: integer("updated_by").references(() => authUsersTable.id),
+  },
+);

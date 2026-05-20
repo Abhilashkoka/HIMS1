@@ -28,6 +28,8 @@ import {
   type CrmAccount,
   type CrmAccountHealth,
   type BulkRecomputeRun,
+  type HealthAlertSettings,
+  healthAlertSettingsApi,
   type LastBulkRecompute,
   type CrmActivity,
   type CrmCampaign,
@@ -88,6 +90,7 @@ const k = {
   lastBulkRecompute: () => ["crm", "health", "last-bulk-recompute"] as const,
   recentBulkRecomputes: (limit: number) =>
     ["crm", "health", "recent-bulk-recomputes", limit] as const,
+  healthAlertSettings: () => ["crm", "health", "alert-settings"] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
 };
@@ -370,6 +373,49 @@ export function useRecentBulkAccountHealthRuns(
     queryFn: () => accountsApi.recentBulkRecomputes(limit),
     refetchInterval: 60_000,
     ...opts,
+  });
+}
+
+/**
+ * Task #640 — read the nightly health-score alert thresholds for the
+ * caller's org (per-org overrides + resolved effective values + defaults).
+ * Powers the "Alert thresholds" settings card on /crm/reports.
+ */
+export function useHealthAlertSettings(
+  opts?: Partial<UseQueryOptions<HealthAlertSettings, ApiError>>,
+) {
+  return useQuery<HealthAlertSettings, ApiError>({
+    queryKey: k.healthAlertSettings(),
+    queryFn: () => healthAlertSettingsApi.get(),
+    ...opts,
+  });
+}
+
+/**
+ * Task #640 — save per-org alert threshold overrides. Either field may
+ * be `null` to clear the override and fall back to env/default. The
+ * mutation invalidates the settings query so the card re-renders with
+ * the fresh effective + override values.
+ */
+export function useSaveHealthAlertSettings(
+  opts?: UseMutationOptions<
+    HealthAlertSettings,
+    ApiError,
+    { staleHours: number | null; failureRatioPct: number | null }
+  >,
+) {
+  const qc = useQueryClient();
+  return useMutation<
+    HealthAlertSettings,
+    ApiError,
+    { staleHours: number | null; failureRatioPct: number | null }
+  >({
+    mutationFn: (body) => healthAlertSettingsApi.save(body),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: k.healthAlertSettings() });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
   });
 }
 

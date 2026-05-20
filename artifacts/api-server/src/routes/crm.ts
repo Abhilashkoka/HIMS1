@@ -50,6 +50,14 @@ import {
 } from "../services/crm/followupDigestService";
 import { isEmailConfigured } from "../services/email";
 import {
+  getOrgAlertSettings,
+  setOrgAlertSettings,
+  resolveStaleHoursForOrg,
+  resolveFailureRatioForOrg,
+  DEFAULT_STALE_HOURS,
+  DEFAULT_FAILURE_RATIO,
+} from "../services/crm/healthRecomputeAlerts";
+import {
   BULK_RECOMPUTE_BLOCKED_MESSAGE,
   biggestSubScoreMover,
   buildPreviousSnapshotMap,
@@ -858,6 +866,138 @@ router.get(
     }
   },
 );
+
+/**
+ * GET /api/crm/health/alert-settings  (Task #640)
+ *
+ * Returns the caller-org's overrides for the nightly health-score
+ * alert thresholds (staleness window, failure-ratio ceiling) alongside
+ * the resolved effective values and the built-in defaults so the
+ * settings card on /crm/reports can render a "currently 26 h (default)"
+ * helper next to each input.
+ *
+ * Same admin gate as the bulk recompute endpoints — non-admins never
+ * see the settings card so we don't surface env-derived thresholds to
+ * them either.
+ */
+router.get(
+  "/crm/health/alert-settings",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+    try {
+      const override = await getOrgAlertSettings(orgId);
+      res.json({
+        override,
+        effective: {
+          staleHours: resolveStaleHoursForOrg(override.staleHours),
+          failureRatioPct: Math.round(
+            resolveFailureRatioForOrg(override.failureRatioPct) * 100,
+          ),
+        },
+        defaults: {
+          staleHours: DEFAULT_STALE_HOURS,
+          failureRatioPct: Math.round(DEFAULT_FAILURE_RATIO * 100),
+        },
+      });
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthAlerts] failed to load alert settings",
+      );
+      res.status(500).json({ error: "Failed to load alert settings" });
+    }
+  },
+);
+
+/**
+ * PUT /api/crm/health/alert-settings  (Task #640)
+ *
+ * Upserts the caller-org's overrides. Either field may be `null` to
+ * clear the override and fall back to env/default. Tenant-scoped via
+ * `requireUserOrgId` — no body-level org override is honoured.
+ *
+ * Validation rules:
+ *   - staleHours:       integer 1..168 (1h .. 7 days) or null
+ *   - failureRatioPct:  integer 1..100               or null
+ * Anything else returns a 400 so a fat-fingered value can't silently
+ * disable the alert.
+ */
+router.put(
+  "/crm/health/alert-settings",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+
+    const body = (req.body ?? {}) as {
+      staleHours?: unknown;
+      failureRatioPct?: unknown;
+    };
+
+    const staleHours = parseOptionalInt(body.staleHours, 1, 168);
+    if (staleHours === "invalid") {
+      res.status(400).json({
+        error: "staleHours must be an integer between 1 and 168, or null",
+        fields: { staleHours: "Must be 1..168 hours, or null to clear" },
+      });
+      return;
+    }
+    const failureRatioPct = parseOptionalInt(body.failureRatioPct, 1, 100);
+    if (failureRatioPct === "invalid") {
+      res.status(400).json({
+        error: "failureRatioPct must be an integer between 1 and 100, or null",
+        fields: { failureRatioPct: "Must be 1..100, or null to clear" },
+      });
+      return;
+    }
+
+    try {
+      const saved = await setOrgAlertSettings(orgId, {
+        staleHours,
+        failureRatioPct,
+        updatedBy: req.user?.userId ?? null,
+      });
+      res.json({
+        override: saved,
+        effective: {
+          staleHours: resolveStaleHoursForOrg(saved.staleHours),
+          failureRatioPct: Math.round(
+            resolveFailureRatioForOrg(saved.failureRatioPct) * 100,
+          ),
+        },
+        defaults: {
+          staleHours: DEFAULT_STALE_HOURS,
+          failureRatioPct: Math.round(DEFAULT_FAILURE_RATIO * 100),
+        },
+      });
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthAlerts] failed to save alert settings",
+      );
+      res.status(500).json({ error: "Failed to save alert settings" });
+    }
+  },
+);
+
+/**
+ * Parse a `number | null | undefined` body field into a clamped int or
+ * `null`. Returns "invalid" for anything else so the caller can surface
+ * a 400.
+ */
+function parseOptionalInt(
+  raw: unknown,
+  min: number,
+  max: number,
+): number | null | "invalid" {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return "invalid";
+  if (!Number.isInteger(raw)) return "invalid";
+  if (raw < min || raw > max) return "invalid";
+  return raw;
+}
 
 /**
  * GET /api/crm/customer-health

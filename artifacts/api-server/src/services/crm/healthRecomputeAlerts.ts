@@ -88,6 +88,152 @@ export function getFailureRatioThreshold(): number {
   return v;
 }
 
+/**
+ * Task #640 — Per-org override for the staleness threshold. Falls back
+ * to the env-derived value (`getStaleHours()`) when the org has not
+ * configured one. `null` from the override means "no override stored".
+ */
+export function resolveStaleHoursForOrg(override: number | null): number {
+  if (override !== null && Number.isFinite(override) && override > 0) {
+    return override;
+  }
+  return getStaleHours();
+}
+
+/**
+ * Task #640 — Per-org override for the failure-ratio threshold, stored
+ * as integer percent 1..100 on `crm_health_alert_settings`. The same
+ * (0, 1] clamp is applied so a row written through SQL with `200`
+ * doesn't disable the alert.
+ */
+export function resolveFailureRatioForOrg(overridePct: number | null): number {
+  if (overridePct !== null && Number.isFinite(overridePct) && overridePct > 0) {
+    const ratio = overridePct / 100;
+    return ratio > 1 ? 1 : ratio;
+  }
+  return getFailureRatioThreshold();
+}
+
+/**
+ * Task #640 — Per-org alert threshold overrides loaded from
+ * `crm_health_alert_settings`. NULLs in either column mean "fall
+ * through to env/default" for that one threshold.
+ */
+export interface OrgAlertOverride {
+  staleHours: number | null;
+  failureRatioPct: number | null;
+}
+
+interface OrgAlertOverrideRow {
+  org_id: number | string;
+  stale_hours: number | string | null;
+  failure_ratio_pct: number | string | null;
+}
+
+/** Ensure the per-org overrides table exists. Lazy DDL keeps the
+ *  service drop-in (matches the `admin-alerts` table pattern). */
+let overridesTableReady: Promise<void> | null = null;
+function ensureOverridesTable(): Promise<void> {
+  if (!overridesTableReady) {
+    overridesTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS crm_health_alert_settings (
+          org_id              INTEGER PRIMARY KEY,
+          stale_hours         INTEGER,
+          failure_ratio_pct   INTEGER,
+          updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_by          INTEGER
+        )
+      `);
+    })();
+  }
+  return overridesTableReady;
+}
+
+/** Bulk-load every org's overrides into a map keyed by org id. The
+ *  sweep calls this once per tick so a 50-tenant deployment still does
+ *  exactly one round-trip regardless of how many orgs have rows. */
+export async function loadAllOrgAlertOverrides(): Promise<Map<number, OrgAlertOverride>> {
+  await ensureOverridesTable();
+  const r = await db.execute(sql`
+    SELECT org_id, stale_hours, failure_ratio_pct
+      FROM crm_health_alert_settings
+  `);
+  const rows = (r as unknown as { rows: OrgAlertOverrideRow[] }).rows ?? [];
+  const out = new Map<number, OrgAlertOverride>();
+  for (const row of rows) {
+    out.set(Number(row.org_id), {
+      staleHours:
+        row.stale_hours === null || row.stale_hours === undefined
+          ? null
+          : Number(row.stale_hours),
+      failureRatioPct:
+        row.failure_ratio_pct === null || row.failure_ratio_pct === undefined
+          ? null
+          : Number(row.failure_ratio_pct),
+    });
+  }
+  return out;
+}
+
+/** Read one org's overrides (used by the GET endpoint). Returns null
+ *  for either column when no override is configured. */
+export async function getOrgAlertSettings(orgId: number): Promise<OrgAlertOverride> {
+  await ensureOverridesTable();
+  const r = await db.execute(sql`
+    SELECT stale_hours, failure_ratio_pct
+      FROM crm_health_alert_settings
+     WHERE org_id = ${orgId}
+     LIMIT 1
+  `);
+  const rows = (r as unknown as { rows: Array<{ stale_hours: number | string | null; failure_ratio_pct: number | string | null }> }).rows ?? [];
+  if (rows.length === 0) return { staleHours: null, failureRatioPct: null };
+  const row = rows[0];
+  return {
+    staleHours:
+      row.stale_hours === null || row.stale_hours === undefined
+        ? null
+        : Number(row.stale_hours),
+    failureRatioPct:
+      row.failure_ratio_pct === null || row.failure_ratio_pct === undefined
+        ? null
+        : Number(row.failure_ratio_pct),
+  };
+}
+
+export interface SetOrgAlertSettingsInput {
+  /** Positive integer hours; null clears the override. */
+  staleHours: number | null;
+  /** Integer percent 1..100; null clears the override. */
+  failureRatioPct: number | null;
+  /** Auth user id for the audit column; may be null for system writers. */
+  updatedBy: number | null;
+}
+
+/** Upsert one org's overrides. Caller is responsible for admin gating
+ *  and validation; this function only persists the row. */
+export async function setOrgAlertSettings(
+  orgId: number,
+  input: SetOrgAlertSettingsInput,
+): Promise<OrgAlertOverride> {
+  await ensureOverridesTable();
+  await db.execute(sql`
+    INSERT INTO crm_health_alert_settings
+      (org_id, stale_hours, failure_ratio_pct, updated_at, updated_by)
+    VALUES
+      (${orgId}, ${input.staleHours}, ${input.failureRatioPct}, NOW(), ${input.updatedBy})
+    ON CONFLICT (org_id) DO UPDATE SET
+      stale_hours        = EXCLUDED.stale_hours,
+      failure_ratio_pct  = EXCLUDED.failure_ratio_pct,
+      updated_at         = NOW(),
+      updated_by         = EXCLUDED.updated_by
+  `);
+  return {
+    staleHours: input.staleHours,
+    failureRatioPct: input.failureRatioPct,
+  };
+}
+
 /** Stable per-org alert code so repeat upserts hit the same row and the
  *  resolve path can target it without a separate id lookup. */
 export function alertCodeForOrg(orgId: number): string {
@@ -300,11 +446,23 @@ function buildAlertPayload(
  *     still produces an alert without depending on the broken job to
  *     run itself.
  */
+export interface SweepDeps {
+  /** Override loader — defaults to the real per-org table read. Test
+   *  hooks supply a synchronous map so they don't have to mock a
+   *  second `db.execute` call. */
+  loadOverrides?: () => Promise<Map<number, OrgAlertOverride>>;
+}
+
 export async function sweepHealthRecomputeAlerts(
   now: Date = new Date(),
+  deps: SweepDeps = {},
 ): Promise<SweepResult> {
-  const staleHours = getStaleHours();
-  const failureRatio = getFailureRatioThreshold();
+  // Task #640 — per-org overrides win over env which wins over the
+  // built-in defaults. Load every override row up-front so a 50-tenant
+  // deployment still does exactly one round-trip regardless of how
+  // many orgs have customised thresholds.
+  const loader = deps.loadOverrides ?? loadAllOrgAlertOverrides;
+  const overrides = await loader();
 
   const latestPerOrg = await loadLatestScheduledRunsPerOrg();
   const evaluations: EvaluationResult[] = [];
@@ -312,6 +470,13 @@ export async function sweepHealthRecomputeAlerts(
   let alertsResolved = 0;
 
   for (const run of latestPerOrg) {
+    const override = overrides.get(run.orgId) ?? {
+      staleHours: null,
+      failureRatioPct: null,
+    };
+    const staleHours = resolveStaleHoursForOrg(override.staleHours);
+    const failureRatio = resolveFailureRatioForOrg(override.failureRatioPct);
+
     const result = evaluateHealthRecomputeAlert({
       orgId: run.orgId,
       lastRun: run,
