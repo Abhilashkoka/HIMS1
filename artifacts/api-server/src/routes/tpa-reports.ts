@@ -1408,7 +1408,9 @@ router.get("/tpa-reports/export/csv", requireRbac("billing","billing_tpa",null,"
       return str;
     };
 
-    res.write(headers.join(",") + "\n");
+    // Prepend a UTF-8 BOM (\uFEFF) so Microsoft Excel on Windows auto-detects
+    // UTF-8 instead of CP-1252 and renders non-Latin characters correctly.
+    res.write("\uFEFF" + headers.join(",") + "\n");
 
     for (const row of result.rows) {
       const values = Object.values(row as any).map(escapeCsv);

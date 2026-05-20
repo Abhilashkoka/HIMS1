@@ -258,8 +258,10 @@ router.get("/roster/payroll-feed/export", requireAuth, requireRbac("hr","hr_duty
       r.employee_code, r.staff_name, r.period_from, r.period_to, r.total_scheduled_shifts, r.total_present_shifts, r.total_absent_days, r.total_hours_worked, r.night_shifts_count, r.night_allowance_total, r.weekend_shifts_count, r.weekend_allowance_total, r.holiday_shifts_count, r.holiday_allowance_total, r.ot_hours_total, r.ot_amount_total, r.oncall_days_count, r.oncall_standing_allowance_total, r.oncall_callout_count, r.oncall_callout_allowance_total, r.late_deduction_amount, r.absent_deduction_amount, r.gross_additional_earnings, r.gross_deductions, r.net_roster_component, r.status
     ]);
 
-    const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    res.setHeader('Content-Type', 'text/csv');
+    // Prepend a UTF-8 BOM (\uFEFF) so Microsoft Excel on Windows auto-detects
+    // UTF-8 instead of CP-1252 and renders non-Latin staff names correctly.
+    const csv = "\uFEFF" + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename=payroll_feed_${period_from}_${period_to}.csv`);
     res.send(csv);
   } catch (err: any) { res.status(500).json({ error: err.message }); }

@@ -384,8 +384,11 @@ router.get("/fraud-audit/audit-trail/export", requireRbac("billing","billing_tpa
       const csvRows = rows.map(r =>
         [r.id, r.entity_type, r.entity_id, r.action, r.field_name || "", r.old_value || "", r.new_value || "", r.user_full_name || r.user_name || "", r.ip_address || "", r.change_reason || "", r.created_at].map(csvEscape).join(",")
       );
-      const csv = [headers.map(csvEscape).join(","), ...csvRows].join("\n");
-      res.setHeader("Content-Type", "text/csv");
+      // Prepend a UTF-8 BOM (\uFEFF) so Microsoft Excel on Windows
+      // auto-detects UTF-8 instead of CP-1252 and renders non-Latin
+      // characters (Hindi/Tamil/Chinese patient + staff names) correctly.
+      const csv = "\uFEFF" + [headers.map(csvEscape).join(","), ...csvRows].join("\n");
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", "attachment; filename=audit_trail.csv");
       return res.send(csv);
     }

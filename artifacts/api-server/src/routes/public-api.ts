@@ -4747,9 +4747,10 @@ function parseCsvBody(text: string): string[][] {
   // with a BOM by default, and without this the first header cell
   // would read as "\uFEFFphrase" and fail the case-insensitive
   // `phrase` match — admins would then see their first column treated
-  // as data with confusing errors. The export route does NOT prepend
-  // a BOM, so a round-trip (export → re-import) never sees one; this
-  // is purely for files exported from a spreadsheet tool.
+  // as data with confusing errors. Task #526 made the export route
+  // prepend a BOM too (so Excel on Windows renders non-Latin phrases
+  // correctly), so this also keeps the export → re-import round-trip
+  // working without forcing admins to strip it by hand.
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   const rows: string[][] = [];
   let cur: string[] = [];
@@ -4813,8 +4814,11 @@ router.get(
       `attachment; filename="cancellation-mappings-${stamp}.csv"`,
     );
     // Header row matches the importer's expected column names so a
-    // round-trip (export → edit → re-import) just works.
-    res.write("phrase,category\n");
+    // round-trip (export → edit → re-import) just works. Prepend a UTF-8
+    // BOM (\uFEFF) so Microsoft Excel on Windows auto-detects UTF-8 and
+    // renders non-Latin phrases correctly; the importer already strips a
+    // leading BOM (see csvParse below).
+    res.write("\uFEFFphrase,category\n");
     for (const r of rows) {
       res.write(
         `${csvEscapeMappingField(r.phrase)},${csvEscapeMappingField(r.category)}\n`,
