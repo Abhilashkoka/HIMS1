@@ -731,6 +731,22 @@ export interface CrmCustomerHealthRow {
   /** Short natural-language summary from the AI service. */
   aiSummary?: string | null;
   /**
+   * Provenance of the latest snapshot (Task #578). `triggerSource` is
+   * "manual" when a rep clicked Refresh on the Account 360 health card
+   * and "scheduled" when the nightly job wrote the row. `triggeredBy`
+   * is the rep's auth_users.id on manual rows (null for scheduled),
+   * and `triggeredByName` is their display name resolved server-side
+   * (null when no manual refresh has happened or the rep no longer
+   * has a record in the org).
+   *
+   * The list endpoint also accepts `triggerSource` and `triggeredBy`
+   * as query params so customer-success reports can slice "what did
+   * the nightly run vs Priya's morning sweep produce".
+   */
+  triggerSource?: "manual" | "scheduled" | null;
+  triggeredBy?: number | null;
+  triggeredByName?: string | null;
+  /**
    * Second-most-recent snapshot — used to compute and highlight the
    * biggest sub-score delta in the inline expander. Null when the
    * account only has a single snapshot (nothing to compare against).

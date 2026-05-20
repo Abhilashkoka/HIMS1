@@ -824,6 +824,22 @@ router.get("/crm/customer-health", async (req, res) => {
   const search = String(req.query.search ?? "").trim();
   const risk = String(req.query.risk ?? "").trim();
   const grade = String(req.query.grade ?? "").trim();
+  // Task #578 — provenance filters. `triggerSource` lets CSMs slice
+  // "show me only accounts whose latest score came from the nightly
+  // scheduler" vs "…from a manual click", and `triggeredBy` lets them
+  // see which accounts a specific rep refreshed today. Both are exact
+  // matches on the latest snapshot row already in scope; we don't
+  // emit a filter when the param is blank/invalid so the default list
+  // stays unchanged.
+  const triggerSourceFilter = (() => {
+    const v = String(req.query.triggerSource ?? "").trim();
+    return v === "manual" || v === "scheduled" ? v : null;
+  })();
+  const rawTriggeredBy = Number(req.query.triggeredBy);
+  const triggeredByFilter =
+    Number.isFinite(rawTriggeredBy) && rawTriggeredBy > 0
+      ? Math.floor(rawTriggeredBy)
+      : null;
   const rawHistory = Number(req.query.historyLimit);
   const historyLimit = Number.isFinite(rawHistory) && rawHistory > 0
     ? Math.min(Math.floor(rawHistory), 60)
@@ -922,6 +938,12 @@ router.get("/crm/customer-health", async (req, res) => {
   if (visibility) filters.push(visibility);
   if (risk) filters.push(eq(crmAccountHealthScoresTable.churnRisk, risk));
   if (grade) filters.push(eq(crmAccountHealthScoresTable.scoreGrade, grade));
+  if (triggerSourceFilter) {
+    filters.push(eq(crmAccountHealthScoresTable.triggerSource, triggerSourceFilter));
+  }
+  if (triggeredByFilter !== null) {
+    filters.push(eq(crmAccountHealthScoresTable.triggeredBy, triggeredByFilter));
+  }
   if (search) {
     const cl = searchClause(search, [
       sql`${crmAccountsTable.accountName}`,
@@ -949,6 +971,11 @@ router.get("/crm/customer-health", async (req, res) => {
     when 'low' then 3
     else 4 end`;
 
+  // Aliased join to resolve the "refreshed by" rep's display name without
+  // colliding with the owner-name join. Org-scoped so a cross-tenant ID
+  // collision can't leak a name into this report.
+  const triggeredByUser = aliasedTable(authUsersTable, "triggered_by_user");
+
   const rowsQueryBase = db
     .select({
       accountId: crmAccountsTable.id,
@@ -973,6 +1000,12 @@ router.get("/crm/customer-health", async (req, res) => {
       engagementScore: crmAccountHealthScoresTable.engagementScore,
       npsScore: crmAccountHealthScoresTable.npsScore,
       aiSummary: crmAccountHealthScoresTable.aiSummary,
+      // Task #578 — provenance of the latest snapshot so customer-success
+      // reports can show "refreshed by Priya · manual" alongside each row
+      // and filter on `triggerSource` / `triggeredBy`.
+      triggerSource: crmAccountHealthScoresTable.triggerSource,
+      triggeredBy: crmAccountHealthScoresTable.triggeredBy,
+      triggeredByName: triggeredByUser.fullName,
     })
     .from(crmAccountsTable)
     .innerJoin(
@@ -982,6 +1015,10 @@ router.get("/crm/customer-health", async (req, res) => {
     .leftJoin(authUsersTable, and(
       eq(authUsersTable.id, crmAccountsTable.assignedTo),
       or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .leftJoin(triggeredByUser, and(
+      eq(triggeredByUser.id, crmAccountHealthScoresTable.triggeredBy),
+      eq(triggeredByUser.orgId, orgId),
     ))
     .$dynamic();
 
