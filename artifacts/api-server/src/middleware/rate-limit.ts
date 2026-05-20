@@ -69,6 +69,29 @@ export const crmHealthRecomputeLimiter = rateLimit({
   },
 });
 
+/**
+ * Manual "resend follow-up digest" actions from the admin readout
+ * (Task #642). Re-runs touch the SMTP transport and the digest log
+ * table, so the bucket is org-wide rather than per-user — a single
+ * admin's misclick shouldn't lock out a co-admin, but a click-storm
+ * shouldn't be able to spam every rep in the org either.
+ */
+export const crmFollowupDigestResendLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => {
+    const orgId = (req as any).user?.orgId ?? "anon";
+    return `followup-digest-resend|${orgId}`;
+  },
+  message: {
+    error:
+      "Too many follow-up digest resends for this organisation. Please wait a few minutes before trying again.",
+  },
+  skip: skipWhenDisabled,
+});
+
 // Bulk health-score recomputes (POST /api/crm/health/recompute-all) used
 // to be rate-limited here with `express-rate-limit`. Task #619 moved the
 // 30-min-per-org cooldown into Postgres (`crm_health_recompute_runs` +

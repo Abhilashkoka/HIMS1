@@ -227,10 +227,33 @@ export async function isEmailNotificationsEnabled(): Promise<boolean> {
 export async function loadDigestPayloads(
   now: Date = new Date(),
   lookaheadDays: number = DEFAULT_LOOKAHEAD_DAYS,
+  scope?: { orgId?: number; userId?: number },
 ): Promise<UserDigestPayload[]> {
   const lookaheadCutoff = new Date(
     now.getTime() + lookaheadDays * 24 * 60 * 60 * 1000,
   );
+  // Optional scoping (used by the admin "resend digest" endpoint) is
+  // applied identically to both the outer pull and the overdue
+  // membership sub-select. Applying it to the sub-select preserves the
+  // "must have at least one overdue task" gate when narrowing to a
+  // single org/user — otherwise a per-user resend would happily email
+  // someone whose overdue work belongs to a *different* user but who
+  // happens to share an org.
+  const params: unknown[] = [lookaheadCutoff.toISOString()];
+  const outerExtra: string[] = [];
+  const subExtra: string[] = [];
+  if (scope?.orgId != null) {
+    params.push(Number(scope.orgId));
+    const p = `$${params.length}`;
+    outerExtra.push(`AND t.org_id = ${p}`);
+    subExtra.push(`AND org_id = ${p}`);
+  }
+  if (scope?.userId != null) {
+    params.push(Number(scope.userId));
+    const p = `$${params.length}`;
+    outerExtra.push(`AND t.assigned_to = ${p}`);
+    subExtra.push(`AND assigned_to = ${p}`);
+  }
   const r = await pool.query(
     `SELECT t.id, t.task_title, t.task_type, t.priority, t.status,
             t.due_date, t.branch_id, t.lead_id, t.account_id, t.deal_id,
@@ -243,11 +266,13 @@ export async function loadDigestPayloads(
        LEFT JOIN crm_leads    l ON l.id = t.lead_id    AND l.org_id = t.org_id
        LEFT JOIN crm_deals    d ON d.id = t.deal_id    AND d.org_id = t.org_id
       WHERE u.is_active = true
+        ${outerExtra.join("\n        ")}
         AND (t.assigned_to, t.org_id) IN (
           SELECT DISTINCT assigned_to, org_id
             FROM crm_tasks
            WHERE status = 'overdue'
              AND assigned_to IS NOT NULL
+             ${subExtra.join("\n             ")}
         )
         AND (
           t.status = 'overdue'
@@ -261,7 +286,7 @@ export async function loadDigestPayloads(
                t.assigned_to,
                CASE WHEN t.status = 'overdue' THEN 0 ELSE 1 END,
                t.due_date ASC NULLS LAST`,
-    [lookaheadCutoff.toISOString()],
+    params,
   );
 
   type SqlRow = {
@@ -536,6 +561,8 @@ async function alreadySentToday(
 export async function runFollowupDigest(opts?: {
   now?: Date;
   force?: boolean;
+  orgId?: number;
+  userId?: number;
 }): Promise<FollowupDigestRunSummary> {
   const now = opts?.now ?? new Date();
   const digestDate = now.toISOString().slice(0, 10);
@@ -550,7 +577,13 @@ export async function runFollowupDigest(opts?: {
   await ensureNotificationPrefsTable();
   const emailEnabled = await isEmailNotificationsEnabled();
 
-  const payloads = await loadDigestPayloads(now);
+  const payloads = await loadDigestPayloads(
+    now,
+    DEFAULT_LOOKAHEAD_DAYS,
+    opts?.orgId != null || opts?.userId != null
+      ? { orgId: opts?.orgId, userId: opts?.userId }
+      : undefined,
+  );
 
   // Pre-load per-user opt-outs in a single query so we don't issue N
   // round-trips inside the send loop. Users with no row are treated as

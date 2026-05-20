@@ -39,9 +39,15 @@ import {
 } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { crmAutoSeed } from "../middleware/crm-auto-seed";
-import { crmHealthRecomputeLimiter } from "../middleware/rate-limit";
+import {
+  crmHealthRecomputeLimiter,
+  crmFollowupDigestResendLimiter,
+} from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
-import { listFollowupDigestLog } from "../services/crm/followupDigestService";
+import {
+  listFollowupDigestLog,
+  runFollowupDigest,
+} from "../services/crm/followupDigestService";
 import { isEmailConfigured } from "../services/email";
 import {
   BULK_RECOMPUTE_BLOCKED_MESSAGE,
@@ -1741,6 +1747,86 @@ router.get("/crm/tasks/followup-digest/log", async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+/**
+ * POST /api/crm/tasks/followup-digest/resend
+ *
+ * Re-runs the daily CRM follow-up digest scoped to the caller's org
+ * (and optionally a single user) without waiting for tomorrow's
+ * scheduler tick. Surfaced from the admin "Follow-up Digest" panel
+ * as a per-row "Resend" affordance plus a top-level "Send digest now"
+ * button (Task #642).
+ *
+ * Request body (all optional):
+ *   - `userId` (number): restrict the re-run to a single assignee.
+ *     Useful for the per-row resend action.
+ *
+ * Behaviour:
+ *   - Calls `runFollowupDigest({ force: true, orgId, userId? })`.
+ *     `force: true` bypasses the per-day idempotency short-circuit so
+ *     a user already marked `sent` today can still receive a
+ *     replacement (e.g. when the first attempt landed in the wrong
+ *     inbox). The log row is UPSERTed in place so the readout still
+ *     shows the latest outcome.
+ *   - The scoping is enforced in `loadDigestPayloads`, which applies
+ *     `org_id = $orgId` (and optionally `assigned_to = $userId`) to
+ *     both the outer pull and the overdue-membership sub-select.
+ *     Cross-tenant resends are therefore impossible regardless of
+ *     what the caller puts in the body.
+ *
+ * Authorization: org_admin / super_admin only. Rate-limited per org
+ * via `crmFollowupDigestResendLimiter` (10 attempts / 5 minutes) so
+ * a click-storm can't spam every rep.
+ *
+ * Response shape mirrors `runFollowupDigest`'s `FollowupDigestRunSummary`
+ * so the UI can show "Sent 3, skipped 1, failed 0" inline.
+ */
+router.post(
+  "/crm/tasks/followup-digest/resend",
+  crmFollowupDigestResendLimiter,
+  async (req, res) => {
+    const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+    const role = req.user?.role;
+    if (role !== "org_admin" && role !== "super_admin") {
+      res.status(403).json({
+        error: "Only org admins can resend the follow-up digest",
+      });
+      return;
+    }
+
+    const rawUserId = req.body?.userId;
+    let userId: number | undefined;
+    if (rawUserId != null && rawUserId !== "") {
+      const n = Number(rawUserId);
+      if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+        res.status(400).json({ error: "Invalid userId" });
+        return;
+      }
+      userId = n;
+    }
+
+    if (!isEmailConfigured()) {
+      res.status(409).json({
+        error:
+          "SMTP is not configured on the server, so no digest emails can be sent.",
+      });
+      return;
+    }
+
+    try {
+      const summary = await runFollowupDigest({
+        force: true,
+        orgId,
+        ...(userId != null ? { userId } : {}),
+      });
+      res.json(summary);
+    } catch (e: unknown) {
+      const err = e as Error;
+      req.log?.error({ err }, "Failed to resend follow-up digest");
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
 
 /**
  * POST /api/crm/tasks/:id/complete

@@ -190,11 +190,54 @@ function formatStatusKey(key: string): string {
   return key.replace(/_/g, " ");
 }
 
+interface FollowupDigestResendSummary {
+  attempted: number;
+  sent: number;
+  skipped: number;
+  failed: number;
+}
+
 function FollowupDigestLogTab() {
   const { data, isLoading, error } = useFetch<FollowupDigestLogResponse>(
     ["crm-followup-digest-log"],
     "/crm/tasks/followup-digest/log",
   );
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const resend = useMutation<
+    FollowupDigestResendSummary,
+    Error,
+    { userId?: number } | undefined
+  >({
+    mutationFn: async (body) => {
+      const r = await authFetch(`${API}/crm/tasks/followup-digest/resend`, {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        throw new Error(e.error || `Failed (${r.status})`);
+      }
+      return r.json();
+    },
+    onSuccess: (summary) => {
+      toast({
+        title: "Digest resent",
+        description:
+          `Sent ${summary.sent}, skipped ${summary.skipped}, failed ${summary.failed}` +
+          ` (out of ${summary.attempted} recipient${summary.attempted === 1 ? "" : "s"}).`,
+      });
+      qc.invalidateQueries({ queryKey: ["crm-followup-digest-log"] });
+    },
+    onError: (e) => {
+      toast({
+        title: "Resend failed",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
 
   if (isLoading) {
     return (
@@ -256,14 +299,35 @@ function FollowupDigestLogTab() {
 
       <Card data-testid="card-followup-digest-log">
         <CardHeader>
-          <CardTitle>Recent Runs</CardTitle>
-          <CardDescription>
-            One row per day for the last {entries.length === 0 ? "" : entries.length + " "}
-            day{entries.length === 1 ? "" : "s"} of digest activity in your
-            organisation. &ldquo;Skipped&rdquo; covers users with no email,
-            users already sent their digest, runs while email is disabled,
-            and users with no overdue tasks at send-time.
-          </CardDescription>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <CardTitle>Recent Runs</CardTitle>
+              <CardDescription>
+                One row per day for the last {entries.length === 0 ? "" : entries.length + " "}
+                day{entries.length === 1 ? "" : "s"} of digest activity in your
+                organisation. &ldquo;Skipped&rdquo; covers users with no email,
+                users already sent their digest, runs while email is disabled,
+                and users with no overdue tasks at send-time.
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => resend.mutate(undefined)}
+              disabled={resend.isPending || !smtpConfigured}
+              data-testid="button-followup-digest-resend-all"
+              title={
+                smtpConfigured
+                  ? "Re-run today's digest for every rep with overdue follow-ups"
+                  : "SMTP must be configured before a digest can be sent"
+              }
+            >
+              <Send className="h-3.5 w-3.5 mr-1.5" />
+              {resend.isPending && resend.variables === undefined
+                ? "Sending..."
+                : "Send digest now"}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           {entries.length === 0 ? (
@@ -282,6 +346,7 @@ function FollowupDigestLogTab() {
                     <th className="text-right font-medium px-4 py-2">Failed</th>
                     <th className="text-right font-medium px-4 py-2">Skipped</th>
                     <th className="text-right font-medium px-4 py-2">Overdue / Upcoming</th>
+                    <th className="text-right font-medium px-4 py-2">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -290,6 +355,8 @@ function FollowupDigestLogTab() {
                       .filter(([k]) => k !== "sent" && k !== "send_failed")
                       .map(([k, v]) => `${formatStatusKey(k)}: ${v}`)
                       .join(", ");
+                    const needsAttention =
+                      e.failedCount > 0 || e.skippedCount > 0;
                     return (
                       <tr key={e.digestDate} className="border-t" data-testid={`row-followup-digest-${e.digestDate}`}>
                         <td className="px-4 py-2 font-medium">{e.digestDate}</td>
@@ -309,6 +376,23 @@ function FollowupDigestLogTab() {
                         </td>
                         <td className="px-4 py-2 text-right text-muted-foreground">
                           {e.overdueTotal} / {e.upcomingTotal}
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <Button
+                            size="sm"
+                            variant={needsAttention ? "default" : "ghost"}
+                            onClick={() => resend.mutate(undefined)}
+                            disabled={resend.isPending || !smtpConfigured}
+                            data-testid={`button-followup-digest-resend-${e.digestDate}`}
+                            title={
+                              smtpConfigured
+                                ? "Re-run today's digest for every rep with overdue follow-ups"
+                                : "SMTP must be configured before a digest can be sent"
+                            }
+                          >
+                            <Send className="h-3.5 w-3.5 mr-1.5" />
+                            Resend
+                          </Button>
                         </td>
                       </tr>
                     );
