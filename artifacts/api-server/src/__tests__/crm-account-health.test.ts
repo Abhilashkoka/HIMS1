@@ -170,7 +170,30 @@ vi.mock("@workspace/db", () => {
           return Promise.resolve(state.users.map((r) => ({ ...r })));
         }
         if (activeTable === contractsTable) {
-          return Promise.resolve(state.contracts.map((r) => ({ ...r })));
+          // Mirror the production ORDER BY:
+          //   end_date ASC NULLS LAST, contract_value DESC NULLS LAST
+          // so the unit test exercises the same ranking the DB would
+          // apply. Without this the mock would return contracts in
+          // insertion order and the test couldn't distinguish a correct
+          // tiebreak from a lucky array layout.
+          const sorted = state.contracts.map((r) => ({ ...r })).sort((a, b) => {
+            const ae = a.endDate as string | null | undefined;
+            const be = b.endDate as string | null | undefined;
+            if (ae == null && be != null) return 1;
+            if (be == null && ae != null) return -1;
+            if (ae != null && be != null && ae !== be) {
+              return ae < be ? -1 : 1;
+            }
+            const av =
+              a.contractValue == null ? null : Number(a.contractValue);
+            const bv =
+              b.contractValue == null ? null : Number(b.contractValue);
+            if (av == null && bv != null) return 1;
+            if (bv == null && av != null) return -1;
+            if (av == null || bv == null) return 0;
+            return bv - av;
+          });
+          return Promise.resolve(sorted);
         }
         return Promise.resolve([]);
       };
@@ -427,6 +450,57 @@ describe("getAccountHealthSnapshot — renewal join", () => {
     expect(result).not.toBeNull();
     expect(state.contractSelectCalls).toBe(1);
     expect(result!.renewalDate).toBe("2026-05-25");
+    expect(result!.renewalStatus).toBe("due_soon");
+  });
+
+  // Multi-contract case (Task #573): when an account has more than one
+  // active contract — e.g. a main subscription alongside an add-on — the
+  // card must surface the one that matters most. The chosen rule is
+  // "earliest upcoming endDate, ties broken by highest contractValue":
+  // customer success cares about whichever commitment is about to lapse
+  // first, and when two share an endDate the bigger commercial
+  // commitment is the headline. Picking the most recently created row
+  // (the previous behaviour) would surface a freshly-added add-on while
+  // the main subscription is the one about to renew — exactly the bug
+  // this test locks down.
+  it("picks the active contract with the earliest endDate, breaking ties by highest contractValue", async () => {
+    state.accounts = [makeAccount()];
+    state.healthScores = [makeHealthRow()];
+    state.contracts = [
+      // Newest-created, but renews far in the future and is a small
+      // add-on. Under the old "latest created" rule this would have
+      // won — we expect it NOT to win now.
+      makeContractRow({
+        id: 5101,
+        endDate: "2027-01-10",
+        renewalStatus: "active",
+        contractValue: "12000.00",
+        createdAt: new Date("2026-04-01T00:00:00.000Z"),
+      }),
+      // Earliest-renewing contract on the account. This is the one the
+      // health card should headline.
+      makeContractRow({
+        id: 5102,
+        endDate: "2026-06-15",
+        renewalStatus: "due_soon",
+        contractValue: "50000.00",
+        createdAt: new Date("2025-06-15T00:00:00.000Z"),
+      }),
+      // Same endDate as the winner above but smaller value — exercises
+      // the contractValue tiebreak. Must lose.
+      makeContractRow({
+        id: 5103,
+        endDate: "2026-06-15",
+        renewalStatus: "active",
+        contractValue: "10000.00",
+        createdAt: new Date("2025-12-01T00:00:00.000Z"),
+      }),
+    ];
+
+    const result = await getAccountHealthSnapshot(baseActor, 42);
+
+    expect(result).not.toBeNull();
+    expect(result!.renewalDate).toBe("2026-06-15");
     expect(result!.renewalStatus).toBe("due_soon");
   });
 

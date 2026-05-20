@@ -267,11 +267,21 @@ export async function getAccountHealthSnapshot(
       )
     : null;
 
-  // Surface renewal info from the latest active contract on the account so
-  // the customer-health card can show "renews in 28 days, due_soon" without
-  // a second round-trip to the contract drawer. The CRM convention is that
-  // the most recently created active contract is the current one — when an
-  // older contract is renewed, a new active row supersedes it.
+  // Surface renewal info from the most *relevant* active contract on the
+  // account so the customer-health card can show "renews in 28 days,
+  // due_soon" without a second round-trip to the contract drawer.
+  //
+  // "Most relevant" = the contract with the **earliest upcoming endDate**,
+  // ties broken by **highest contractValue**. Rationale: when an account
+  // has more than one active contract (e.g. an add-on running alongside
+  // the main subscription), customer success cares about whichever one
+  // is about to lapse first — that's the conversation to have. If two
+  // contracts share an endDate, the higher-value one is the headline
+  // commercial commitment and wins the tiebreak. Contracts with a null
+  // endDate (open-ended) sort last; contracts with a null contractValue
+  // also sort last within a tie. An older "most recently created" pick
+  // would surface an add-on while the main subscription is about to
+  // renew, which is exactly the bug this orders around.
   const contractRows = await db
     .select({
       endDate: crmContractsTable.endDate,
@@ -285,7 +295,10 @@ export async function getAccountHealthSnapshot(
         eq(crmContractsTable.contractStatus, "active"),
       ),
     )
-    .orderBy(desc(crmContractsTable.createdAt))
+    .orderBy(
+      sql`${crmContractsTable.endDate} asc nulls last`,
+      sql`${crmContractsTable.contractValue} desc nulls last`,
+    )
     .limit(1);
 
   const contract = contractRows[0] ?? null;
