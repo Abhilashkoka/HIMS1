@@ -106,6 +106,7 @@ import vcPortalAuthPublicRouter from "./vc-portal-auth-public";
 import physioPublicRouter from "./physio-public";
 import physioRouter, { physioSettingsRouter } from "./physio";
 import mchRouter, { mchSettingsRouter } from "./mch";
+import previewRouter from "./preview";
 import { moduleGate } from "../middleware/module-gate";
 import { vcFeatureGuard } from "../middleware/vc-feature-guard";
 import { physioFeatureGuard } from "../middleware/physio-feature-guard";
@@ -271,4 +272,8 @@ router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
 router.use(rbacRouter);
 router.use(crmRouter);
+// Task #594 — static "API spec preview" landing page served at the
+// root of the API router (i.e. GET /api). Mounted last so it only
+// resolves when no other prefixed route matched.
+router.use(previewRouter);
 export default router;
