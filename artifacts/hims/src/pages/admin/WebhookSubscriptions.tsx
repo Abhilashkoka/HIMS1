@@ -54,6 +54,10 @@ import type {
   SharedViewPresenceEditor,
 } from "./webhook-subscriptions/types";
 import { SaveViewDialog } from "./webhook-subscriptions/SaveViewDialog";
+import {
+  AuditFiltersRemoteClearChip,
+  useAuditFiltersRemoteClearChip,
+} from "./_audit-filters-remote-clear-chip";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -5278,6 +5282,15 @@ export default function WebhookSubscriptions() {
     staleTime: 60_000,
   });
   const [auditFiltersHydrated, setAuditFiltersHydrated] = useState(false);
+  // Task #534 — when a peer push (or another reload after a peer
+  // change) replaces this device's non-blank filter bundle with the
+  // server's now-blank state, surface a one-shot chip near the filter
+  // row so the admin understands their inputs didn't just "go
+  // missing". The hook is intentionally tiny and side-effect-free
+  // (see _audit-filters-remote-clear-chip.ts); the trigger and the
+  // local-edit reset live where the corresponding code paths already
+  // run (`applyIncoming`, `setHistoryFilters`, `clearHistoryFilters`).
+  const auditFiltersRemoteClearChip = useAuditFiltersRemoteClearChip();
   // `auditFiltersSkipNextPut` short-circuits the debounced PUT effect
   // for changes that already pushed their truth to the server through
   // a different verb (currently only the explicit Clear-filters path,
@@ -5396,6 +5409,21 @@ export default function WebhookSubscriptions() {
       setHistoryFiltersState({ ...BLANK_HISTORY_FILTERS });
       writeHistoryFilters(BLANK_HISTORY_FILTERS);
       markHistoryFiltersMigrated();
+      // Task #534 — reload-after-cross-device-clear: the device's
+      // LS still holds the pre-clear snapshot from its last
+      // successful hydration but the server has since gone blank
+      // (because a peer DELETE'd the row). Surface the same chip
+      // the live SSE applyIncoming path uses so an admin who left
+      // and came back understands their filters didn't simply
+      // vanish — they were cleared from another session. Only
+      // fires when LS was actually non-blank; the
+      // already-migrated-and-already-blank case is a true no-op.
+      if (!isBlankHistoryFilters(ls)) {
+        auditFiltersRemoteClearChip.onIncomingApplied(
+          ls,
+          BLANK_HISTORY_FILTERS,
+        );
+      }
     } else {
       setHistoryFiltersState(ls);
       void migrateAuditFiltersFromLs(ls);
@@ -5453,6 +5481,13 @@ export default function WebhookSubscriptions() {
       writeHistoryFilters(next);
       return next;
     });
+    // Task #534 — any local edit (typing in the view-name input,
+    // picking a dropdown, tweaking a date) auto-dismisses the
+    // "filters cleared from another session" chip. The chip only
+    // exists to explain a state the admin didn't initiate; the
+    // moment they're back in control of the inputs it's served its
+    // purpose and should retire.
+    auditFiltersRemoteClearChip.onLocalChange();
   };
   // Explicit "Clear filters" path: blanks state + LS, then DELETEs
   // the server row outright (rather than upserting blanks). DELETE
@@ -5468,6 +5503,13 @@ export default function WebhookSubscriptions() {
       writeHistoryFilters(BLANK_HISTORY_FILTERS);
       return { ...BLANK_HISTORY_FILTERS };
     });
+    // Task #534 — a same-device clear must NEVER raise the
+    // "filters cleared from another session" chip. The chip only
+    // tracks peer pushes that go through `applyIncoming`, which
+    // this code path doesn't touch — but we also reset the chip
+    // here so a stale peer-clear notice from a moment ago doesn't
+    // linger past the admin's own explicit clear.
+    auditFiltersRemoteClearChip.onLocalChange();
     if (userIdForMigration == null) return;
     // Task #486: tag the DELETE so the SSE echo of our own clear
     // doesn't bounce back into our apply path. DELETE bodies aren't
@@ -5577,6 +5619,14 @@ export default function WebhookSubscriptions() {
           toDate: incoming.toDate,
         };
         writeHistoryFilters(next);
+        // Task #534 — raise the "filters cleared from another
+        // session" chip iff the peer push has *blanked* a
+        // non-blank local bundle. We compare `prev` (this device's
+        // state before the apply) to `next` (what the apply will
+        // produce, after the view-name focus guard above) so the
+        // chip never fires when the admin was already at the
+        // blank baseline.
+        auditFiltersRemoteClearChip.onIncomingApplied(prev, next);
         return next;
       });
     };
@@ -19262,6 +19312,18 @@ export default function WebhookSubscriptions() {
               </Button>
             )}
           </div>
+          {/* Task #534 — one-shot, dismissible chip surfaced only when
+              a peer push (live SSE applyIncoming) or a post-clear
+              reload (hydration effect detecting LS-non-blank vs
+              server-blank) wipes this device's filter bundle. The
+              chip auto-dismisses on the admin's next local edit
+              (setHistoryFilters) or explicit clear, and never
+              appears when the admin clears filters on this device
+              themselves. */}
+          <AuditFiltersRemoteClearChip
+            shown={auditFiltersRemoteClearChip.shown}
+            onDismiss={auditFiltersRemoteClearChip.dismiss}
+          />
           {auditHistoryQuery.isError && (
             <div
               className="text-sm text-destructive"
