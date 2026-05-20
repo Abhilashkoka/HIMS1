@@ -623,3 +623,166 @@ describe("Task #525: cross-org isolation for the JSON list and actors dropdown",
     expect(actorsB.some((a) => a.actorUserId === crossOrgOnlyActorId)).toBe(true);
   });
 });
+
+// Task #530 — Task #481 added `afterCreatedAt` / `beforeCreatedAt` to the
+// shared-view audit endpoints (JSON list + CSV export) so admins can
+// scope the audit panel to a date window from the panel's date pickers.
+// These tests pin down the filter's behaviour on the JSON list endpoint:
+//
+//   * Bounds are inclusive on both ends — a row whose `created_at`
+//     exactly matches the bound is kept.
+//   * `afterCreatedAt` and `beforeCreatedAt` compose (AND-style) so
+//     a `from`+`to` window narrows correctly.
+//   * Malformed ISO input degrades to "no filter" (matches the
+//     `parseIsoDateParam` contract in `routes/public-api.ts`) so a
+//     stale browser tab can't lock the admin out of their own panel.
+//   * An inverted window (`from > to`) returns zero rows rather than
+//     silently swapping the bounds, which would mask an admin typo.
+//
+// We seed three events under ORG_A with a unique view-name tag, then
+// stamp their `created_at` via a direct UPDATE so the assertions can
+// pin on exact ISO bounds. Cleanup runs in `afterAll` (the existing
+// org-scoped sweep at the top of the file also catches them).
+describe("Task #530/481: shared-view audit history date-range filter (JSON)", () => {
+  const DR_TAG = `dr530-${TAG}`;
+  // Three well-spaced timestamps so a `from`+`to` window can land
+  // strictly inside the middle row's neighbourhood without ambiguity.
+  const T1 = "2024-01-10T00:00:00.000Z";
+  const T2 = "2024-02-15T12:00:00.000Z";
+  const T3 = "2024-03-20T23:59:59.000Z";
+  let id1 = 0;
+  let id2 = 0;
+  let id3 = 0;
+
+  const ourDrEvents = (events: EventRow[]) =>
+    events.filter((e) => e.viewName.startsWith(DR_TAG));
+
+  beforeAll(async () => {
+    const sv = await import("../services/public-api/saved-views");
+    const r1 = await exec<{ id: number }>(sql`
+      INSERT INTO webhook_shared_view_events
+        (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+      VALUES (${ORG_A}, ${alexAId}, ${"Filter Alex"}, ${`${DR_TAG}-jan`}, 'updated', NULL)
+      RETURNING id
+    `);
+    id1 = Number(r1.rows[0]!.id);
+    const r2 = await exec<{ id: number }>(sql`
+      INSERT INTO webhook_shared_view_events
+        (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+      VALUES (${ORG_A}, ${alexAId}, ${"Filter Alex"}, ${`${DR_TAG}-feb`}, 'updated', NULL)
+      RETURNING id
+    `);
+    id2 = Number(r2.rows[0]!.id);
+    const r3 = await exec<{ id: number }>(sql`
+      INSERT INTO webhook_shared_view_events
+        (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+      VALUES (${ORG_A}, ${alexAId}, ${"Filter Alex"}, ${`${DR_TAG}-mar`}, 'updated', NULL)
+      RETURNING id
+    `);
+    id3 = Number(r3.rows[0]!.id);
+    // Stamp `created_at` to the well-known sentinels above so the
+    // route-level filter is asserted against exact bounds.
+    await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T1} WHERE id = ${id1}`);
+    await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T2} WHERE id = ${id2}`);
+    await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T3} WHERE id = ${id3}`);
+    // Touch sv so the import isn't tree-shaken out of the test bundle
+    // (also ensures bootstrap has run before the route is hit).
+    void sv;
+  });
+
+  afterAll(async () => {
+    try {
+      await exec(sql`DELETE FROM webhook_shared_view_events WHERE id IN (${id1}, ${id2}, ${id3})`);
+    } catch { /* best-effort */ }
+  });
+
+  // Pin the route to our three seeded rows so noise from earlier
+  // describe blocks (which seed under ORG_A too) can't shift the
+  // counts. Filter by viewName=DR_TAG so the panel + route exercise
+  // the date filter on top of the view-name filter — exactly the
+  // composition shape the panel ships with.
+  const baseQs = `includeSelf=1&limit=100&viewName=${encodeURIComponent(DR_TAG)}`;
+
+  it("afterCreatedAt narrows to rows on/after the bound (inclusive)", async () => {
+    // Bound exactly at T2 — keeps Feb (==) and Mar (>), drops Jan.
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${baseQs}&afterCreatedAt=${encodeURIComponent(T2)}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    const ids = ours.map((e) => e.id).sort((a, b) => a - b);
+    expect(ids).toEqual([id2, id3].sort((a, b) => a - b));
+    expect(feed.body.appliedFilters?.afterCreatedAt).toBe(new Date(T2).toISOString());
+  });
+
+  it("beforeCreatedAt narrows to rows on/before the bound (inclusive)", async () => {
+    // Bound exactly at T2 — keeps Jan (<) and Feb (==), drops Mar.
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${baseQs}&beforeCreatedAt=${encodeURIComponent(T2)}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    const ids = ours.map((e) => e.id).sort((a, b) => a - b);
+    expect(ids).toEqual([id1, id2].sort((a, b) => a - b));
+    expect(feed.body.appliedFilters?.beforeCreatedAt).toBe(new Date(T2).toISOString());
+  });
+
+  it("afterCreatedAt + beforeCreatedAt combine into a closed window", async () => {
+    // Window strictly inside [T1, T3] but inclusive of T2 on both
+    // sides — only the Feb row survives.
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?${baseQs}`
+        + `&afterCreatedAt=${encodeURIComponent("2024-02-01T00:00:00.000Z")}`
+        + `&beforeCreatedAt=${encodeURIComponent("2024-02-28T23:59:59.999Z")}`,
+      )
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    expect(ours.map((e) => e.id)).toEqual([id2]);
+  });
+
+  it("malformed afterCreatedAt degrades to 'no filter' (parseIsoDateParam contract)", async () => {
+    // A bogus value must NOT 400 the panel and must NOT silently
+    // narrow the result — the route layer is expected to drop it.
+    // The echoed `appliedFilters.afterCreatedAt` should come back null.
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${baseQs}&afterCreatedAt=not-a-date`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    // All three seeded rows still come back — the malformed bound
+    // didn't narrow anything.
+    expect(ours.map((e) => e.id).sort((a, b) => a - b))
+      .toEqual([id1, id2, id3].sort((a, b) => a - b));
+    expect(feed.body.appliedFilters?.afterCreatedAt).toBeNull();
+  });
+
+  it("malformed beforeCreatedAt degrades to 'no filter' too", async () => {
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${baseQs}&beforeCreatedAt=garbage`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    expect(ours.map((e) => e.id).sort((a, b) => a - b))
+      .toEqual([id1, id2, id3].sort((a, b) => a - b));
+    expect(feed.body.appliedFilters?.beforeCreatedAt).toBeNull();
+  });
+
+  it("inverted window (from > to) returns zero rows rather than swapping bounds", async () => {
+    // `from` is AFTER `to` — the SQL `created_at >= from AND
+    // created_at <= to` evaluates to false for every row, so the
+    // result must be empty. A regression that auto-swapped the bounds
+    // would surface all three rows here.
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?${baseQs}`
+        + `&afterCreatedAt=${encodeURIComponent(T3)}`
+        + `&beforeCreatedAt=${encodeURIComponent(T1)}`,
+      )
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourDrEvents(feed.body.events as EventRow[]);
+    expect(ours.length).toBe(0);
+  });
+});

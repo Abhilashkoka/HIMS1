@@ -381,6 +381,131 @@ describe("Task #416: shared-view audit history CSV export", () => {
     expect(filteredLines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
   });
 
+  // Task #530 — Task #481 added `afterCreatedAt` / `beforeCreatedAt`
+  // to the audit endpoints. The CSV export shares the same
+  // `parseIsoDateParam` helper and the same `streamSharedViewEvents`
+  // service code path, so we mirror the JSON-list date-filter tests
+  // here on the CSV route. The seeded rows use a unique view-name
+  // tag and direct `UPDATE created_at` writes so the assertions can
+  // pin on exact ISO bounds without timing flakiness.
+  describe("date-range filter (Task #530/481)", () => {
+    const DR_TAG = `csvdr530-${TAG}`;
+    const T1 = "2024-04-05T00:00:00.000Z";
+    const T2 = "2024-05-10T12:00:00.000Z";
+    const T3 = "2024-06-15T23:59:59.000Z";
+    let id1 = 0;
+    let id2 = 0;
+    let id3 = 0;
+
+    beforeAll(async () => {
+      const r1 = await exec<{ id: number }>(sql`
+        INSERT INTO webhook_shared_view_events
+          (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+        VALUES (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${`${DR_TAG}-apr`}, 'updated', NULL)
+        RETURNING id
+      `);
+      id1 = Number(r1.rows[0]!.id);
+      const r2 = await exec<{ id: number }>(sql`
+        INSERT INTO webhook_shared_view_events
+          (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+        VALUES (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${`${DR_TAG}-may`}, 'updated', NULL)
+        RETURNING id
+      `);
+      id2 = Number(r2.rows[0]!.id);
+      const r3 = await exec<{ id: number }>(sql`
+        INSERT INTO webhook_shared_view_events
+          (org_id, actor_user_id, actor_name, view_name, action, target_user_id)
+        VALUES (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${`${DR_TAG}-jun`}, 'updated', NULL)
+        RETURNING id
+      `);
+      id3 = Number(r3.rows[0]!.id);
+      await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T1} WHERE id = ${id1}`);
+      await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T2} WHERE id = ${id2}`);
+      await exec(sql`UPDATE webhook_shared_view_events SET created_at = ${T3} WHERE id = ${id3}`);
+    });
+
+    afterAll(async () => {
+      try {
+        await exec(sql`DELETE FROM webhook_shared_view_events WHERE id IN (${id1}, ${id2}, ${id3})`);
+      } catch { /* best-effort */ }
+    });
+
+    // Pull the CSV's `id` column (col 0) for each row tagged with
+    // DR_TAG so the assertion is immune to the other seed events.
+    const drIdsFrom = (csv: string): number[] => {
+      const body = csv.startsWith("\uFEFF") ? csv.slice(1) : csv;
+      const lines = body.split("\n").slice(1).filter((l) => l.length > 0);
+      const ids: number[] = [];
+      for (const line of lines) {
+        const fields = parseCsvLine(line);
+        if ((fields[4] ?? "").startsWith(DR_TAG)) {
+          ids.push(Number(fields[0]));
+        }
+      }
+      return ids.sort((a, b) => a - b);
+    };
+
+    const baseQs = `includeSelf=1&viewName=${encodeURIComponent(DR_TAG)}`;
+
+    it("CSV honours afterCreatedAt (inclusive lower bound)", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&afterCreatedAt=${encodeURIComponent(T2)}`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(drIdsFrom(res.text)).toEqual([id2, id3].sort((a, b) => a - b));
+    });
+
+    it("CSV honours beforeCreatedAt (inclusive upper bound)", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&beforeCreatedAt=${encodeURIComponent(T2)}`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(drIdsFrom(res.text)).toEqual([id1, id2].sort((a, b) => a - b));
+    });
+
+    it("CSV honours afterCreatedAt + beforeCreatedAt as a closed window", async () => {
+      const res = await request()
+        .get(
+          `/api/public-api/webhooks/saved-views/events.csv?${baseQs}`
+          + `&afterCreatedAt=${encodeURIComponent("2024-05-01T00:00:00.000Z")}`
+          + `&beforeCreatedAt=${encodeURIComponent("2024-05-31T23:59:59.999Z")}`,
+        )
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(drIdsFrom(res.text)).toEqual([id2]);
+    });
+
+    it("malformed ISO bounds degrade to 'no filter' (don't 400 the export)", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&afterCreatedAt=not-a-date&beforeCreatedAt=also-bad`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      // All three DR_TAG rows survive because neither bound landed
+      // a valid Date — the export degrades to "no date filter".
+      expect(drIdsFrom(res.text)).toEqual([id1, id2, id3].sort((a, b) => a - b));
+    });
+
+    it("inverted window (from > to) yields a header-only CSV, not a 404", async () => {
+      // Spec contract: "empty range still returns a header-only CSV".
+      // We use the inverted-window case (from > to) AND scope the
+      // viewName filter to DR_TAG so the export's data section is
+      // guaranteed empty — i.e. the file is JUST the header row.
+      const res = await request()
+        .get(
+          `/api/public-api/webhooks/saved-views/events.csv?${baseQs}`
+          + `&afterCreatedAt=${encodeURIComponent(T3)}`
+          + `&beforeCreatedAt=${encodeURIComponent(T1)}`,
+        )
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toMatch(/text\/csv/);
+      const body = res.text.startsWith("\uFEFF") ? res.text.slice(1) : res.text;
+      const lines = body.split("\n").filter((l) => l.length > 0);
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
+    });
+  });
+
   it("returns every matching row even when the count exceeds the JSON list cap of 100", async () => {
     // Seed beyond the JSON-list cap so the streaming export must
     // walk multiple internal batches. We tag these rows with a
