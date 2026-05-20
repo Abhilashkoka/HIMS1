@@ -10130,6 +10130,169 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  // Task #523: sibling of the dialog-driven Task #479 rollback test
+  // above — the same `reorderPinnedSharedMut` is also fired from the
+  // in-row chip drag-and-drop path (`commitChipRowReorder` in
+  // WebhookSubscriptions.tsx ~line 4982 → 10067). That code path
+  // optimistically reorders the visible chip row before the PUT
+  // resolves, so if the PUT 500s we need the same belt-and-braces
+  // guarantee: both the LS write-through cache AND the rendered chip
+  // row must roll back to the pre-drag order. Without this test the
+  // regression class "LS rolls back but on-screen rerender drifts" is
+  // still uncovered for the drag-driven flow even though Task #479
+  // closed it for the dialog Save path.
+  it("Task #523: rolls back the chip row visibly when an in-row drag's pinned PUT fails", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Seed one personal chip + two pinned shared chips — same shape
+    // as the Task #479 dialog-driven case so the rollback contract is
+    // exercised end-to-end on identical data, just through the drag
+    // path instead of the Manage views dialog.
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "user",
+      },
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+    pinnedReorderHandler = async () =>
+      new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    // The chip's `data-chip-drag-kind="pinned-shared"` gate (and so
+    // the whole in-row drag path → commitChipRowReorder → the failing
+    // PUT we want to assert on) requires the caller to be an org
+    // admin. Same setup the existing Task #331 dialog rollback test
+    // (and its #479 visible-chip-row extension) uses to reach the
+    // pinned mutation.
+    mockedRoles.push("org_admin");
+
+    try {
+      vi.useRealTimers();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      // Helper: read just the org-scope (shared) pinned chips from
+      // the chip row, in their rendered order. Same shape as the
+      // Task #479 helper so the assertions stay byte-comparable
+      // across the two rollback tests.
+      const readVisibleSharedChipOrder = (): string[] => {
+        const root = screen.getByTestId("block-saved-views");
+        return within(root)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      };
+
+      // Wait for both shared chips to render so the drag source/target
+      // exist before we fire the synthetic drag events.
+      await waitFor(() => {
+        expect(readVisibleSharedChipOrder()).toEqual(["OrgAlpha", "OrgBeta"]);
+      });
+
+      const preDrag = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string; scope?: string }>;
+      const preDragPinnedOrder = preDrag
+        .filter((v) => v.scope === "org")
+        .map((v) => v.name);
+      expect(preDragPinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
+
+      const alphaChip = within(block).getByTestId("chip-saved-view-OrgAlpha");
+      const betaChip = within(block).getByTestId("chip-saved-view-OrgBeta");
+      // Sanity: the pinned-shared chips really are draggable in the
+      // pinned-shared bucket — the in-row drag flow we're testing
+      // gates on these data attributes (commitChipRowReorder is only
+      // reachable via onDrop when `data-chip-drag-kind === "pinned-shared"`).
+      expect(betaChip).toHaveAttribute("data-draggable", "1");
+      expect(betaChip).toHaveAttribute("data-chip-drag-kind", "pinned-shared");
+
+      const dataTransfer = {
+        data: {} as Record<string, string>,
+        dropEffect: "none" as string,
+        effectAllowed: "none" as string,
+        setData(type: string, val: string) { this.data[type] = val; },
+        getData(type: string) { return this.data[type] ?? ""; },
+        types: [] as string[],
+      };
+      // Drag OrgBeta in front of OrgAlpha so the optimistic order
+      // becomes ["OrgBeta", "OrgAlpha"] before the failing PUT
+      // resolves and the rollback fires.
+      fireEvent.dragStart(betaChip, { dataTransfer });
+      fireEvent.dragOver(alphaChip, { dataTransfer });
+      fireEvent.drop(alphaChip, { dataTransfer });
+      fireEvent.dragEnd(betaChip, { dataTransfer });
+
+      toastSpy.mockClear();
+
+      // The optimistic reorder should briefly flip the rendered order
+      // — observing it confirms the failing PUT really was firing
+      // against a mutated chip row and so the rollback assertion
+      // below isn't trivially passing on a no-op.
+      await waitFor(() => {
+        expect(readVisibleSharedChipOrder()).toEqual(["OrgBeta", "OrgAlpha"]);
+      });
+
+      await vi.waitFor(() => {
+        const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+        expect(titles).toContain("Couldn't reorder pinned views");
+      });
+
+      // LS write-through cache must roll back to the pre-drag order.
+      await vi.waitFor(() => {
+        const after = JSON.parse(
+          window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+        ) as Array<{ name: string; scope?: string }>;
+        const afterPinnedOrder = after
+          .filter((v) => v.scope === "org")
+          .map((v) => v.name);
+        expect(afterPinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
+      });
+
+      // And the rendered chip row must agree with the LS rollback —
+      // this is the user-visible guarantee Task #523 is locking down.
+      // Without this assertion a future regression that lets the
+      // `savedViews` React state diverge from the LS write-through
+      // cache on the drag path (mirror of the dialog-path gap the
+      // Task #479 test guards) would slip through silently.
+      await vi.waitFor(() => {
+        expect(readVisibleSharedChipOrder()).toEqual(["OrgAlpha", "OrgBeta"]);
+      });
+
+      const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+      expect(titles).not.toContain("Pinned order updated");
+    } finally {
+      pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   // Task #320 — shared-view events retention sub-card. The endpoint is
   // already wired into the authFetch mock above and serves the
   // module-level `sharedViewEventsStats` fixture, so each case just
