@@ -48,7 +48,6 @@ import {
   User as UserIcon,
   Clock,
 } from "lucide-react";
-import { useState } from "react";
 import {
   Collapsible,
   CollapsibleContent,

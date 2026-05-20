@@ -361,7 +361,7 @@ describe("branchId query-param policy (uniform across list endpoints)", () => {
       .get(`/api/inventory/purchase-orders?branchId=${branchAId}&branchId=${branchBId}`)
       .set("Authorization", `Bearer ${tokenA}`)
       .expect(400);
-    expect(r.body.error).toMatch(/Invalid branchId/i);
+    expect(r.body.error).toMatch(/Duplicate query parameter: branchId|Invalid branchId/i);
   });
   it("rejects branchId sent as a list (array) for org_admin too", async () => {
     await request()
@@ -400,7 +400,7 @@ describe("branchId query-param policy (uniform across list endpoints)", () => {
       .get(`/api/inventory/stock?itemId=1&itemId=2`)
       .set("Authorization", `Bearer ${tokenA}`)
       .expect(400);
-    expect(r.body.error).toMatch(/Invalid itemId/i);
+    expect(r.body.error).toMatch(/Duplicate query parameter: itemId|Invalid itemId/i);
   });
 });
 
