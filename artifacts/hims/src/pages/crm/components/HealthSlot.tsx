@@ -48,7 +48,7 @@ import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
 import { useAccountHealth, useRecomputeAccountHealth } from "@/lib/crm/hooks";
 import type { CrmAccountHealth } from "@/lib/crm/api";
-import { formatDate } from "./shared";
+import { formatDate, formatRelativeDays } from "./shared";
 import { formatDistanceToNowStrict } from "date-fns";
 
 // ---------------------------------------------------------------------------
@@ -276,11 +276,30 @@ export function HealthSlot({ accountId }: { accountId: number }) {
           >
             <CalendarClock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="text-muted-foreground">Renewal</span>
-            {h.renewalDate && (
-              <span className="font-medium" data-testid="health-slot-renewal-date">
-                {formatDate(h.renewalDate)}
-              </span>
-            )}
+            {h.renewalDate && (() => {
+              const relative = formatRelativeDays(h.renewalDate);
+              const isOverdue = relative?.startsWith("overdue") ?? false;
+              return (
+                <span className="font-medium" data-testid="health-slot-renewal-date">
+                  {formatDate(h.renewalDate)}
+                  {relative && (
+                    <>
+                      {" · "}
+                      <span
+                        className={
+                          isOverdue
+                            ? "text-destructive"
+                            : "text-muted-foreground"
+                        }
+                        data-testid="health-slot-renewal-countdown"
+                      >
+                        {relative}
+                      </span>
+                    </>
+                  )}
+                </span>
+              );
+            })()}
             {h.renewalStatus && (
               <Badge
                 variant="outline"

@@ -161,6 +161,31 @@ export function formatDate(value: string | null | undefined) {
   }
 }
 
+/**
+ * Returns a short relative phrase comparing the given date (interpreted as
+ * a calendar day in the viewer's local timezone) against today — e.g.
+ * `"in 28 days"`, `"renews today"`, or `"overdue by 3 days"`. Designed for
+ * renewal-style countdowns where the date is a deadline, not a timestamp.
+ *
+ * Returns `null` when the value is missing or unparseable so callers can
+ * decide whether to render anything at all.
+ */
+export function formatRelativeDays(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const target = new Date(value);
+  if (Number.isNaN(target.getTime())) return null;
+  // Compare at day granularity in local time to avoid off-by-one issues
+  // around midnight / DST transitions.
+  const startOfDay = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const MS_PER_DAY = 24 * 60 * 60 * 1000;
+  const diffDays = Math.round((startOfDay(target) - startOfDay(new Date())) / MS_PER_DAY);
+  if (diffDays === 0) return "renews today";
+  if (diffDays > 0) return `in ${diffDays} day${diffDays === 1 ? "" : "s"}`;
+  const overdue = -diffDays;
+  return `overdue by ${overdue} day${overdue === 1 ? "" : "s"}`;
+}
+
 export function formatDateTime(value: string | null | undefined) {
   if (!value) return "—";
   try {
