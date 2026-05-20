@@ -33,7 +33,11 @@ import { getDigestExtraRecipients } from "../admin-alert-digest";
 // itself cause the purge tick to abort, otherwise we'd lose the rolling
 // history that a future tick needs to recover.
 
-export type PurgerKey = "shared_view_events" | "delivery_body" | "filter_rescue";
+export type PurgerKey =
+  | "shared_view_events"
+  | "delivery_body"
+  | "filter_rescue"
+  | "undo_staging";
 
 const PURGER_KEYS: readonly PurgerKey[] = [
   "shared_view_events",
@@ -43,6 +47,14 @@ const PURGER_KEYS: readonly PurgerKey[] = [
   // per-tick history table; we synthesize the streak from the singleton
   // state row in `loadFilterRescueStreak` below.
   "filter_rescue",
+  // Task #635 — the default-view undo-staging sweeper joins the same
+  // on-call alert pipeline. Like filter_rescue it has no per-tick
+  // history table; we synthesize the streak from the singleton
+  // `webhook_default_view_undo_sweep_state` row in
+  // `loadUndoStagingStreak` below so a stall or repeated-failure
+  // pages on-call alongside the existing two retention purgers and
+  // honours the same snooze/mute control in the admin Webhooks UI.
+  "undo_staging",
 ];
 
 export function isPurgerKey(v: unknown): v is PurgerKey {
@@ -56,6 +68,7 @@ const PURGER_LABELS: Record<PurgerKey, string> = {
   shared_view_events: "Shared-view events purger",
   delivery_body: "Webhook delivery body purger",
   filter_rescue: "Filter-rescue events purger",
+  undo_staging: "Default-view undo-staging sweeper",
 };
 
 // Stable admin-alert codes so repeat upserts hit the same row (and so the
@@ -65,6 +78,7 @@ const ADMIN_ALERT_CODES: Record<PurgerKey, string> = {
   shared_view_events: "webhooks.shared_view_events_purger.repeated_failures",
   delivery_body: "webhooks.delivery_body_purger.repeated_failures",
   filter_rescue: "webhooks.filter_rescue_purger.repeated_failures",
+  undo_staging: "webhooks.undo_staging_sweeper.repeated_failures",
 };
 
 // Task #513 — separate, more-sensitive admin alert that flips active on
@@ -83,6 +97,7 @@ export const TICK_FAILED_ALERT_CODES: Record<PurgerKey, string> = {
   shared_view_events: "webhooks.shared_view_events_purger.tick_failed",
   delivery_body: "webhooks.delivery_body_purger.tick_failed",
   filter_rescue: "webhooks.filter_rescue_purger.tick_failed",
+  undo_staging: "webhooks.undo_staging_sweeper.tick_failed",
 };
 
 /**
@@ -1227,6 +1242,52 @@ async function loadRecentHistory(key: PurgerKey, limit: number): Promise<History
 // purger hasn't ticked once) we return an empty streak so the
 // evaluator falls into the "no_failure" recovery branch rather than
 // pretending an alert has fired.
+// Task #635: synthesize a `FailureStreak` for the default-view
+// undo-staging sweeper from its singleton state row
+// (`webhook_default_view_undo_sweep_state`). The columns
+// `consecutive_failures` / `streak_started_at` are added by
+// `bootstrapDefaultView` (see default-view.ts) and maintained by
+// `sweepExpiredUndoEntries` on every tick. Behaviour mirrors
+// `loadFilterRescueStreak` above so the evaluator can reuse the same
+// threshold logic without needing a per-tick history table for this
+// sweeper.
+//
+// Defensive: if the row hasn't been written yet (e.g. fresh install
+// where the sweeper hasn't ticked once) we return an empty streak so
+// the evaluator falls into the "no_failure" recovery branch rather
+// than pretending an alert has fired.
+async function loadUndoStagingStreak(): Promise<FailureStreak> {
+  const r = await db.execute(sql`
+    SELECT consecutive_failures, streak_started_at, last_error, last_ran_at
+      FROM webhook_default_view_undo_sweep_state
+     WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: Array<{
+      consecutive_failures: number | string | null;
+      streak_started_at: string | Date | null;
+      last_error: string | null;
+      last_ran_at: string | Date | null;
+    }>;
+  }).rows[0];
+  if (!row) {
+    return { count: 0, startedAt: null, latestError: null, consideredRows: 0 };
+  }
+  const count = Number(row.consecutive_failures ?? 0);
+  let startedAt: Date | null = null;
+  if (count > 0 && row.streak_started_at) {
+    startedAt = row.streak_started_at instanceof Date
+      ? row.streak_started_at
+      : new Date(row.streak_started_at);
+  }
+  return {
+    count,
+    startedAt,
+    latestError: count > 0 ? (row.last_error ?? null) : null,
+    consideredRows: row.last_ran_at ? 1 : 0,
+  };
+}
+
 async function loadFilterRescueStreak(): Promise<FailureStreak> {
   // The state-table-bootstrap path inside webhooks.ts is idempotent;
   // if the row hasn't been written yet the SELECT just returns an
@@ -1824,12 +1885,14 @@ export async function evaluatePurgerFailureAlert(opts: {
   // instead of going through the history-aggregation path.
   const streak = opts.purgerKey === "filter_rescue"
     ? await loadFilterRescueStreak()
-    : summarizeStreak(
-        await loadRecentHistory(
-          opts.purgerKey,
-          Math.min(Math.max(consecThreshold + 1, 50), 200),
-        ),
-      );
+    : opts.purgerKey === "undo_staging"
+      ? await loadUndoStagingStreak()
+      : summarizeStreak(
+          await loadRecentHistory(
+            opts.purgerKey,
+            Math.min(Math.max(consecThreshold + 1, 50), 200),
+          ),
+        );
 
   // Recovery / no failures: clear the in-app alert (if any) and bail.
   if (streak.count === 0) {

@@ -1392,7 +1392,10 @@ type PurgerAlertStateDTO = {
   // Task #604: filter_rescue joins shared_view_events + delivery_body
   // so the same snooze control + channel-readiness chips render under
   // the filter-rescue retention sub-card too.
-  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
+  // Task #635: undo_staging joins the same snooze/ack pipeline so the
+  // default-view undo-staging sweeper sub-card renders the same
+  // `<PurgerAlertSnoozeControl>` + channel-readiness chips.
+  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging";
   label: string;
   lastAlertAt: string | null;
   lastAlertStreak: number;
@@ -2162,7 +2165,7 @@ function PurgerAlertSnoozeControl({
 // timeline doesn't dominate the viewport for healthy installs.
 type PurgerAlertHistoryEntry = {
   id: number;
-  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
+  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging";
   label: string;
   // Task #1300 — `acknowledged` is admin "I'm working on it" audit
   // entry; renders as a sky-tinted neutral row in the timeline.
@@ -2282,7 +2285,7 @@ export function resolvePurgerAlertHistoryRange(
 export function PurgerAlertHistoryPanel() {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<
-    "all" | "shared_view_events" | "delivery_body" | "filter_rescue"
+    "all" | "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging"
   >("all");
   // Task #1298 — pre-populate the from/to window with the same
   // rolling 30-day envelope the panel previously used implicitly, so
@@ -2394,6 +2397,9 @@ export function PurgerAlertHistoryPanel() {
                 { v: "shared_view_events", label: "Shared-view events" },
                 { v: "delivery_body", label: "Delivery body" },
                 { v: "filter_rescue", label: "Filter rescue" },
+                // Task #635: default-view undo-staging sweeper joins
+                // the same on-call alert pipeline.
+                { v: "undo_staging", label: "Undo staging" },
               ] as const
             ).map(opt => (
               <Button
@@ -12514,9 +12520,17 @@ export default function WebhookSubscriptions() {
     () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "filter_rescue") ?? null,
     [purgerAlertsQuery.data],
   );
+  // Task #635 — alert state for the default-view undo-staging sweeper.
+  // Mirrors the three memos above so the same `<PurgerAlertSnoozeControl>`
+  // + channel-readiness chips render under the undo-staging sub-card and
+  // honour the same snooze/ack/mute UX as the other purgers.
+  const undoStagingAlertState = useMemo(
+    () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "undo_staging") ?? null,
+    [purgerAlertsQuery.data],
+  );
 
   const snoozePurgerAlertMutation = useMutation({
-    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue"; hours: number }) =>
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging"; hours: number }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
         `/public-api/webhooks/purger-alerts/${vars.purgerKey}/snooze`,
         {
@@ -12547,7 +12561,7 @@ export default function WebhookSubscriptions() {
   // notifications still fire and a future incident on the same purger
   // will page on-call normally.
   const acknowledgePurgerAlertMutation = useMutation({
-    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" }) =>
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging" }) =>
       jsonFetch<{ state: PurgerAlertStateDTO; decision: string }>(
         `/public-api/webhooks/purger-alerts/${vars.purgerKey}/acknowledge`,
         {
@@ -12580,7 +12594,7 @@ export default function WebhookSubscriptions() {
   });
 
   const unsnoozePurgerAlertMutation = useMutation({
-    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" }) =>
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging" }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
         `/public-api/webhooks/purger-alerts/${vars.purgerKey}/unsnooze`,
         {
@@ -15908,6 +15922,36 @@ export default function WebhookSubscriptions() {
                   </div>
                 ) : null}
               </>
+            ) : null}
+            {/* Task #635 — same `<PurgerAlertSnoozeControl>` the
+                shared-view-events, delivery-body, and filter-rescue
+                retention sub-cards above render. The default-view
+                undo-staging sweeper now feeds the same on-call alert
+                pipeline (`purger-failure-alerts.ts`), so admins get the
+                snooze/mute + "I'm working on it" acknowledgement
+                affordance here too. The in-app admin alert (bell +
+                digest) continues to surface the active failure when
+                snoozed — snoozing only mutes the page on
+                email/Slack/webhook so on-call isn't paged while the
+                operator investigates. */}
+            {isOrgAdmin && undoStagingAlertState ? (
+              <PurgerAlertSnoozeControl
+                state={undoStagingAlertState}
+                onSnooze={(hours) =>
+                  snoozePurgerAlertMutation.mutate({ purgerKey: "undo_staging", hours })
+                }
+                onUnsnooze={() =>
+                  unsnoozePurgerAlertMutation.mutate({ purgerKey: "undo_staging" })
+                }
+                onAcknowledge={() =>
+                  acknowledgePurgerAlertMutation.mutate({ purgerKey: "undo_staging" })
+                }
+                isMutating={
+                  snoozePurgerAlertMutation.isPending ||
+                  unsnoozePurgerAlertMutation.isPending ||
+                  acknowledgePurgerAlertMutation.isPending
+                }
+              />
             ) : null}
           </div>
         </CardContent>

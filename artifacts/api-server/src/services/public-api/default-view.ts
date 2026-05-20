@@ -31,6 +31,16 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { randomBytes } from "crypto";
+// Task #635: wire the undo-staging sweeper into the same on-call alert
+// pipeline used by the shared-view-events and delivery-body purgers.
+// `notifyPurgerTickOutcome` raises/clears the in-app `tick_failed`
+// admin alert on every state transition; `evaluatePurgerFailureAlert`
+// runs the threshold-gated pager that honours the snooze/mute control
+// in the admin Webhooks UI.
+import {
+  evaluatePurgerFailureAlert,
+  notifyPurgerTickOutcome,
+} from "./purger-failure-alerts.js";
 
 let bootstrapped = false;
 
@@ -153,6 +163,21 @@ export async function bootstrapDefaultView(): Promise<void> {
       updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT webhook_default_view_undo_sweep_state_singleton CHECK (id = 1)
     );
+  `);
+  // Task #635: track the trailing failure streak on the same singleton
+  // state row so the shared on-call alerter (`purger-failure-alerts.ts`)
+  // can synthesize a `FailureStreak` for the undo-staging sweeper
+  // without needing a per-tick history table. Mirrors the columns the
+  // filter-rescue purger added in Task #604. Added with
+  // `ADD COLUMN IF NOT EXISTS` so existing installs migrate in place
+  // on the next boot without a separate migration step.
+  await db.execute(sql`
+    ALTER TABLE webhook_default_view_undo_sweep_state
+      ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0
+  `);
+  await db.execute(sql`
+    ALTER TABLE webhook_default_view_undo_sweep_state
+      ADD COLUMN IF NOT EXISTS streak_started_at TIMESTAMPTZ
   `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
@@ -878,23 +903,83 @@ export async function sweepExpiredUndoEntries(): Promise<number> {
   // mask the underlying DELETE outcome (success or error). Awaited
   // so test fakes can observe the call without race conditions.
   try {
-    await db.execute(sql`
-      INSERT INTO webhook_default_view_undo_sweep_state
-        (id, last_ran_at, last_success, last_cleared, last_duration_ms,
-         last_error, updated_at)
-      VALUES
-        (1, NOW(), ${success}, ${deleted}, ${durationMs}, ${errorMsg}, NOW())
-      ON CONFLICT (id) DO UPDATE
-        SET last_ran_at      = EXCLUDED.last_ran_at,
-            last_success     = EXCLUDED.last_success,
-            last_cleared     = EXCLUDED.last_cleared,
-            last_duration_ms = EXCLUDED.last_duration_ms,
-            last_error       = EXCLUDED.last_error,
-            updated_at       = EXCLUDED.updated_at
-    `);
+    // Task #635: also maintain the trailing failure streak
+    // (`consecutive_failures` + `streak_started_at`) on the same
+    // singleton row. On SUCCESS reset the streak; on FAILURE bump the
+    // counter and pin `streak_started_at` to the first failure. The
+    // shared on-call alerter (`evaluatePurgerFailureAlert` for
+    // `purger_key="undo_staging"`) synthesizes a `FailureStreak` from
+    // these columns so it can reuse the same threshold + snooze logic
+    // it applies to the other purgers. Mirrors the filter-rescue
+    // purger's state-write pattern in webhooks.ts (Task #604).
+    if (success) {
+      await db.execute(sql`
+        INSERT INTO webhook_default_view_undo_sweep_state
+          (id, last_ran_at, last_success, last_cleared, last_duration_ms,
+           last_error, consecutive_failures, streak_started_at, updated_at)
+        VALUES
+          (1, NOW(), true, ${deleted}, ${durationMs}, NULL, 0, NULL, NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_ran_at          = EXCLUDED.last_ran_at,
+              last_success         = EXCLUDED.last_success,
+              last_cleared         = EXCLUDED.last_cleared,
+              last_duration_ms     = EXCLUDED.last_duration_ms,
+              last_error           = EXCLUDED.last_error,
+              consecutive_failures = 0,
+              streak_started_at    = NULL,
+              updated_at           = EXCLUDED.updated_at
+      `);
+    } else {
+      await db.execute(sql`
+        INSERT INTO webhook_default_view_undo_sweep_state
+          (id, last_ran_at, last_success, last_cleared, last_duration_ms,
+           last_error, consecutive_failures, streak_started_at, updated_at)
+        VALUES
+          (1, NOW(), false, ${deleted}, ${durationMs}, ${errorMsg},
+           1, NOW(), NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_ran_at          = EXCLUDED.last_ran_at,
+              last_success         = EXCLUDED.last_success,
+              last_cleared         = EXCLUDED.last_cleared,
+              last_duration_ms     = EXCLUDED.last_duration_ms,
+              last_error           = EXCLUDED.last_error,
+              consecutive_failures = webhook_default_view_undo_sweep_state.consecutive_failures + 1,
+              streak_started_at    = COALESCE(webhook_default_view_undo_sweep_state.streak_started_at,
+                                              EXCLUDED.streak_started_at),
+              updated_at           = EXCLUDED.updated_at
+      `);
+    }
   } catch (e) {
     console.error(
       "[PublicAPI] failed to record default-view undo sweep state:",
+      e,
+    );
+  }
+  // Task #635: wire the undo-staging sweeper into the same on-call
+  // alert pipeline used by shared-view-events and delivery-body. The
+  // first call raises/clears the in-app `tick_failed` admin alert
+  // (bell + email digest) immediately on every state transition; the
+  // second runs the threshold-gated on-call pager (consecutive
+  // failures crosses the configured threshold ⇒ paged on every
+  // configured channel, honouring the same snooze/mute control as
+  // the other purgers). Both are wrapped in their own try/catch so an
+  // alerting hiccup (DB blip, slow Slack endpoint) can never propagate
+  // back to the sweep outcome — the state row above is authoritative.
+  // Awaited so test fakes can observe the call without race conditions.
+  try {
+    await notifyPurgerTickOutcome({
+      purgerKey: "undo_staging",
+      success,
+      error: errorMsg,
+    });
+  } catch (e) {
+    console.error("[PublicAPI] undo-staging tick-outcome alert failed:", e);
+  }
+  try {
+    await evaluatePurgerFailureAlert({ purgerKey: "undo_staging" });
+  } catch (e) {
+    console.error(
+      "[PublicAPI] undo-staging purger failure-alert evaluation failed:",
       e,
     );
   }
