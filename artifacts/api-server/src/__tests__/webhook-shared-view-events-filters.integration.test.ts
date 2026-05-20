@@ -489,7 +489,7 @@ describe("Task #358/418: shared-view audit history actors endpoint", () => {
     expect(byId.get(baileyAId)).toBe("Filter Bailey");
   });
 
-  it("never surfaces another org's actors", async () => {
+  it("never surfaces another org's actors (Task #525)", async () => {
     // Cassey (Org B) appears in Org B's event log but must NOT
     // appear in Alex's Org A actors response.
     const resA = await request()
@@ -509,5 +509,117 @@ describe("Task #358/418: shared-view audit history actors endpoint", () => {
     // Cassey's own id is the only one we seeded for Org B; they
     // should appear in their own org's response.
     expect(actorsB.some((a) => a.actorUserId === casseyBId)).toBe(true);
+  });
+});
+
+// Task #525 — Task #483 added a unique-prefix cross-org leak assertion
+// to the CSV export tests (`webhook-shared-view-events-csv.integration
+// .test.ts`). The JSON list endpoint backing the audit panel and the
+// `/events/actors` dropdown read from the same `webhook_shared_view
+// _events` table and have an equivalent `WHERE org_id = …` clause that
+// could silently regress. This describe block mirrors the CSV pattern
+// for those two reads:
+//
+//   * Seed events under ORG_B using a process-unique view-name prefix
+//     (so the assertions are immune to noise from other tests) AND a
+//     fresh actor whose ONLY events live under ORG_B (so the actors
+//     dropdown assertion can pin on that exact id rather than fishing
+//     for view names).
+//   * As Org A's admin, hit the JSON list and assert (a) the org A
+//     baseline rows are still there (so the test isn't trivially
+//     passing on an empty response), (b) no row carries the cross-org
+//     view-name prefix, and (c) the symmetric negative-space query
+//     filtering on that prefix comes back empty.
+//   * As Org A's admin, hit the actors dropdown and assert the
+//     cross-org-only actor is absent. Then sanity-check the same call
+//     from an Org B admin returns it — otherwise the negative
+//     assertion above could pass simply because the seed never landed.
+describe("Task #525: cross-org isolation for the JSON list and actors dropdown", () => {
+  const CROSS_TAG = `orgB525-${TAG}`;
+  let crossOrgOnlyActorId = 0;
+
+  beforeAll(async () => {
+    const sv = await import("../services/public-api/saved-views");
+    // Brand-new user whose ONLY events live under ORG_B. If
+    // `listSharedViewEventActors` ever drops its `WHERE org_id = …`
+    // clause, this id will surface in Org A's dropdown response.
+    const u = await exec<{ id: number }>(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-orgB-only`}, 'x', ${"Cross Org B Only"}, 'org_admin', NULL, true) RETURNING id
+    `);
+    crossOrgOnlyActorId = Number(u.rows[0]!.id);
+
+    await sv.recordSharedViewEvent({
+      orgId: ORG_B, actorUserId: crossOrgOnlyActorId,
+      viewName: `${CROSS_TAG}-leak-1`, action: "updated",
+    });
+    await sv.recordSharedViewEvent({
+      orgId: ORG_B, actorUserId: crossOrgOnlyActorId,
+      viewName: `${CROSS_TAG}-leak-2`, action: "deleted",
+    });
+    await sv.recordSharedViewEvent({
+      orgId: ORG_B, actorUserId: crossOrgOnlyActorId,
+      viewName: `${CROSS_TAG}-leak-3`, action: "updated",
+    });
+  });
+
+  afterAll(async () => {
+    try {
+      await exec(sql`DELETE FROM webhook_shared_view_events WHERE actor_user_id = ${crossOrgOnlyActorId}`);
+      await exec(sql`DELETE FROM auth_users WHERE id = ${crossOrgOnlyActorId}`);
+    } catch { /* best-effort */ }
+  });
+
+  it("does not leak events from other orgs into the caller's JSON list", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(res.status).toBe(200);
+    const events = res.body.events as EventRow[];
+
+    // Sanity-check: the Org A baseline rows from `beforeAll` must
+    // still be present, otherwise the no-leak assertion below would
+    // trivially pass on an accidentally-empty response.
+    expect(events.some((e) => seededNamesA.has(e.viewName))).toBe(true);
+
+    // No row in Org A's list may carry the ORG_B-only view-name
+    // prefix. A substring check is enough because `CROSS_TAG`
+    // embeds `process.pid` AND is prefixed with `orgB525-`, so it
+    // cannot collide with anything else seeded in this test file.
+    for (const e of events) {
+      expect(e.viewName.includes(CROSS_TAG)).toBe(false);
+    }
+
+    // Negative-space mirror of the CSV test: filtering Org A on the
+    // cross-org prefix must come back with zero rows. If the
+    // `WHERE org_id = …` clause were dropped, the ORG_B rows would
+    // satisfy the viewName filter and land here.
+    const filtered = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=${encodeURIComponent(CROSS_TAG)}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(filtered.status).toBe(200);
+    expect((filtered.body.events as EventRow[]).length).toBe(0);
+  });
+
+  it("does not leak actors from other orgs into the caller's editor dropdown", async () => {
+    const resA = await request()
+      .get("/api/public-api/webhooks/saved-views/events/actors")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(resA.status).toBe(200);
+    const actorsA = resA.body.actors as ActorRow[];
+
+    // The Org-B-only actor must not appear in Org A's dropdown.
+    expect(actorsA.every((a) => a.actorUserId !== crossOrgOnlyActorId)).toBe(true);
+
+    // Symmetric sanity-check: the same call from Cassey (Org B)
+    // DOES return the Org-B-only actor — proves the seed actually
+    // landed and the negative assertion above is meaningful rather
+    // than passing because the row was never written.
+    const resB = await request()
+      .get("/api/public-api/webhooks/saved-views/events/actors")
+      .set("Authorization", `Bearer ${casseyBToken}`);
+    expect(resB.status).toBe(200);
+    const actorsB = resB.body.actors as ActorRow[];
+    expect(actorsB.some((a) => a.actorUserId === crossOrgOnlyActorId)).toBe(true);
   });
 });
