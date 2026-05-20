@@ -61,6 +61,12 @@ export interface SaveViewDialogProps {
   isEditorIdle: (e: SharedViewPresenceEditor) => boolean;
   commitSavedView: () => void;
   reloadLatestForSaveDialog: () => Promise<void> | void;
+  // Task #522 — when the shared-view SSE channel is down, surface a
+  // matching staleness warning in the dialog header so an admin
+  // about to overwrite a shared view sees the same indicator that
+  // now sits next to the saved-views chip row and the audit history
+  // card. Clears the moment the SSE reattaches.
+  sharedSseConnected: boolean;
 }
 
 function SaveViewDialogImpl(props: SaveViewDialogProps) {
@@ -88,6 +94,7 @@ function SaveViewDialogImpl(props: SaveViewDialogProps) {
     isEditorIdle,
     commitSavedView,
     reloadLatestForSaveDialog,
+    sharedSseConnected,
   } = props;
 
   const handleOpenChange = useCallback(
@@ -101,7 +108,25 @@ function SaveViewDialogImpl(props: SaveViewDialogProps) {
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent data-testid="dialog-save-subs-view">
         <DialogHeader>
-          <DialogTitle>Save filter view</DialogTitle>
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle>Save filter view</DialogTitle>
+            {/* Task #522 — same SSE staleness signal as the chip row
+                and the audit history card. Surfaces in the dialog
+                header so a user about to overwrite a shared view
+                sees the warning before clicking Save. Clears the
+                moment the SSE reattaches. */}
+            {!sharedSseConnected && (
+              <span
+                className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+                role="status"
+                title="Live updates for shared views are temporarily offline. Another admin's save may not have reached you yet — reload before overwriting."
+                data-testid="status-save-view-dialog-realtime-offline"
+              >
+                <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+                Realtime offline
+              </span>
+            )}
+          </div>
           <DialogDescription>
             Give this combination of sort + thresholds a friendly name.
             It will appear as a quick-pick chip above the filter row, and

@@ -16583,7 +16583,17 @@ export default function WebhookSubscriptions() {
             const hasVisibleChips = savedViews.some(
               (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
             );
-            if (!hasVisibleChips && !defaultView && hiddenSharedCount === 0) {
+            if (
+              !hasVisibleChips
+              && !defaultView
+              && hiddenSharedCount === 0
+              // Task #522 — even when the admin has no saved-view
+              // chips of their own, still render the chip-row container
+              // while the shared-view SSE is down so the matching
+              // "Realtime offline" indicator (mirroring the audit
+              // card's badge) has somewhere to surface.
+              && sharedSseConnected
+            ) {
               return null;
             }
             return (
@@ -16656,6 +16666,27 @@ export default function WebhookSubscriptions() {
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
+              {/* Task #522 — the same SSE channel that drives the audit
+                  history card also powers the "Editing now" presence
+                  chips on shared saved-view chips and the live
+                  shared_view_event toasts. When that socket drops, the
+                  chip row goes silently stale just like the audit card
+                  did before Task #497 added its Reconnecting badge.
+                  Mirror the same warning here so an admin saving a
+                  shared view in the toolbar sees the staleness cue
+                  next to the chip they're about to edit — clears the
+                  moment the SSE reattaches. */}
+              {!sharedSseConnected && (
+                <span
+                  className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+                  role="status"
+                  title="Live updates for shared views are temporarily offline. The chip row is still refreshing every 60 seconds in the background."
+                  data-testid="status-saved-views-chip-row-realtime-offline"
+                >
+                  <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  Realtime offline
+                </span>
+              )}
               {pendingSyncOps.length > 0 && (
                 // Task #301 + #326: quiet inline indicator that fires
                 // when one or more saved-views syncs (save / rename /
@@ -20722,6 +20753,7 @@ export default function WebhookSubscriptions() {
         isEditorIdle={isEditorIdle}
         commitSavedView={stableCommitSavedView}
         reloadLatestForSaveDialog={stableReloadLatestForSaveDialog}
+        sharedSseConnected={sharedSseConnected}
       />
 
       {/*
