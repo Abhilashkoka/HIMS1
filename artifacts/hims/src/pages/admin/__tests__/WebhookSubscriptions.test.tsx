@@ -2187,6 +2187,122 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #528: browser Back/Forward (popstate) re-syncs every deliveries-log filter from the URL, and a bare URL leaves in-memory state alone", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Start with a fully-populated URL so the initial paint pins all
+    // five filter knobs to deliberately non-default values.
+    window.history.replaceState(
+      null,
+      "",
+      "/?delStatus=delivered&delEvent=invoice&delUrl=stripe&delBranch=__all__&delPageSize=150",
+    );
+
+    try {
+      renderPage();
+
+      // Wait for the toolbar to mount + URL-mirror effect to settle.
+      await screen.findByTestId("input-delivery-event");
+      await waitFor(() => {
+        const eventInput = screen.getByTestId(
+          "input-delivery-event",
+        ) as HTMLInputElement;
+        expect(eventInput.value).toBe("invoice");
+      });
+      expect(
+        (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
+      ).toBe("stripe");
+      expect(
+        screen.getByTestId("select-delivery-status").textContent,
+      ).toMatch(/Delivered/);
+
+      // Simulate Back/Forward by pushing a completely different set of
+      // del* params. Wouter patches history.pushState to fan out to
+      // its location subscribers, so `useSearch()` flips and the
+      // `useEffect(..., [search])` resync block must propagate every
+      // knob into the visible inputs.
+      await act(async () => {
+        window.history.pushState(
+          null,
+          "",
+          "/?delStatus=failed&delEvent=patient&delUrl=hooks&delBranch=__all__&delPageSize=200",
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          (screen.getByTestId("input-delivery-event") as HTMLInputElement).value,
+        ).toBe("patient");
+      });
+      expect(
+        (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
+      ).toBe("hooks");
+      expect(
+        screen.getByTestId("select-delivery-status").textContent,
+      ).toMatch(/Failed/);
+      expect(
+        screen.getByTestId("select-delivery-status").textContent,
+      ).not.toMatch(/Delivered/);
+
+      // The URL-mirror effect should echo the new state back to the URL
+      // (and not leave any of the prior values lingering).
+      await waitFor(() => {
+        const search = window.location.search;
+        expect(search).toContain("delStatus=failed");
+        expect(search).toContain("delEvent=patient");
+        expect(search).toContain("delUrl=hooks");
+        expect(search).toContain("delBranch=__all__");
+        expect(search).toContain("delPageSize=200");
+        expect(search).not.toContain("delStatus=delivered");
+        expect(search).not.toContain("delEvent=invoice");
+        expect(search).not.toContain("delUrl=stripe");
+        expect(search).not.toContain("delPageSize=150");
+      });
+
+      // Now push a BARE URL (no del* params at all). Per the comment
+      // above the `useEffect(..., [search])` block in
+      // WebhookSubscriptions.tsx, this must leave the in-memory
+      // filter state alone — otherwise the localStorage-derived
+      // defaults from first paint would be wiped whenever the admin
+      // navigates to a sibling URL that happens to drop these knobs.
+      await act(async () => {
+        window.history.pushState(null, "", "/admin/webhooks");
+      });
+
+      // Inputs keep the previous (post-Back/Forward) values.
+      await waitFor(() => {
+        expect(
+          (screen.getByTestId("input-delivery-event") as HTMLInputElement).value,
+        ).toBe("patient");
+      });
+      expect(
+        (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
+      ).toBe("hooks");
+      expect(
+        screen.getByTestId("select-delivery-status").textContent,
+      ).toMatch(/Failed/);
+
+      // The mirror effect only runs when *state* changes, so a bare
+      // URL push that triggers the resync's no-op branch should not
+      // re-stamp anything onto the URL. Pin that the URL really is
+      // bare — combined with the input assertions above, this proves
+      // a regression that reset state to defaults on the bare URL
+      // (which would also clear the URL via the mirror) didn't fire.
+      expect(window.location.search).toBe("");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #485: rescue banner depends only on row count, not on whether the filter came from the URL or localStorage", async () => {
     retentionStats = {
       ...baseRetentionStats,
