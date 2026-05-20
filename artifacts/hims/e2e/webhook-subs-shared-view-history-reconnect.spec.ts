@@ -331,9 +331,15 @@ const SSE_HARNESS = `
 
 test("admin B's audit panel survives an SSE drop and recovers via poll fallback then SSE re-attach", async ({ browser }) => {
   // Total budget: ~10s setup + ~5s SSE attach + ~5s drop + edit +
-  // up to 75s poll-fallback wait + up to 75s SSE reconnect wait +
-  // edit + ~10s SSE refresh ≈ 200s. Pad to 240s.
-  test.setTimeout(240_000);
+  // up to 75s poll-fallback wait + up to 20s SSE reconnect wait +
+  // edit + ~10s SSE refresh ≈ 130s. Pad to 150s.
+  //
+  // The SSE reconnect budget was 75s historically because the page
+  // sat on the 60s exponential-backoff ceiling after a drop. Task
+  // #498 added opportunistic reconnect on browser online/focus
+  // events, so the stream now re-attaches within seconds of the
+  // network returning — 20s is comfortably enough headroom.
+  test.setTimeout(150_000);
 
   // Two completely independent BrowserContexts — separate cookies,
   // separate localStorage, separate EventSource. Required so the
@@ -422,14 +428,17 @@ test("admin B's audit panel survives an SSE drop and recovers via poll fallback 
 
     // ── Re-attach SSE: unblock the URL and wait for reconnect ───
     // Set up the response wait BEFORE unrouting so we can't miss
-    // the next retry attempt. The retry backoff at this point can
-    // be 5s, 10s, 20s, 40s, capped at 60s — wait up to ~75s for
-    // the next attempt to land.
+    // the next retry attempt. Historically this had to absorb the
+    // 60s exponential-backoff ceiling, but Task #498 added an
+    // opportunistic reconnect that re-attaches the stream as soon
+    // as the browser fires online/focus — so the next attempt
+    // lands within a few seconds of unrouting. 20s is comfortable
+    // headroom on CI.
     const sseReconnected = pageB.waitForResponse(
       (r) =>
         r.url().includes("/public-api/webhooks/saved-views/events/stream")
         && r.status() === 200,
-      { timeout: 75_000 },
+      { timeout: 20_000 },
     );
     await pageB.unroute(SSE_URL_RE);
     await sseReconnected;
