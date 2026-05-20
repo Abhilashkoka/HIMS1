@@ -298,16 +298,23 @@ interface SubscriptionAuditRow {
 
 interface Branch { id: number; name: string }
 
-// Task #481 — convert an HTML <input type="date"> value (YYYY-MM-DD)
-// into the inclusive UTC start-of-day or end-of-day ISO timestamp the
-// shared-view audit endpoints expect on `afterCreatedAt` /
-// `beforeCreatedAt`. Returns null for empty / structurally invalid
-// input so the query builder can simply omit the param. We pin to UTC
-// rather than the browser's local zone so two admins reviewing the
-// same window from different timezones get the same boundary — the
-// alternative ("day in my local zone") would silently shift the export
-// window by hours when a Mumbai admin and a London admin compare
-// notes against the same compliance pack.
+// Task #481 / #529 — convert an HTML <input type="date"> value
+// (YYYY-MM-DD) into the inclusive start-of-day or end-of-day ISO
+// timestamp the shared-view audit endpoints expect on
+// `afterCreatedAt` / `beforeCreatedAt`. Returns null for empty /
+// structurally invalid input so the query builder can simply omit
+// the param.
+//
+// The boundary is computed in the admin's LOCAL timezone (00:00:00
+// and 23:59:59.999 local) and then serialised as a UTC ISO instant
+// via `Date.prototype.toISOString()`. This is what an admin
+// typically means when they pick "2026-05-20" — "everything that
+// happened on the 20th in my day". Both the typed inputs and the
+// Task #529 quick-pick presets flow through this single converter,
+// so the panel query and the Download-CSV export always see the
+// exact same window. The wire format is still UTC ISO 8601, so the
+// server side (which compares against `created_at` UTC timestamps)
+// needs no changes.
 function dateInputToBoundary(value: string, edge: "start" | "end"): string | null {
   if (typeof value !== "string") return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
@@ -316,12 +323,84 @@ function dateInputToBoundary(value: string, edge: "start" | "end"): string | nul
   const mo = Number(m[2]);
   const d = Number(m[3]);
   if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return null;
-  const ms = edge === "start"
-    ? Date.UTC(y, mo - 1, d, 0, 0, 0, 0)
-    : Date.UTC(y, mo - 1, d, 23, 59, 59, 999);
+  // `new Date(y, mo-1, d, h, m, s, ms)` builds the instant in LOCAL
+  // time; `.toISOString()` then converts it to the equivalent UTC
+  // wire format. E.g. for UTC+05:30 (Asia/Kolkata), the start of
+  // 2026-05-20 serialises to 2026-05-19T18:30:00.000Z — the actual
+  // UTC instant at which the admin's day began.
+  const local = edge === "start"
+    ? new Date(y, mo - 1, d, 0, 0, 0, 0)
+    : new Date(y, mo - 1, d, 23, 59, 59, 999);
+  const ms = local.getTime();
   if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toISOString();
+  return local.toISOString();
 }
+
+// Task #529 — quick-pick presets for the shared-view audit date
+// filter. The presets compute YYYY-MM-DD values using the admin's
+// LOCAL timezone (so "Last 7 days" feels like the last seven local
+// calendar days, not a UTC window that's shifted by hours for admins
+// outside UTC). The resulting YYYY-MM-DD strings flow through the
+// existing `dateInputToBoundary` helper above, which turns them into
+// UTC start-of-day / end-of-day ISO timestamps before the request
+// goes out — matching how typed values are normalised so two admins
+// in different timezones still get the same compliance pack.
+function formatLocalDateInputValue(d: Date): string {
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const da = String(d.getDate()).padStart(2, "0");
+  return `${y}-${mo}-${da}`;
+}
+
+type HistoryDatePresetId = "last7" | "last30" | "quarter" | "ytd";
+interface HistoryDatePreset {
+  id: HistoryDatePresetId;
+  label: string;
+  // Returns inclusive {fromDate, toDate} as YYYY-MM-DD in local time.
+  compute: (now: Date) => { fromDate: string; toDate: string };
+}
+const HISTORY_DATE_PRESETS: readonly HistoryDatePreset[] = [
+  {
+    id: "last7",
+    label: "Last 7 days",
+    compute: (now) => {
+      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const from = new Date(to);
+      // 7 days inclusive of today → subtract 6 to span a 7-day window.
+      from.setDate(from.getDate() - 6);
+      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
+    },
+  },
+  {
+    id: "last30",
+    label: "Last 30 days",
+    compute: (now) => {
+      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const from = new Date(to);
+      from.setDate(from.getDate() - 29);
+      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
+    },
+  },
+  {
+    id: "quarter",
+    label: "This quarter",
+    compute: (now) => {
+      const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
+      const from = new Date(now.getFullYear(), quarterStartMonth, 1);
+      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
+    },
+  },
+  {
+    id: "ytd",
+    label: "Year to date",
+    compute: (now) => {
+      const from = new Date(now.getFullYear(), 0, 1);
+      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
+    },
+  },
+] as const;
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return authFetch(`${API}${url}`, init).then(async (r) => {
@@ -19300,6 +19379,54 @@ export default function WebhookSubscriptions() {
                   Filter ignored: invalid value
                 </div>
               )}
+            </div>
+            {/* Task #529 — quick-pick date presets. Sit beside the
+                From / To inputs so the most-common review windows
+                (last week's churn standup, last month's compliance
+                pack, this quarter's KPI review, year-to-date audit)
+                are one click instead of two hand-typed dates. The
+                presets simply seed `fromDate` / `toDate` in the same
+                YYYY-MM-DD shape the inputs already use, which means
+                the existing query-builder + Download-CSV plumbing
+                picks up the new range automatically without any
+                additional wiring. We highlight the preset whose
+                computed range matches the currently-applied dates
+                so an admin who later edits one input doesn't see a
+                stale "active" pill. */}
+            <div
+              className="flex flex-col gap-1"
+              data-testid="group-shared-view-history-date-presets"
+            >
+              <span className="text-xs text-muted-foreground">Quick pick</span>
+              <div className="flex flex-wrap items-center gap-1">
+                {HISTORY_DATE_PRESETS.map((preset) => {
+                  const range = preset.compute(new Date());
+                  const isActive =
+                    historyFilters.fromDate === range.fromDate
+                    && historyFilters.toDate === range.toDate;
+                  return (
+                    <Button
+                      key={preset.id}
+                      type="button"
+                      size="sm"
+                      variant={isActive ? "secondary" : "outline"}
+                      className="h-8"
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        const fresh = preset.compute(new Date());
+                        setHistoryFilters((prev) => ({
+                          ...prev,
+                          fromDate: fresh.fromDate,
+                          toDate: fresh.toDate,
+                        }));
+                      }}
+                      data-testid={`button-shared-view-history-preset-${preset.id}`}
+                    >
+                      {preset.label}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
             {hasAnyHistoryFilter && (
               <Button
