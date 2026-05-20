@@ -121,17 +121,17 @@ test.beforeAll(async () => {
   // re-check this just before the test runs (see below) to keep the
   // assertion ground truth honest.
   //
-  // `cleared = 1` (rather than 0) so the bar has non-zero height and
-  // therefore actually renders. Recharts skips drawing a path when
-  // both height and y-extent collapse to zero, so a failed tick that
-  // recorded `cleared = 0` would render as an invisible bar — the
-  // tooltip data is wired through, but there's no path to hover. A
-  // partial-clear-then-fail (cleared > 0, success=false) is a
-  // realistic failure shape and is what we want to assert on.
+  // `cleared = 0` is the harder failure shape (Task #520): the purge
+  // SQL threw before the DELETE ran, so nothing was removed. Recharts
+  // would skip drawing a zero-height bar by default, which is exactly
+  // the regression Task #520 fixes by forcing a `minPointSize` floor
+  // on error-status bars. Seeding cleared=0 here keeps the chart-bar
+  // assertion below honest — if the fix regresses, the bar disappears
+  // and the test fails.
   const [{ id: historyRowId }] = await q<{ id: number }>(
     `INSERT INTO webhook_shared_view_events_purge_history
        (ran_at, cleared, duration_ms, success, error)
-     VALUES (NOW(), 1, 12, false, $1)
+     VALUES (NOW(), 0, 12, false, $1)
      RETURNING id`,
     [ERROR_MESSAGE],
   );
@@ -189,10 +189,15 @@ test("admin Webhooks page surfaces a seeded failed shared-view-events tick as a 
      ORDER BY id DESC LIMIT 1`,
   );
   if (latest[0]?.id !== fixtures.historyRowId) {
+    // Match the beforeAll seed shape exactly (cleared = 0) so this
+    // self-healing path also validates the Task #520 regression — if
+    // the minPointSize floor regresses, both the primary and the
+    // fallback insert produce an invisible bar and the chart-bar
+    // assertions below fail.
     const [{ id }] = await q<{ id: number }>(
       `INSERT INTO webhook_shared_view_events_purge_history
          (ran_at, cleared, duration_ms, success, error)
-       VALUES (NOW(), 1, 12, false, $1)
+       VALUES (NOW(), 0, 12, false, $1)
        RETURNING id`,
       [ERROR_MESSAGE],
     );
