@@ -52,7 +52,9 @@ import {
   getAccountHealthHistory,
   getAccountHealthSnapshot,
   getLastBulkRecompute,
+  getManualRefreshCooldownSeconds,
   getRecentBulkRecomputes,
+  getSecondsSinceLastManualRefresh,
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
@@ -461,6 +463,42 @@ router.post(
         error: "Only the account owner or an org admin can recompute the health score",
       });
       return;
+    }
+
+    // Cross-user cooldown (Task #581). The per-(user, account) limiter
+    // upstream only stops a single rep from spamming; two reps sharing the
+    // account can still each fire an AI recompute seconds apart. Enforce a
+    // single shared cooldown window per account so the most-recent manual
+    // refresh (regardless of who clicked) suppresses follow-ups.
+    const cooldownSeconds = getManualRefreshCooldownSeconds();
+    if (cooldownSeconds > 0) {
+      const last = await getSecondsSinceLastManualRefresh(accountId, orgId);
+      if (
+        last.secondsSince !== null &&
+        last.secondsSince < cooldownSeconds
+      ) {
+        const remaining = cooldownSeconds - last.secondsSince;
+        const who = last.triggeredByName ?? "Someone";
+        const isSelf = last.triggeredBy !== null && last.triggeredBy === userId;
+        const whoLabel = isSelf ? "You" : who;
+        const nextAvailableAt = new Date(
+          Date.now() + remaining * 1000,
+        ).toISOString();
+        res
+          .status(429)
+          .setHeader("Retry-After", String(remaining))
+          .json({
+            error: `${whoLabel} refreshed this ${last.secondsSince} s ago — wait ${remaining} s before refreshing again.`,
+            code: "HEALTH_RECOMPUTE_COOLDOWN",
+            cooldownSecondsRemaining: remaining,
+            cooldownTotalSeconds: cooldownSeconds,
+            lastManualRefreshAt: last.computedAt,
+            lastManualRefreshByUserId: last.triggeredBy,
+            lastManualRefreshByName: last.triggeredByName,
+            nextAvailableAt,
+          });
+        return;
+      }
     }
 
     try {

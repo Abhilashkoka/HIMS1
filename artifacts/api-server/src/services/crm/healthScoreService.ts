@@ -56,6 +56,109 @@ export interface RecomputeTrigger {
   triggeredBy?: number | null;
 }
 
+/**
+ * Cooldown window (in seconds) between manual health-score recomputes for
+ * the same account, *regardless of which user clicked Refresh*. The
+ * per-(user, account) `crmHealthRecomputeLimiter` already stops a single
+ * rep from spamming the button, but doesn't catch two reps sharing the
+ * account from each triggering an AI recompute seconds apart. This
+ * cross-user cooldown closes that gap.
+ *
+ * Configurable via `CRM_HEALTH_MANUAL_REFRESH_COOLDOWN_SECONDS` so ops can
+ * tighten or loosen the window without a code change. Defaults to 60 s,
+ * matching the UX in HealthSlot.tsx.
+ */
+export function getManualRefreshCooldownSeconds(): number {
+  const raw = process.env.CRM_HEALTH_MANUAL_REFRESH_COOLDOWN_SECONDS;
+  if (!raw) return 60;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 60;
+  return Math.floor(n);
+}
+
+/**
+ * Result of {@link getSecondsSinceLastManualRefresh}. Includes the trigger
+ * user id and timestamp so the route can build a useful 429 body
+ * ("Priya refreshed this 12 s ago — wait 48 s") without re-querying.
+ */
+export interface LastManualRefreshInfo {
+  /** Seconds since the most recent manual recompute, or null if none. */
+  secondsSince: number | null;
+  /** ISO timestamp of that recompute, or null. */
+  computedAt: string | null;
+  /** `auth_users.id` that triggered it, or null. */
+  triggeredBy: number | null;
+  /** Display name of the triggering user, org-scoped. Null if not found. */
+  triggeredByName: string | null;
+}
+
+/**
+ * "How long ago did *anyone* on this org last click Refresh on this
+ * account?" — used to enforce the cross-user manual-refresh cooldown on
+ * `POST /api/crm/accounts/:id/health/recompute`. Org-scoped so a row from
+ * another tenant can never bleed in. Returns `secondsSince: null` when no
+ * manual refresh has ever happened for this account.
+ */
+export async function getSecondsSinceLastManualRefresh(
+  accountId: number,
+  orgId: number,
+): Promise<LastManualRefreshInfo> {
+  const rows = await db
+    .select({
+      computedAt: crmAccountHealthScoresTable.computedAt,
+      triggeredBy: crmAccountHealthScoresTable.triggeredBy,
+    })
+    .from(crmAccountHealthScoresTable)
+    .where(
+      and(
+        eq(crmAccountHealthScoresTable.accountId, accountId),
+        eq(crmAccountHealthScoresTable.orgId, orgId),
+        eq(crmAccountHealthScoresTable.triggerSource, "manual"),
+      ),
+    )
+    .orderBy(desc(crmAccountHealthScoresTable.computedAt))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row || !row.computedAt) {
+    return {
+      secondsSince: null,
+      computedAt: null,
+      triggeredBy: null,
+      triggeredByName: null,
+    };
+  }
+
+  const computedAtDate =
+    row.computedAt instanceof Date ? row.computedAt : new Date(row.computedAt as string);
+  const secondsSince = Math.max(
+    0,
+    Math.floor((Date.now() - computedAtDate.getTime()) / 1000),
+  );
+
+  let triggeredByName: string | null = null;
+  if (row.triggeredBy !== null && row.triggeredBy !== undefined) {
+    const userRows = await db
+      .select({ fullName: authUsersTable.fullName })
+      .from(authUsersTable)
+      .where(
+        and(
+          eq(authUsersTable.id, row.triggeredBy),
+          eq(authUsersTable.orgId, orgId),
+        ),
+      )
+      .limit(1);
+    triggeredByName = userRows[0]?.fullName ?? null;
+  }
+
+  return {
+    secondsSince,
+    computedAt: computedAtDate.toISOString(),
+    triggeredBy: row.triggeredBy ?? null,
+    triggeredByName,
+  };
+}
+
 export async function recomputeAccountHealthScore(
   account: typeof crmAccountsTable.$inferSelect,
   trigger: RecomputeTrigger = { source: "scheduled", triggeredBy: null },

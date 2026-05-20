@@ -67,6 +67,17 @@ import type {
 } from "@/lib/crm/api";
 import { formatDate, formatRelativeDays } from "./shared";
 import { formatDistanceToNowStrict } from "date-fns";
+import { useEffect, useMemo, useState } from "react";
+
+/**
+ * Cross-user cooldown window (seconds) between manual health-score
+ * recomputes for the same account. Mirrors the server default in
+ * `getManualRefreshCooldownSeconds()` — if ops tightens or loosens the
+ * server-side env var, the UI guard will still err on the safe side
+ * (the server will return a 429 with the real remaining window, which we
+ * surface in the toast).
+ */
+export const HEALTH_REFRESH_COOLDOWN_SECONDS = 60;
 
 // ---------------------------------------------------------------------------
 // Visibility gate (shared by the slot itself and Account 360's grid).
@@ -128,7 +139,8 @@ export function HealthSlot({ accountId }: { accountId: number }) {
   const { toast } = useToast();
   // The recompute mutation lives at the slot level so the disabled state
   // travels with the button. The endpoint itself enforces owner / admin
-  // gating + per-(user, account) rate limiting; we just surface the result.
+  // gating + per-(user, account) rate limiting + the cross-user cooldown
+  // (Task #581); we just surface the result.
   const recompute = useRecomputeAccountHealth({
     onSuccess: (data) => {
       const score = data.compositeScore;
@@ -150,6 +162,16 @@ export function HealthSlot({ accountId }: { accountId: number }) {
       });
     },
   });
+
+  // Cross-user refresh cooldown (Task #581). When *anyone* on the org
+  // clicked Refresh in the last `HEALTH_REFRESH_COOLDOWN_SECONDS`, disable
+  // this button and show a tooltip explaining why. The server enforces the
+  // same cooldown as a 429, so this is purely a UX hint that re-enables
+  // automatically the moment the window elapses.
+  const cooldown = useRefreshCooldown(
+    slot.data?.lastManualRefreshAt ?? null,
+    HEALTH_REFRESH_COOLDOWN_SECONDS,
+  );
 
   // Permission denied — render nothing so the parent grid collapses.
   if (!slot.hasPermission) return null;
@@ -200,15 +222,34 @@ export function HealthSlot({ accountId }: { accountId: number }) {
                 size="sm"
                 className="h-7 gap-1 px-2 text-xs font-medium"
                 onClick={() => recompute.mutate(accountId)}
-                disabled={recompute.isPending}
+                disabled={recompute.isPending || cooldown.active}
                 data-testid="health-slot-refresh"
-                title="Recompute the health score for this account"
-                aria-label="Refresh health score"
+                data-cooldown-remaining={
+                  cooldown.active ? cooldown.remainingSeconds : undefined
+                }
+                title={
+                  cooldown.active
+                    ? buildCooldownTooltip(
+                        h.lastManualRefreshByName ?? null,
+                        cooldown.elapsedSeconds,
+                        cooldown.remainingSeconds,
+                      )
+                    : "Recompute the health score for this account"
+                }
+                aria-label={
+                  cooldown.active
+                    ? `Refresh health score (available in ${cooldown.remainingSeconds} seconds)`
+                    : "Refresh health score"
+                }
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${recompute.isPending ? "animate-spin" : ""}`}
                 />
-                {recompute.isPending ? "Refreshing…" : "Refresh"}
+                {recompute.isPending
+                  ? "Refreshing…"
+                  : cooldown.active
+                  ? `Wait ${cooldown.remainingSeconds}s`
+                  : "Refresh"}
               </Button>
             )}
           </span>
@@ -602,6 +643,82 @@ function TrendBadge({ trend }: { trend: string }) {
 
 function capitalize(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/**
+ * Tracks the cross-user manual-refresh cooldown for the Refresh button.
+ *
+ * Given the most recent manual-refresh timestamp surfaced by the API (any
+ * user on the org), returns whether the cooldown is still active and how
+ * many seconds remain. Re-evaluates once per second while the cooldown
+ * window is open so the button (and its tooltip) update live, and stops
+ * the timer the instant it expires — no leaked intervals when the slot
+ * unmounts or the timestamp changes.
+ */
+export interface RefreshCooldownState {
+  active: boolean;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+}
+
+export function useRefreshCooldown(
+  lastManualRefreshAt: string | null | undefined,
+  windowSeconds: number,
+): RefreshCooldownState {
+  const startMs = useMemo(() => {
+    if (!lastManualRefreshAt) return null;
+    const t = new Date(lastManualRefreshAt).getTime();
+    return Number.isNaN(t) ? null : t;
+  }, [lastManualRefreshAt]);
+
+  const compute = (): RefreshCooldownState => {
+    if (startMs === null || windowSeconds <= 0) {
+      return { active: false, elapsedSeconds: 0, remainingSeconds: 0 };
+    }
+    const elapsedSeconds = Math.max(
+      0,
+      Math.floor((Date.now() - startMs) / 1000),
+    );
+    const remainingSeconds = windowSeconds - elapsedSeconds;
+    return {
+      active: remainingSeconds > 0,
+      elapsedSeconds,
+      remainingSeconds: Math.max(0, remainingSeconds),
+    };
+  };
+
+  const [state, setState] = useState<RefreshCooldownState>(compute);
+
+  useEffect(() => {
+    setState(compute());
+    if (startMs === null || windowSeconds <= 0) return;
+    const initial = compute();
+    if (!initial.active) return;
+    const id = window.setInterval(() => {
+      const next = compute();
+      setState(next);
+      if (!next.active) window.clearInterval(id);
+    }, 1000);
+    return () => window.clearInterval(id);
+    // `compute` closes over startMs + windowSeconds; rebind on either change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startMs, windowSeconds]);
+
+  return state;
+}
+
+/**
+ * Tooltip copy for the cooldown'd Refresh button — matches the task spec
+ * ("Priya refreshed this 12 s ago — wait 48 s before refreshing again").
+ * Falls back to "A teammate" when we don't know who last clicked Refresh.
+ */
+export function buildCooldownTooltip(
+  who: string | null,
+  elapsedSeconds: number,
+  remainingSeconds: number,
+): string {
+  const name = who && who.trim().length > 0 ? who : "A teammate";
+  return `${name} refreshed this ${elapsedSeconds} s ago — wait ${remainingSeconds} s before refreshing again.`;
 }
 
 /**
