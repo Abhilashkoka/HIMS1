@@ -2,6 +2,10 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
+import {
+  buildUndoClearDefaultViewHistoryMutationOptions,
+  type UndoClearDefaultViewHistoryResult,
+} from "./_undo-clear-default-view-history";
 import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
 import { useCachedImageSrc } from "@/hooks/useCachedImageSrc";
 import { useAuth } from "@/contexts/AuthContext";
@@ -9577,55 +9581,25 @@ export default function WebhookSubscriptions() {
   //   - undo_not_yours → the token belongs to a different admin
   //                      (cross-user replay; the rightful owner can
   //                      still claim it)
-  const undoClearDefaultViewHistoryMut = useMutation({
-    mutationFn: (undoToken: string) =>
-      jsonFetch<{ ok: true; restored: number }>(
-        "/public-api/webhooks/default-view/history/undo",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: undoToken }),
-        },
-      ),
-    onSuccess: (data) => {
-      qc.invalidateQueries({
-        queryKey: ["public-api-webhooks-default-view-history"],
-      });
-      toast({
-        title: "Default view history restored",
-        description:
-          data.restored === 1
-            ? "Brought back 1 archived default."
-            : `Brought back ${data.restored} archived defaults.`,
-      });
-    },
-    onError: (e: Error) => {
-      // jsonFetch surfaces the server's `error` code as the Error
-      // message, so we exact-match each known 410 code to a tailored
-      // line and fall back to the raw message for anything else
-      // (network blip, 5xx, etc).
-      let description = e.message;
-      if (e.message === "undo_expired") {
-        description =
-          "The undo window has expired — those entries are gone for good.";
-      } else if (e.message === "undo_consumed") {
-        // Covers both "already restored" (likely from a second tab)
-        // and "this token was never staged" (typo / stale link).
-        // Either way the staging row is gone, and "expired" would be
-        // misleading — call out what really happened.
-        description =
-          "That undo has already been used (or the link is no longer valid). The history is up to date.";
-      } else if (e.message === "undo_not_yours") {
-        description =
-          "That undo link belongs to a different admin and can't be used from this account.";
-      }
-      toast({
-        title: "Couldn't undo the clear",
-        description,
-        variant: "destructive",
-      });
-    },
-  });
+  // Mutation config (incl. the friendlier 410-code → description
+  // mapping introduced by Task #540) lives in
+  // _undo-clear-default-view-history.ts so the copy can be locked in
+  // by a Vitest harness without having to mount this 21k-line page.
+  const undoClearDefaultViewHistoryMut = useMutation(
+    buildUndoClearDefaultViewHistoryMutationOptions({
+      toast,
+      qc,
+      fetcher: (undoToken) =>
+        jsonFetch<UndoClearDefaultViewHistoryResult>(
+          "/public-api/webhooks/default-view/history/undo",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: undoToken }),
+          },
+        ),
+    }),
+  );
   const clearDefaultViewHistoryMut = useMutation({
     mutationFn: () =>
       jsonFetch<{ ok: true; cleared: number; undoToken: string | null }>(
