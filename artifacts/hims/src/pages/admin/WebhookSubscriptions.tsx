@@ -5527,7 +5527,27 @@ export default function WebhookSubscriptions() {
     const SSE_RETRY_BASE_MS = 5_000;
     const SSE_RETRY_MAX_MS = 60_000;
 
-    const applyIncoming = (incoming: HistoryFilters) => {
+    const applyIncoming = (
+      incoming: HistoryFilters,
+      meta: { action: "updated" | "deleted"; deviceLabel: string | null },
+    ) => {
+      // Task #532: surface a small toast so the admin understands why
+      // the panel just changed under them rather than silently
+      // swapping their visible filter set. Mirrors the chip tooltip's
+      // "from <device>" wording (parseDeviceLabel on the server).
+      // Falls back to "another device" when the writer's UA wasn't
+      // parseable. We toast BEFORE applying so the message lines up
+      // with what the admin is about to see (and so an exception in
+      // the state setter still leaves the explanation on screen).
+      const deviceSuffix = meta.deviceLabel && meta.deviceLabel.length > 0
+        ? `your ${meta.deviceLabel}`
+        : "another device";
+      toast({
+        title: meta.action === "deleted"
+          ? "Audit filters cleared"
+          : "Audit filters updated",
+        description: `Synced from ${deviceSuffix}.`,
+      });
       // Skip our own echo — the server round-trips clientId from the
       // PUT/DELETE we sent, and the writer's own state is already
       // authoritative locally (and may have moved on since the
@@ -5580,6 +5600,10 @@ export default function WebhookSubscriptions() {
           action?: string;
           filters?: Partial<HistoryFilters>;
           clientId?: string | null;
+          // Task #532: writer's parseDeviceLabel output (e.g. "Chrome
+          // on Mac"). Null when the writing request had no parseable
+          // UA — the toast then falls back to "another device".
+          deviceLabel?: string | null;
         } = {};
         try {
           data = JSON.parse(msg.data) as typeof data;
@@ -5613,9 +5637,20 @@ export default function WebhookSubscriptions() {
         const toDate = readHistoryDateInput(
           (f as Record<string, unknown>).toDate,
         );
-        applyIncoming({
-          actorUserId, viewName, action, fromDate, toDate,
-        });
+        // Task #532: the channel emits "updated" for PUT echoes and
+        // "deleted" for DELETE echoes; anything else (forward-compat
+        // for future actions) is treated as "updated" so the toast
+        // still surfaces. Device label is capped to keep a malformed
+        // wire value from bloating the toast.
+        const changeAction: "updated" | "deleted" =
+          data.action === "deleted" ? "deleted" : "updated";
+        const deviceLabel = typeof data.deviceLabel === "string"
+          ? data.deviceLabel.slice(0, 100)
+          : null;
+        applyIncoming(
+          { actorUserId, viewName, action, fromDate, toDate },
+          { action: changeAction, deviceLabel },
+        );
       });
       es.onerror = () => {
         es?.close();

@@ -2042,8 +2042,18 @@ router.put(
     // stomping local edits the admin is mid-typing. Capped at 64 chars
     // so a malformed/oversized value can't bloat the in-memory event.
     const clientId = readClientId(req.body?.clientId);
+    // Task #532: capture the writing device so the receiving tab can
+    // toast "Filters synced from your <device>". Same best-effort UA
+    // → label parse the Default-view chip uses (Task #310); missing or
+    // unparseable UAs store NULL and the toast falls back to a
+    // generic "another device" hint.
+    const uaHeader = req.headers["user-agent"];
+    const ua = typeof uaHeader === "string"
+      ? uaHeader
+      : Array.isArray(uaHeader) ? uaHeader[0] : null;
+    const deviceLabel = parseDeviceLabel(ua);
     const filters = await setAuditHistoryFilters(
-      orgIdOf(req), userId, f, { clientId },
+      orgIdOf(req), userId, f, { clientId, deviceLabel },
     );
     res.json({ filters });
   }
@@ -2060,7 +2070,19 @@ router.delete(
     // wrappers can't reliably attach a body to DELETE — same trick the
     // saved-views routes use elsewhere.
     const clientId = readClientId(req.query.clientId);
-    await clearAuditHistoryFilters(orgIdOf(req), userId, { clientId });
+    // Task #532: as with the PUT path, capture the writing device so
+    // peer tabs can toast "Filters cleared from your <device>". The
+    // DELETE removes the row outright so the label isn't persisted —
+    // it only rides on the realtime echo (which is fine: the only
+    // thing that ever cares about the label is the peer toast).
+    const uaHeader = req.headers["user-agent"];
+    const ua = typeof uaHeader === "string"
+      ? uaHeader
+      : Array.isArray(uaHeader) ? uaHeader[0] : null;
+    const deviceLabel = parseDeviceLabel(ua);
+    await clearAuditHistoryFilters(orgIdOf(req), userId, {
+      clientId, deviceLabel,
+    });
     res.json({ ok: true });
   }
 );

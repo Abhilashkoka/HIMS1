@@ -61,6 +61,7 @@ function emitAuditHistoryFiltersChange(opts: {
   action: AuditHistoryFiltersChangeAction;
   filters: AuditHistoryFilters;
   clientId: string | null;
+  deviceLabel: string | null;
 }): void {
   // Best-effort: the realtime push must never block the verb that
   // already succeeded against the DB. emitter.emitChange is
@@ -74,6 +75,11 @@ function emitAuditHistoryFiltersChange(opts: {
       action: opts.action,
       filters: opts.filters,
       clientId: opts.clientId,
+      // Task #532: receiving tabs use this to toast "Filters synced
+      // from your <device>" — same parseDeviceLabel pattern the
+      // Default-view chip uses. Null when the writer's UA was missing
+      // or unparseable (the toast then falls back to "another device").
+      deviceLabel: opts.deviceLabel,
     });
   } catch {
     /* swallow — caller already returned the authoritative payload */
@@ -105,6 +111,15 @@ export async function bootstrapAuditHistoryFilters(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE webhook_audit_history_filters
       ADD COLUMN IF NOT EXISTS to_date TEXT NOT NULL DEFAULT ''
+  `);
+  // Task #532: forward-additive column for the device that last wrote
+  // this admin's filter bundle. Mirrors the equivalent column on
+  // webhook_default_views (Task #310). Old rows get NULL until the
+  // next PUT — receiving tabs render a generic "another device" toast
+  // for those instead of a specific browser/OS label.
+  await db.execute(sql`
+    ALTER TABLE webhook_audit_history_filters
+      ADD COLUMN IF NOT EXISTS device_label TEXT
   `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_audit_history_filters table ready");
@@ -208,39 +223,47 @@ export async function getAuditHistoryFilters(
 
 export async function setAuditHistoryFilters(
   orgId: number, userId: number, filters: AuditHistoryFilters,
-  opts?: { clientId?: string | null },
+  opts?: { clientId?: string | null; deviceLabel?: string | null },
 ): Promise<AuditHistoryFilters> {
   await bootstrapAuditHistoryFilters();
+  const deviceLabel = opts?.deviceLabel ?? null;
   await db.execute(sql`
     INSERT INTO webhook_audit_history_filters
       (org_id, user_id, actor_user_id, view_name, action,
-       from_date, to_date)
+       from_date, to_date, device_label)
     VALUES
       (${orgId}, ${userId}, ${filters.actorUserId},
        ${filters.viewName}, ${filters.action},
-       ${filters.fromDate}, ${filters.toDate})
+       ${filters.fromDate}, ${filters.toDate},
+       ${deviceLabel})
     ON CONFLICT (org_id, user_id) DO UPDATE SET
       actor_user_id = EXCLUDED.actor_user_id,
       view_name     = EXCLUDED.view_name,
       action        = EXCLUDED.action,
       from_date     = EXCLUDED.from_date,
       to_date       = EXCLUDED.to_date,
+      device_label  = EXCLUDED.device_label,
       updated_at    = NOW()
   `);
   // Task #486: push the post-write state to every other open tab for
   // this admin so a filter change made on their tablet appears in the
   // open laptop tab within seconds. Echo carries the writer's
   // `clientId` so the writer's own EventSource can drop it.
+  //
+  // Task #532: also carries `deviceLabel` so the receiving tab can
+  // toast "Filters synced from your <device>" — matches the
+  // parseDeviceLabel pattern used by the Default-view chip.
   emitAuditHistoryFiltersChange({
     orgId, userId, action: "updated", filters,
     clientId: opts?.clientId ?? null,
+    deviceLabel,
   });
   return filters;
 }
 
 export async function clearAuditHistoryFilters(
   orgId: number, userId: number,
-  opts?: { clientId?: string | null },
+  opts?: { clientId?: string | null; deviceLabel?: string | null },
 ): Promise<boolean> {
   await bootstrapAuditHistoryFilters();
   const r = await db.execute(sql`
@@ -253,9 +276,16 @@ export async function clearAuditHistoryFilters(
   // DELETE affected zero rows (already absent) — a peer tab that has
   // a stale local snapshot still benefits from snapping back to
   // BLANK_FILTERS, and the payload is tiny.
+  //
+  // Task #532: forward the writer's device label too so the receiving
+  // tab's toast can name the originating device ("Filters cleared
+  // from your <device>"). Cleared bundles don't persist the label
+  // anywhere (the row is gone), so the value rides solely on the
+  // realtime echo.
   emitAuditHistoryFiltersChange({
     orgId, userId, action: "deleted", filters: { ...BLANK_FILTERS },
     clientId: opts?.clientId ?? null,
+    deviceLabel: opts?.deviceLabel ?? null,
   });
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
 }
