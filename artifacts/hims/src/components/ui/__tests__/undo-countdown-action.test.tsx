@@ -195,8 +195,10 @@ describe("UndoCountdownAction", () => {
       vi.advanceTimersByTime(3_000);
     });
     // Hover holds both the visible countdown AND the auto-dismiss
-    // timer, so the label should be unchanged.
-    expect(getButton().textContent).toBe("Undo (4s)");
+    // timer, so the seconds-counter portion of the label should be
+    // unchanged. Task #574 additionally appends a "· paused" pip
+    // while held, which is asserted separately below.
+    expect(getButton().textContent).toBe("Undo (4s)· paused");
 
     act(() => {
       fireEvent.mouseLeave(root);
@@ -226,8 +228,9 @@ describe("UndoCountdownAction", () => {
       vi.advanceTimersByTime(10_000);
     });
     // Both timers are held while hovered — far past the 3s dismiss
-    // window — and the dismiss handler must not have fired.
-    expect(getButton().textContent).toBe("Undo (5s)");
+    // window — and the dismiss handler must not have fired. Task #574
+    // additionally appends a "· paused" pip to the held label.
+    expect(getButton().textContent).toBe("Undo (5s)· paused");
     expect(onDismiss).not.toHaveBeenCalled();
 
     act(() => {
@@ -286,8 +289,9 @@ describe("UndoCountdownAction", () => {
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
-    // Focus-within holds the visible countdown.
-    expect(btn.textContent).toBe("Undo (4s)");
+    // Focus-within holds the visible countdown (with Task #574's
+    // "· paused" pip appended).
+    expect(btn.textContent).toBe("Undo (4s)· paused");
 
     act(() => {
       outside.focus();
@@ -338,7 +342,7 @@ describe("UndoCountdownAction", () => {
     act(() => {
       vi.advanceTimersByTime(2_000);
     });
-    expect(btn.textContent).toBe("Undo (5s)");
+    expect(btn.textContent).toBe("Undo (5s)· paused");
 
     // Tab from the Undo button onto the sibling — relatedTarget is
     // still inside the toast, so focus-within must stay true.
@@ -350,8 +354,9 @@ describe("UndoCountdownAction", () => {
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
-    // Still paused — tabbing inside the toast didn't resume.
-    expect(btn.textContent).toBe("Undo (5s)");
+    // Still paused — tabbing inside the toast didn't resume. Task #574
+    // keeps the "· paused" pip visible across the intra-toast tab.
+    expect(btn.textContent).toBe("Undo (5s)· paused");
   });
 
   it("holds the auto-dismiss in lockstep while focus is inside the toast", () => {
@@ -388,7 +393,7 @@ describe("UndoCountdownAction", () => {
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(btn.textContent).toBe("Undo (5s)");
+    expect(btn.textContent).toBe("Undo (5s)· paused");
     expect(onDismiss).not.toHaveBeenCalled();
 
     act(() => {
@@ -418,8 +423,9 @@ describe("UndoCountdownAction", () => {
     act(() => {
       vi.advanceTimersByTime(20_000);
     });
-    // Still the original label, still alive.
-    expect(getButton().textContent).toBe("Undo (2s)");
+    // Still the original label, still alive (Task #574 appends the
+    // "· paused" pip to the held label).
+    expect(getButton().textContent).toBe("Undo (2s)· paused");
     expect(onDismiss).not.toHaveBeenCalled();
 
     act(() => {
@@ -439,6 +445,96 @@ describe("UndoCountdownAction", () => {
     });
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(getButton().textContent).toBe("Expired");
+  });
+
+  // Task #574 — Mature undo affordances (Gmail/Slack) show a small
+  // "paused" cue while the timer is held so the admin knows the
+  // countdown is held on purpose rather than stuck. These tests pin
+  // the cue's visible + screen-reader behaviour.
+  it("shows a 'paused' pip on the button and announces it to screen readers while hovered", () => {
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+    expect(root).not.toBeNull();
+    // Not paused initially.
+    expect(btn.getAttribute("data-paused")).toBeNull();
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("");
+
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    // Cue appears immediately on hover, in lockstep with the held timer.
+    expect(btn.getAttribute("data-paused")).toBe("true");
+    expect(screen.getByTestId("undo-countdown-paused-pip").textContent).toBe(
+      "· paused",
+    );
+    expect(btn.textContent).toBe("Undo (5s)· paused");
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("Undo countdown paused");
+
+    act(() => {
+      fireEvent.mouseLeave(root);
+    });
+    // Cue disappears the moment the admin moves away.
+    expect(btn.getAttribute("data-paused")).toBeNull();
+    expect(screen.queryByTestId("undo-countdown-paused-pip")).toBeNull();
+    expect(btn.textContent).toBe("Undo (5s)");
+    // Explicit resumed announcement so SR + browser combos that
+    // don't reliably read a clear-to-empty as a transition still
+    // get told the timer is live again.
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("Undo countdown resumed");
+  });
+
+  it("keeps the 'paused' cue while focus remains in the toast even after the mouse leaves", () => {
+    renderCountdown({ seconds: 5, dismissMs: 30_000 });
+    const btn = getButton();
+    const root = btn.closest("li") as HTMLElement;
+
+    act(() => {
+      fireEvent.mouseEnter(root);
+      fireEvent.focusIn(root, { target: btn });
+    });
+    expect(btn.getAttribute("data-paused")).toBe("true");
+
+    // Mouseleave while focus is still inside the toast must NOT drop
+    // the cue (or unpause the timer) — same independence guarantee as
+    // the underlying pause flags.
+    act(() => {
+      fireEvent.mouseLeave(root);
+    });
+    expect(btn.getAttribute("data-paused")).toBe("true");
+
+    // Once focus actually leaves the toast subtree, the cue clears.
+    act(() => {
+      fireEvent.focusOut(root, { relatedTarget: document.body });
+    });
+    expect(btn.getAttribute("data-paused")).toBeNull();
+  });
+
+  it("does not show the 'paused' cue once the countdown has Expired", () => {
+    renderCountdown({ seconds: 1, dismissMs: 30_000 });
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const btn = getButton();
+    expect(btn.textContent).toBe("Expired");
+    const root = btn.closest("li") as HTMLElement;
+    act(() => {
+      fireEvent.mouseEnter(root);
+    });
+    // Showing "Paused" next to "Expired" would be misleading — the
+    // timer can't be unpaused into more time.
+    expect(btn.getAttribute("data-paused")).toBeNull();
+    expect(btn.textContent).toBe("Expired");
+    expect(
+      screen.getByTestId("undo-countdown-pause-live").textContent,
+    ).toBe("");
   });
 
   it("exports recovery-window constants so callers cannot pick mismatched values", () => {

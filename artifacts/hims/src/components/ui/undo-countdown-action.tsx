@@ -65,6 +65,24 @@ export function UndoCountdownAction({
   altText,
 }: UndoCountdownActionProps) {
   const [remaining, setRemaining] = useState(seconds);
+  // Task #574 — surface the held-timer state as React state so the
+  // button label can grow a subtle "paused" cue (Gmail/Slack-style)
+  // while the admin hovers or focuses the toast. The pause logic
+  // itself still lives in refs (see below) because the ticker needs
+  // to read the latest flags without re-subscribing; this state is a
+  // derived, render-only mirror flipped from the same event handlers
+  // so the visible indicator appears/disappears in lockstep with the
+  // actual pause, never lagging a tick behind the timer.
+  const [isPaused, setIsPaused] = useState(false);
+  // Tri-state so the polite live region can emit an EXPLICIT
+  // "resumed" announcement on unpause rather than just clearing to
+  // an empty string (which some SR + browser combos won't reliably
+  // read as a transition). We start at "idle" so the toast spawning
+  // doesn't blurt anything; only real pause/resume transitions
+  // produce announcements.
+  const [pauseAnnouncement, setPauseAnnouncement] = useState<
+    "idle" | "paused" | "resumed"
+  >("idle");
   const actionRef = useRef<HTMLButtonElement | null>(null);
   // Refs (instead of state) drive the timer because pausing must take
   // effect on the very next tick without recreating the interval and
@@ -100,14 +118,34 @@ export function UndoCountdownAction({
       el.closest<HTMLElement>('[role="alert"]') ??
       el.closest<HTMLElement>("li");
     if (!root) return;
+    // Task #574 — keep the visible "paused" indicator in lockstep with
+    // the held timer by recomputing it from both flags every time
+    // either changes. A naive `setIsPaused(true)` in onEnter / `false`
+    // in onLeave would race: e.g. a mouseleave that fires while the
+    // admin still has keyboard focus inside the toast would drop the
+    // indicator even though the timer is still paused.
+    const syncPaused = () => {
+      const paused = isHoveredRef.current || hasFocusWithinRef.current;
+      setIsPaused((prev) => {
+        if (prev === paused) return prev;
+        // Only announce on a real transition so the toast spawning
+        // (or rapid mouse jitter that doesn't actually flip the
+        // aggregate state) never blurts at the screen reader.
+        setPauseAnnouncement(paused ? "paused" : "resumed");
+        return paused;
+      });
+    };
     const onEnter = () => {
       isHoveredRef.current = true;
+      syncPaused();
     };
     const onLeave = () => {
       isHoveredRef.current = false;
+      syncPaused();
     };
     const onFocusIn = () => {
       hasFocusWithinRef.current = true;
+      syncPaused();
     };
     const onFocusOut = (e: FocusEvent) => {
       // Only clear the focus-within flag when focus has actually left
@@ -117,6 +155,7 @@ export function UndoCountdownAction({
       const next = e.relatedTarget as Node | null;
       if (!next || !root.contains(next)) {
         hasFocusWithinRef.current = false;
+        syncPaused();
       }
     };
     if (typeof root.matches === "function" && root.matches(":hover")) {
@@ -129,6 +168,7 @@ export function UndoCountdownAction({
     ) {
       hasFocusWithinRef.current = true;
     }
+    syncPaused();
     root.addEventListener("mouseenter", onEnter);
     root.addEventListener("mouseleave", onLeave);
     root.addEventListener("focusin", onFocusIn);
@@ -176,27 +216,77 @@ export function UndoCountdownAction({
     return () => window.clearInterval(id);
   }, [seconds, dismissMs]);
   const expired = remaining <= 0;
+  // Task #574 — only show the "paused" cue while the countdown is
+  // still live. Once Expired we suppress it: the timer can't be
+  // unpaused into more time, so showing "Paused" alongside "Expired"
+  // would be misleading.
+  const showPausedHint = isPaused && !expired;
   return (
-    <ToastAction
-      ref={actionRef}
-      altText={altText}
-      onClick={(e) => {
-        if (expired) {
-          // Defensive: button is also `disabled`, but if a click
-          // somehow lands in the same tick the state flips, swallow
-          // it so we never fire a doomed mutation that would 410.
-          e.preventDefault();
-          return;
-        }
-        onUndo();
-      }}
-      disabled={expired}
-      data-testid={testId}
-      // Polite live region so screen readers announce the transition
-      // to "Expired" without interrupting whatever the admin is doing.
-      aria-live="polite"
-    >
-      {expired ? "Expired" : `Undo (${remaining}s)`}
-    </ToastAction>
+    <>
+      <ToastAction
+        ref={actionRef}
+        altText={altText}
+        onClick={(e) => {
+          if (expired) {
+            // Defensive: button is also `disabled`, but if a click
+            // somehow lands in the same tick the state flips, swallow
+            // it so we never fire a doomed mutation that would 410.
+            e.preventDefault();
+            return;
+          }
+          onUndo();
+        }}
+        disabled={expired}
+        data-testid={testId}
+        data-paused={showPausedHint ? "true" : undefined}
+        // Polite live region so screen readers announce the transition
+        // to "Expired" without interrupting whatever the admin is doing.
+        aria-live="polite"
+      >
+        {expired ? (
+          "Expired"
+        ) : showPausedHint ? (
+          <>
+            <span style={{ opacity: 0.6 }}>{`Undo (${remaining}s)`}</span>
+            <span
+              aria-hidden="true"
+              data-testid={testId ? `${testId}-paused-pip` : undefined}
+              style={{ marginLeft: 6, opacity: 0.7, fontSize: "0.85em" }}
+            >
+              · paused
+            </span>
+          </>
+        ) : (
+          `Undo (${remaining}s)`
+        )}
+      </ToastAction>
+      {/* Task #574 — dedicated polite live region for the pause/resume
+          transition. Kept separate from the button's own aria-live so
+          the "Expired" announcement and the "paused/resumed" announce-
+          ment can't clobber each other, and so keyboard-only admins
+          get a clear cue that the timer is held on purpose rather than
+          stuck. Visually hidden via the standard sr-only recipe. */}
+      <span
+        data-testid={testId ? `${testId}-pause-live` : undefined}
+        aria-live="polite"
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          padding: 0,
+          margin: -1,
+          overflow: "hidden",
+          clip: "rect(0,0,0,0)",
+          whiteSpace: "nowrap",
+          border: 0,
+        }}
+      >
+        {pauseAnnouncement === "paused" && showPausedHint
+          ? "Undo countdown paused"
+          : pauseAnnouncement === "resumed" && !showPausedHint
+            ? "Undo countdown resumed"
+            : ""}
+      </span>
+    </>
   );
 }
