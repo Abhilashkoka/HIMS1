@@ -794,6 +794,26 @@ async function runForOrg(
     if (ok) sent++;
   }
   if (sent === 0) {
+    // Persist the failure so admins can see it in the digest history
+    // table (and click Resend once the SMTP outage clears). We write
+    // under a synthesised period_id — `${periodId}-failed-<iso>` —
+    // rather than the canonical periodId, so the failed row does NOT
+    // collide with the scheduler's "skip if a row exists for this
+    // period" dedup check in `tickFilterRescueDigest`. That preserves
+    // the existing retry posture: the next tick still treats this org
+    // as pending for the current period and tries again, while the
+    // failed attempt remains visible as an audit row that the per-row
+    // Resend action can pick up.
+    if (periodId) {
+      const failedPeriodId = `${periodId}-failed-${new Date().toISOString()}`;
+      await recordLog(
+        org.id,
+        failedPeriodId,
+        "send_failed",
+        data,
+        recipients.length,
+      );
+    }
     return {
       orgId: org.id,
       orgName: org.name,
@@ -836,10 +856,13 @@ async function runForOrg(
  * new outcome would never appear in the history table.
  *
  * To make the resend outcome visible in the table even when the
- * underlying `runForOrg` does not persist the result itself
- * (it skips logging for `send_failed` and `skipped_email_disabled`),
- * this wrapper writes a fallback row for those statuses so the
- * admin always sees a new row land after clicking Resend.
+ * underlying `runForOrg` does not persist the result under the
+ * manual periodId (it logs `send_failed` under a synthesised
+ * `${periodId}-failed-<iso>` row, and skips logging entirely for
+ * `skipped_email_disabled`), this wrapper writes a fallback row
+ * keyed by the manual periodId for those statuses so the admin
+ * always sees a new row land at the top of the history with the
+ * exact periodId they just clicked Resend on.
  */
 export type ResendIneligibleReason =
   | "org_not_found"

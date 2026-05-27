@@ -309,6 +309,76 @@ describe("filter rescue digest end-to-end run", () => {
     expect(logD).toBeUndefined();
   });
 
+  it("persists a send_failed row under a distinct period_id so admins can see it without blocking retries", async () => {
+    // Simulate an SMTP outage: every send fails. We seed a fresh org so
+    // the existing "already sent" rows from prior tests don't short-
+    // circuit the run.
+    const failTag = `${TAG}-fail`;
+    const oF = await exec(sql`
+      INSERT INTO auth_organizations (name, short_code, is_active)
+      VALUES (${`${failTag}-org`}, ${`${failTag}`}, true) RETURNING id
+    `);
+    const orgFId = Number((oF.rows[0] as { id: number }).id);
+    const adminFEmail = `${failTag}-admin@example.com`;
+    await exec(sql`
+      INSERT INTO auth_users
+        (org_id, username, password_hash, full_name, email, role, is_active)
+      VALUES
+        (${orgFId}, ${`${failTag}-adm`}, 'x', 'Admin F', ${adminFEmail},
+         'org_admin', true)
+    `);
+    await pool.query(
+      `INSERT INTO webhook_filter_rescue_events
+         (org_id, surface, action, filter_shape, filter_signature)
+       VALUES ($1,'deliveries','shown','{"url":true}'::jsonb, $2)`,
+      [orgFId, `${failTag}-sig`],
+    );
+
+    try {
+      sendMailMock.mockClear();
+      sendMailMock.mockImplementationOnce(async () => false);
+
+      const results = await runFilterRescueDigest();
+      const f = results.find((r) => r.orgId === orgFId);
+      expect(f?.status).toBe("send_failed");
+      expect(f?.recipientCount).toBe(1);
+
+      // A row must have landed in the history table with status
+      // `send_failed` so the admin UI shows it and Resend has something
+      // to recover.
+      const log = await listFilterRescueDigestLog(200);
+      const failedRow = log.find(
+        (r) => r.orgId === orgFId && r.status === "send_failed",
+      );
+      expect(failedRow).toBeDefined();
+      expect(failedRow?.recipientCount).toBe(1);
+
+      // Retry posture: the failed row uses a synthesised period_id
+      // (`${periodId}-failed-<iso>`) — NOT the canonical periodId — so
+      // the scheduler's "skip orgs already logged for this period"
+      // check still sees the org as pending. A second run with email
+      // working should send successfully.
+      sendMailMock.mockClear();
+      sendMailMock.mockImplementation(async () => true);
+      const retry = await runFilterRescueDigest();
+      const fRetry = retry.find((r) => r.orgId === orgFId);
+      expect(fRetry?.status).toBe("sent");
+      expect(sendMailMock.mock.calls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await pool.query(
+        `DELETE FROM webhook_filter_rescue_events WHERE org_id = $1`,
+        [orgFId],
+      );
+      await pool.query(
+        `DELETE FROM webhook_filter_rescue_digest_log WHERE org_id = $1`,
+        [orgFId],
+      );
+      await exec(sql`DELETE FROM auth_users WHERE org_id = ${orgFId}`);
+      await exec(sql`DELETE FROM auth_organizations WHERE id = ${orgFId}`);
+      sendMailMock.mockImplementation(async () => true);
+    }
+  });
+
   it("is idempotent: a second run within the same period skips already-sent orgs", async () => {
     sendMailMock.mockClear();
 
