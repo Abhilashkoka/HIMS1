@@ -1146,6 +1146,121 @@ describe("runPurgerSchedulerTick", () => {
     expect(sentMail.mock.calls.length).toBeGreaterThan(0);
   });
 
+  it("fans transitions out to env-configured Slack + generic webhook URLs (Task #693, all channels configured)", async () => {
+    const slackUrl = "https://hooks.slack.com/services/T693/B693/secret";
+    const genericUrl = "https://oncall.example.com/__patest__/693-generic";
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = slackUrl;
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = genericUrl;
+
+    // Make sure email also delivers so we can assert the commit path
+    // saw at least one success.
+    sentMail.mockImplementation(async () => true);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: Parameters<typeof fetch>[0]) => {
+        const url = typeof input === "string" ? input : (input as URL).toString();
+        if (url === slackUrl || url === genericUrl) {
+          return new Response("ok", { status: 200 });
+        }
+        throw new Error(`unexpected fetch url ${url}`);
+      });
+
+    try {
+      await seedDeliveryRun(180, true);
+      await seedSharedRun(5, true);
+
+      const r = await tickPurgerAlerts();
+      expect(["alerts_sent", "alerts_and_recoveries"]).toContain(r.status);
+      expect(r.alertWebhooksSent).toBeGreaterThanOrEqual(2);
+
+      const calledUrls = fetchSpy.mock.calls.map((c) =>
+        typeof c[0] === "string" ? c[0] : (c[0] as URL).toString(),
+      );
+      expect(calledUrls).toContain(slackUrl);
+      expect(calledUrls).toContain(genericUrl);
+
+      // State must commit because at least one channel succeeded.
+      const state = await listPurgerAlertState();
+      const dbState = state.find((s) => s.purgerType === "delivery_body");
+      expect(dbState?.state).toBe("alerting");
+    } finally {
+      fetchSpy.mockRestore();
+      delete process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+      delete process.env["PURGER_ALERT_WEBHOOK_URL"];
+    }
+  });
+
+  it("dispatches transitions when only the Slack env URL is configured (Task #693, only Slack)", async () => {
+    const slackUrl = "https://hooks.slack.com/services/T693B/B693B/secret";
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = slackUrl;
+    delete process.env["PURGER_ALERT_WEBHOOK_URL"];
+
+    sentMail.mockImplementation(async () => true);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: Parameters<typeof fetch>[0]) => {
+        const url = typeof input === "string" ? input : (input as URL).toString();
+        if (url === slackUrl) return new Response("ok", { status: 200 });
+        throw new Error(`unexpected fetch url ${url}`);
+      });
+
+    try {
+      await seedDeliveryRun(180, true);
+      await seedSharedRun(5, true);
+
+      const r = await tickPurgerAlerts();
+      expect(["alerts_sent", "alerts_and_recoveries"]).toContain(r.status);
+      expect(r.alertWebhooksSent).toBeGreaterThanOrEqual(1);
+
+      const calledUrls = fetchSpy.mock.calls.map((c) =>
+        typeof c[0] === "string" ? c[0] : (c[0] as URL).toString(),
+      );
+      expect(calledUrls).toContain(slackUrl);
+    } finally {
+      fetchSpy.mockRestore();
+      delete process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+    }
+  });
+
+  it("does not commit the transition when every channel fails (Task #693)", async () => {
+    const slackUrl = "https://hooks.slack.com/services/T693C/B693C/secret";
+    const genericUrl = "https://oncall.example.com/__patest__/693-generic-fail";
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = slackUrl;
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = genericUrl;
+
+    // Every email send fails too.
+    sentMail.mockImplementation(async () => false);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("boom", { status: 500 }));
+
+    try {
+      await seedDeliveryRun(180, true);
+      await seedSharedRun(5, true);
+
+      const r = await tickPurgerAlerts();
+      expect(r.status).toBe("send_failed");
+      expect(r.transitions).toBe(0);
+      expect(r.alertsSent).toBe(0);
+      expect(r.alertWebhooksSent).toBe(0);
+
+      // Critical: state must remain healthy so the next tick re-detects
+      // the transition and retries delivery on all channels.
+      const state = await listPurgerAlertState();
+      const dbState = state.find((s) => s.purgerType === "delivery_body");
+      expect(dbState?.state).toBe("healthy");
+      expect(dbState?.lastAlertSentAt).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+      delete process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+      delete process.env["PURGER_ALERT_WEBHOOK_URL"];
+      sentMail.mockImplementation(async () => true);
+    }
+  });
+
   it("invokes pruneOldWebhookDeliveries so the delivery audit log gets trimmed (Task #1346)", async () => {
     // Regression for Task #1303 wiring: the scheduler tick must call
     // pruneOldWebhookDeliveries on every run, not just exercise the

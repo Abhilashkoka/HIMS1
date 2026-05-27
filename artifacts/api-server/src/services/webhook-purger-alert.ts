@@ -1859,6 +1859,43 @@ interface SendToWebhooksRecordCtx {
   sentAt: Date;
 }
 
+/**
+ * Task #693 — env-var fallback webhook channels. Mirrors the pattern in
+ * `services/public-api/purger-failure-alerts.ts` so the stall-watcher
+ * pages on-call through the same Slack incoming-webhook + generic JSON
+ * webhook URLs the out-of-band failure alerter already supports, even
+ * when SMTP is down and no admin has wired a URL into the singleton
+ * `alert_webhook_urls` settings list.
+ *
+ * The URLs are added to the dispatch fan-out alongside the admin-saved
+ * `settings.webhookUrls`. Each URL is POSTed best-effort independently
+ * (one broken channel cannot block the others), and the auto-format
+ * detection in `formatPurgerAlertWebhookBody` shapes the body for
+ * Slack vs. generic JSON automatically. The deduplication below means
+ * an admin who explicitly pastes the env URL into the settings list
+ * still only receives one POST per transition.
+ */
+function readEnvAlertWebhookUrls(): string[] {
+  const out: string[] = [];
+  const slack = process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+  if (typeof slack === "string" && slack.trim()) out.push(slack.trim());
+  const generic = process.env["PURGER_ALERT_WEBHOOK_URL"];
+  if (typeof generic === "string" && generic.trim()) out.push(generic.trim());
+  return out;
+}
+
+function mergeDispatchWebhookUrls(configured: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const u of [...configured, ...readEnvAlertWebhookUrls()]) {
+    if (!seen.has(u)) {
+      seen.add(u);
+      out.push(u);
+    }
+  }
+  return out;
+}
+
 async function sendToWebhooks(
   urls: string[],
   payload: PurgerAlertWebhookPayload,
@@ -2982,7 +3019,13 @@ export async function tickPurgerAlerts(
   }
 
   const recipients = await getPurgerDigestRecipients(settings.extraRecipients);
-  const webhookUrls = settings.webhookUrls;
+  // Task #693 — fold the env-var Slack + generic JSON webhook URLs into
+  // the same fan-out so on-call gets paged through whichever channel
+  // they actually monitor even when no admin has saved a URL into the
+  // singleton `alert_webhook_urls` list (parity with `purger-failure-
+  // alerts.ts`). Deduped so a URL that appears in both places only
+  // gets one POST per transition.
+  const webhookUrls = mergeDispatchWebhookUrls(settings.webhookUrls);
   // Task #512 — webhook URLs are an alternative delivery channel, so
   // we only short-circuit when *neither* channel is reachable.
   if (recipients.length === 0 && webhookUrls.length === 0) {
@@ -3181,7 +3224,10 @@ export async function runPurgerAlertTest(
   await ensureAlertColumns();
   const settings = await getPurgerAlertSettings();
   const recipients = await getPurgerDigestRecipients(settings.extraRecipients);
-  const webhookUrls = settings.webhookUrls;
+  // Task #693 — include the env-var Slack + generic JSON webhook URLs
+  // so the synthetic test exercises the same fan-out the real
+  // stall-alert dispatch uses.
+  const webhookUrls = mergeDispatchWebhookUrls(settings.webhookUrls);
   if (recipients.length === 0 && webhookUrls.length === 0) {
     return {
       status: "skipped_no_recipients",
