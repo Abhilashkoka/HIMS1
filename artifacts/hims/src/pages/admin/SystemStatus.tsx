@@ -10,6 +10,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
   Activity,
   AlertTriangle,
   CheckCircle2,
@@ -430,11 +436,47 @@ export default function SystemStatus() {
     void recentErrorsQuery.refetch();
   };
 
+  const recentErrorsTripped = useMemo(() => {
+    const data = recentErrorsQuery.data;
+    if (!data) return false;
+    return data.last5mCount > 0 && data.last5mCount >= data.alertThreshold;
+  }, [recentErrorsQuery.data]);
+
+  const depsTripped = useMemo(() => {
+    if (healthQuery.isError) return true;
+    if (!healthQuery.data) return false;
+    return !healthQuery.data.ok;
+  }, [healthQuery.isError, healthQuery.data]);
+
   const aggregate = useMemo<"ok" | "degraded" | "loading">(() => {
     if (healthQuery.isLoading) return "loading";
-    if (healthQuery.isError || !healthQuery.data) return "degraded";
-    return healthQuery.data.ok ? "ok" : "degraded";
-  }, [healthQuery.isLoading, healthQuery.isError, healthQuery.data]);
+    if (depsTripped || recentErrorsTripped) return "degraded";
+    if (!healthQuery.data) return "degraded";
+    return "ok";
+  }, [healthQuery.isLoading, healthQuery.data, depsTripped, recentErrorsTripped]);
+
+  // Short, human-readable explanation of why the aggregate badge is in
+  // its current state — surfaced via tooltip so admins can tell at a
+  // glance whether the dependency probes or the recent-errors signal
+  // is what flipped the header to Degraded.
+  const aggregateTooltip = useMemo(() => {
+    if (aggregate === "loading") return "Running health checks…";
+    if (aggregate === "ok") {
+      return "Dependency probes are healthy and recent error rate is below threshold.";
+    }
+    const reasons: string[] = [];
+    if (depsTripped) reasons.push("a dependency probe is failing");
+    if (recentErrorsTripped && recentErrorsQuery.data) {
+      const d = recentErrorsQuery.data;
+      reasons.push(
+        `recent 5xx errors (${d.last5mCount}) reached the alert threshold (${d.alertThreshold}) in the last ${formatWindowLabel(d.windowShortMs)}`,
+      );
+    }
+    if (reasons.length === 0) {
+      return "Status data unavailable — treating as degraded.";
+    }
+    return `Degraded because ${reasons.join(" and ")}.`;
+  }, [aggregate, depsTripped, recentErrorsTripped, recentErrorsQuery.data]);
 
   if (!isAdmin) {
     return (
@@ -471,32 +513,47 @@ export default function SystemStatus() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {aggregate === "ok" && (
-            <Badge
-              className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
-              data-testid="badge-aggregate-status"
-            >
-              <CheckCircle2 className="h-3 w-3" /> All systems normal
-            </Badge>
-          )}
-          {aggregate === "degraded" && (
-            <Badge
-              variant="destructive"
-              className="inline-flex items-center gap-1"
-              data-testid="badge-aggregate-status"
-            >
-              <XCircle className="h-3 w-3" /> Degraded
-            </Badge>
-          )}
-          {aggregate === "loading" && (
-            <Badge
-              variant="outline"
-              className="text-muted-foreground"
-              data-testid="badge-aggregate-status"
-            >
-              Checking…
-            </Badge>
-          )}
+          <TooltipProvider delayDuration={150}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0} aria-label={aggregateTooltip}>
+                  {aggregate === "ok" && (
+                    <Badge
+                      className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
+                      data-testid="badge-aggregate-status"
+                    >
+                      <CheckCircle2 className="h-3 w-3" /> All systems normal
+                    </Badge>
+                  )}
+                  {aggregate === "degraded" && (
+                    <Badge
+                      variant="destructive"
+                      className="inline-flex items-center gap-1"
+                      data-testid="badge-aggregate-status"
+                    >
+                      <XCircle className="h-3 w-3" /> Degraded
+                    </Badge>
+                  )}
+                  {aggregate === "loading" && (
+                    <Badge
+                      variant="outline"
+                      className="text-muted-foreground"
+                      data-testid="badge-aggregate-status"
+                    >
+                      Checking…
+                    </Badge>
+                  )}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="bottom"
+                className="max-w-xs"
+                data-testid="tooltip-aggregate-status"
+              >
+                {aggregateTooltip}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
           <ApiReplicaUptime />
           <Button
             variant="outline"

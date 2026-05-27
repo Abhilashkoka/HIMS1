@@ -44,10 +44,22 @@ interface FakeHealth {
   aiService: { ok: boolean; latencyMs: number; configured: boolean; url?: string; error?: string };
 }
 
+interface FakeRecentErrors {
+  last5mCount: number;
+  last15mCount: number;
+  windowShortMs: number;
+  windowLongMs: number;
+  alertThreshold: number;
+  observedSinceMs: number;
+  capacityReached: boolean;
+  replicaId: string | null;
+}
+
 let info: FakeInfo | null;
 let infoStatus = 200;
 let health: FakeHealth | null;
 let healthStatus = 200;
+let recentErrors: FakeRecentErrors | null;
 let infoCallCount = 0;
 let healthCallCount = 0;
 
@@ -75,6 +87,16 @@ beforeEach(() => {
     cache: { ok: true, latencyMs: 1, kind: "memory", configured: false },
     aiService: { ok: true, latencyMs: 0, configured: false },
   };
+  recentErrors = {
+    last5mCount: 0,
+    last15mCount: 0,
+    windowShortMs: 5 * 60_000,
+    windowLongMs: 15 * 60_000,
+    alertThreshold: 5,
+    observedSinceMs: 60_000,
+    capacityReached: false,
+    replicaId: "api-pod-7",
+  };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/public-api/system/info")) {
@@ -93,6 +115,15 @@ beforeEach(() => {
         return new Response(JSON.stringify({ error: "boom" }), { status: healthStatus });
       }
       return new Response(JSON.stringify(health), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("/public-api/system/recent-errors")) {
+      if (recentErrors === null) {
+        return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+      }
+      return new Response(JSON.stringify(recentErrors), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -170,6 +201,47 @@ describe("Task #541: <SystemStatus /> page", () => {
     expect(screen.getByTestId("badge-aggregate-status")).toHaveTextContent(/degraded/i);
     expect(screen.getByTestId("check-db-status")).toHaveTextContent(/unreachable/i);
     expect(screen.getByTestId("check-db-error")).toHaveTextContent("timeout");
+  });
+
+  it("flips the aggregate badge to Degraded when recent-errors hits the alert threshold, even if dependency probes are green", async () => {
+    recentErrors = {
+      last5mCount: 7,
+      last15mCount: 9,
+      windowShortMs: 5 * 60_000,
+      windowLongMs: 15 * 60_000,
+      alertThreshold: 5,
+      observedSinceMs: 60_000,
+      capacityReached: false,
+      replicaId: "api-pod-7",
+    };
+    renderPage();
+    await screen.findByTestId("list-checks");
+    await waitFor(() => {
+      expect(screen.getByTestId("badge-aggregate-status")).toHaveTextContent(/degraded/i);
+    });
+    // Dependency probes are still healthy in this scenario — confirm
+    // the Degraded verdict was driven by the recent-errors signal.
+    expect(screen.getByTestId("check-db-status")).toHaveTextContent(/reachable/i);
+    const trigger = screen.getByTestId("badge-aggregate-status").parentElement!;
+    expect(trigger).toHaveAttribute("aria-label", expect.stringMatching(/recent 5xx errors/i));
+  });
+
+  it("keeps the aggregate badge green when recent-errors are present but below the threshold", async () => {
+    recentErrors = {
+      last5mCount: 2,
+      last15mCount: 3,
+      windowShortMs: 5 * 60_000,
+      windowLongMs: 15 * 60_000,
+      alertThreshold: 5,
+      observedSinceMs: 60_000,
+      capacityReached: false,
+      replicaId: "api-pod-7",
+    };
+    renderPage();
+    await screen.findByTestId("list-checks");
+    await waitFor(() => {
+      expect(screen.getByTestId("badge-aggregate-status")).toHaveTextContent(/all systems normal/i);
+    });
   });
 
   it("relabels the cache row when REDIS is the active backend", async () => {
