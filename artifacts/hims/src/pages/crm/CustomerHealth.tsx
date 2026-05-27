@@ -1285,6 +1285,7 @@ function HealthDetailPanel({ row }: { row: CrmCustomerHealthRow }) {
               sub={s}
               highlighted={top?.key === s.key}
               series={series}
+              previousAt={row.previousSnapshot?.computedAt ?? null}
               testId={`health-subscore-${row.accountId}-${s.key}`}
             />
           );
@@ -1345,6 +1346,7 @@ function SubScoreCard({
   sub,
   highlighted,
   series,
+  previousAt,
   testId,
 }: {
   sub: SubScoreDelta;
@@ -1356,6 +1358,12 @@ function SubScoreCard({
    * 5 columns even when one dimension lacks history (Task #620).
    */
   series: Array<{ value: number; computedAt: string }>;
+  /**
+   * `computedAt` of the previous snapshot that the delta pill compares
+   * against. When this matches a point in `series`, that point is given
+   * a distinct marker so the eye can connect the pill to the chart.
+   */
+  previousAt: string | null;
   testId: string;
 }) {
   const ringCls = highlighted
@@ -1378,6 +1386,7 @@ function SubScoreCard({
       <SubScoreTrend
         series={series}
         label={sub.label}
+        previousAt={previousAt}
         testId={`${testId}-trend`}
       />
     </div>
@@ -1398,10 +1407,18 @@ function SubScoreCard({
 function SubScoreTrend({
   series,
   label,
+  previousAt,
   testId,
 }: {
   series: Array<{ value: number; computedAt: string }>;
   label: string;
+  /**
+   * `computedAt` of the snapshot the delta pill compares against. If a
+   * point in `series` matches this timestamp, that point is drawn as a
+   * hollow ring so the eye can connect "Payments dropped 22 pts" to the
+   * exact dot on the sparkline.
+   */
+  previousAt: string | null;
   testId: string;
 }) {
   if (!series || series.length < 2) {
@@ -1425,6 +1442,14 @@ function SubScoreTrend({
       : last < first
       ? "hsl(346 77% 50%)" // rose-500-ish
       : "hsl(215 16% 47%)"; // muted-foreground
+
+  // Find the series index that corresponds to the previous-snapshot
+  // timestamp. -1 when there's no prior snapshot or the prior snapshot
+  // falls outside the trailing window we charted.
+  const previousIndex =
+    previousAt === null
+      ? -1
+      : series.findIndex((p) => p.computedAt === previousAt);
 
   return (
     <div
@@ -1461,7 +1486,39 @@ function SubScoreTrend({
             dataKey="value"
             stroke={stroke}
             strokeWidth={1.5}
-            dot={{ r: 1.5, stroke, fill: stroke }}
+            dot={(props: {
+              cx?: number;
+              cy?: number;
+              index?: number;
+              payload?: { computedAt?: string };
+            }) => {
+              const { cx, cy, index, payload } = props;
+              if (cx == null || cy == null) {
+                // Recharts can call the dot renderer before layout has
+                // settled; bail out with an empty SVG fragment rather
+                // than rendering at (0,0).
+                return <g />;
+              }
+              const isPrev = index === previousIndex;
+              // Hollow ring (white fill, coloured stroke) for the
+              // previous-snapshot point; solid filled dot otherwise.
+              // The ring is also slightly larger so it reads as a
+              // deliberate marker rather than a normal data point.
+              return (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isPrev ? 2.5 : 1.5}
+                  stroke={stroke}
+                  strokeWidth={isPrev ? 1.25 : 1}
+                  fill={isPrev ? "hsl(var(--background))" : stroke}
+                  data-testid={
+                    isPrev ? `${testId}-prev-marker` : undefined
+                  }
+                  data-prev-marker={isPrev ? "true" : undefined}
+                />
+              );
+            }}
             activeDot={{ r: 3, stroke, fill: stroke }}
             isAnimationActive={false}
           />
