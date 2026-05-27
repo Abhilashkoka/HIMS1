@@ -6,7 +6,7 @@
  * crm_account_health_scores, and stamps the rolling fields on
  * crm_accounts. Used by the nightly scheduler and by manual recompute UI.
  */
-import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import {
   db,
   crmAccountsTable,
@@ -1442,7 +1442,17 @@ const MAX_RECENT_BULK_RECOMPUTE_LIMIT = 50;
 export async function getRecentBulkRecomputes(
   orgId: number,
   limit: number,
-): Promise<BulkRecomputeRunEntry[]> {
+  options: {
+    /** Inclusive lower bound on `completedAt`. */
+    from?: Date | null;
+    /** Inclusive upper bound on `completedAt`. */
+    to?: Date | null;
+    /** When true, restrict to runs whose `failedCount > 0`. */
+    failedOnly?: boolean;
+    /** Offset for paging through filtered results. */
+    offset?: number;
+  } = {},
+): Promise<{ rows: BulkRecomputeRunEntry[]; total: number }> {
   const safeLimit = Math.max(
     1,
     Math.min(
@@ -1450,15 +1460,45 @@ export async function getRecentBulkRecomputes(
       Number.isFinite(limit) ? Math.floor(limit) : 10,
     ),
   );
+  const safeOffset = Math.max(
+    0,
+    Number.isFinite(options.offset) ? Math.floor(options.offset as number) : 0,
+  );
+
+  // Compose the same WHERE for the page query and the total-count query so
+  // the table footer ("Showing 11–20 of 47") stays consistent with the
+  // rows we just returned. Each filter is opt-in — when none are set the
+  // call collapses to "newest 10 for this org", matching the pre-Task-#649
+  // behaviour the existing "Recent recomputes" list depends on.
+  const filters = [eq(crmHealthRecomputeRunsTable.orgId, orgId)];
+  if (options.from instanceof Date && !Number.isNaN(options.from.getTime())) {
+    filters.push(gte(crmHealthRecomputeRunsTable.completedAt, options.from));
+  }
+  if (options.to instanceof Date && !Number.isNaN(options.to.getTime())) {
+    filters.push(lte(crmHealthRecomputeRunsTable.completedAt, options.to));
+  }
+  if (options.failedOnly) {
+    filters.push(gt(crmHealthRecomputeRunsTable.failedCount, 0));
+  }
+  const whereClause = filters.length === 1 ? filters[0] : and(...filters);
 
   const rows = await db
     .select()
     .from(crmHealthRecomputeRunsTable)
-    .where(eq(crmHealthRecomputeRunsTable.orgId, orgId))
+    .where(whereClause)
     .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
-    .limit(safeLimit);
+    .limit(safeLimit)
+    .offset(safeOffset);
 
-  if (rows.length === 0) return [];
+  // Always report the unpaged total so the UI footer can size its pager.
+  // Cheap: filtered by (orgId, completedAt) which the runs table already
+  // indexes for the newest-first read path above.
+  const [{ value: total } = { value: 0 }] = await db
+    .select({ value: count() })
+    .from(crmHealthRecomputeRunsTable)
+    .where(whereClause);
+
+  if (rows.length === 0) return { rows: [], total: Number(total) };
 
   // Batch-resolve triggered-by names so a 10-row list doesn't fan out
   // into 10 sequential user lookups. Only manual rows can have a
@@ -1487,24 +1527,27 @@ export async function getRecentBulkRecomputes(
     }
   }
 
-  return rows.map((row) => ({
-    id: row.id,
-    completedAt:
-      row.completedAt instanceof Date
-        ? row.completedAt.toISOString()
-        : new Date(row.completedAt as unknown as string).toISOString(),
-    startedAt:
-      row.startedAt instanceof Date
-        ? row.startedAt.toISOString()
-        : new Date(row.startedAt as unknown as string).toISOString(),
-    triggerSource: row.triggerSource === "manual" ? "manual" : "scheduled",
-    triggeredBy: row.triggeredBy ?? null,
-    triggeredByName:
-      row.triggeredBy != null ? nameById.get(row.triggeredBy) ?? null : null,
-    ok: row.okCount,
-    failed: row.failedCount,
-    total: row.totalCount,
-  }));
+  return {
+    rows: rows.map((row) => ({
+      id: row.id,
+      completedAt:
+        row.completedAt instanceof Date
+          ? row.completedAt.toISOString()
+          : new Date(row.completedAt as unknown as string).toISOString(),
+      startedAt:
+        row.startedAt instanceof Date
+          ? row.startedAt.toISOString()
+          : new Date(row.startedAt as unknown as string).toISOString(),
+      triggerSource: row.triggerSource === "manual" ? "manual" : "scheduled",
+      triggeredBy: row.triggeredBy ?? null,
+      triggeredByName:
+        row.triggeredBy != null ? nameById.get(row.triggeredBy) ?? null : null,
+      ok: row.okCount,
+      failed: row.failedCount,
+      total: row.totalCount,
+    })),
+    total: Number(total),
+  };
 }
 
 /**

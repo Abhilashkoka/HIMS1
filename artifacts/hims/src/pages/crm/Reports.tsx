@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { BarChart3, Bell, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -217,10 +218,39 @@ export function HealthRecomputeAdminCard({
   serverNextAvailableAt: string | null;
 }) {
   const lastRun = useLastBulkAccountHealth();
-  // Trailing 10 runs powering the "Recent recomputes" history list
-  // (Task #617). The mutation invalidates the CRM namespace on success
-  // so this picks up a new row automatically.
-  const recentRuns = useRecentBulkAccountHealthRuns(10);
+  // Task #649 — filter state for the "Recent recomputes" history list.
+  // Customer-success leads triaging an incident often want to scope to
+  // a date range ("show me last week's nightly runs only") or only
+  // see runs with failures > 0. When any filter is active we switch
+  // the list into paged mode (PAGE_SIZE rows + footer with a pager)
+  // so admins can scroll past the default 10-row window. Empty fields
+  // are kept as "" in state and converted to undefined when hitting
+  // the API so a half-typed date never bounces the request.
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [failedOnly, setFailedOnly] = useState(false);
+  const filtersActive =
+    fromDate !== "" || toDate !== "" || failedOnly;
+  const PAGE_SIZE = 25;
+  const [page, setPage] = useState(0);
+  // Reset paging whenever a filter changes so the user always lands on
+  // page 1 of the new result set rather than the empty tail of the
+  // previous one.
+  useEffect(() => {
+    setPage(0);
+  }, [fromDate, toDate, failedOnly]);
+  // Trailing recompute runs powering the history list (Task #617). The
+  // mutation invalidates the CRM namespace on success so this picks up
+  // a new row automatically. With filters off we keep the original
+  // 10-row compact list; with filters on we page through a larger
+  // window so admins can spot patterns spanning weeks (Task #649).
+  const recentRuns = useRecentBulkAccountHealthRuns({
+    limit: filtersActive ? PAGE_SIZE : 10,
+    offset: filtersActive ? page * PAGE_SIZE : 0,
+    from: fromDate ? toIsoDayStart(fromDate) : null,
+    to: toDate ? toIsoDayEnd(toDate) : null,
+    failedOnly,
+  });
   // 1-second tick so the "Available in MM:SS" countdown updates live
   // and the button re-enables the moment the window elapses.
   const [now, setNow] = useState(() => Date.now());
@@ -300,6 +330,17 @@ export function HealthRecomputeAdminCard({
           loading={recentRuns.isLoading}
           isError={recentRuns.isError}
           runs={recentRuns.data?.runs ?? []}
+          total={recentRuns.data?.total ?? 0}
+          fromDate={fromDate}
+          toDate={toDate}
+          failedOnly={failedOnly}
+          onFromDateChange={setFromDate}
+          onToDateChange={setToDate}
+          onFailedOnlyChange={setFailedOnly}
+          filtersActive={filtersActive}
+          page={page}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
         />
       </CardContent>
     </Card>
@@ -321,19 +362,97 @@ function RecentRecomputesList({
   loading,
   isError,
   runs,
+  total,
+  fromDate,
+  toDate,
+  failedOnly,
+  onFromDateChange,
+  onToDateChange,
+  onFailedOnlyChange,
+  filtersActive,
+  page,
+  pageSize,
+  onPageChange,
 }: {
   loading: boolean;
   isError: boolean;
   runs: BulkRecomputeRun[];
+  total: number;
+  fromDate: string;
+  toDate: string;
+  failedOnly: boolean;
+  onFromDateChange: (v: string) => void;
+  onToDateChange: (v: string) => void;
+  onFailedOnlyChange: (v: boolean) => void;
+  filtersActive: boolean;
+  page: number;
+  pageSize: number;
+  onPageChange: (next: number) => void;
 }) {
+  // Footer summary: when filters are active we want "Showing 11–20 of 47"
+  // so admins know whether there's more to page through. With filters
+  // off the list still tops out at the default 10 rows — no footer
+  // needed because the original Task #617 list never had one.
+  const startIdx = runs.length === 0 ? 0 : page * pageSize + 1;
+  const endIdx = page * pageSize + runs.length;
+  const hasPrev = page > 0;
+  const hasNext = endIdx < total;
+  const empty =
+    !loading && !isError && runs.length === 0;
+  // The "No matches" copy is distinct from the original "No bulk
+  // recomputes yet." so admins can tell apart "your filter is too
+  // narrow" from "this org has never run one".
+  const emptyCopy = filtersActive
+    ? "No runs match the active filters."
+    : "No bulk recomputes yet.";
+
   return (
     <div
-      className="border-t border-border pt-2 mt-2 space-y-1"
+      className="border-t border-border pt-2 mt-2 space-y-2"
       data-testid="section-recent-bulk-recomputes"
     >
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
         Recent recomputes
       </p>
+      <div
+        className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-end"
+        data-testid="filters-recent-bulk-recomputes"
+      >
+        <div className="space-y-1">
+          <Label htmlFor="recent-recomputes-from" className="text-[11px] text-muted-foreground">
+            From
+          </Label>
+          <Input
+            id="recent-recomputes-from"
+            type="date"
+            value={fromDate}
+            onChange={(e) => onFromDateChange(e.target.value)}
+            className="h-8 text-xs"
+            data-testid="input-recent-bulk-recomputes-from"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="recent-recomputes-to" className="text-[11px] text-muted-foreground">
+            To
+          </Label>
+          <Input
+            id="recent-recomputes-to"
+            type="date"
+            value={toDate}
+            onChange={(e) => onToDateChange(e.target.value)}
+            className="h-8 text-xs"
+            data-testid="input-recent-bulk-recomputes-to"
+          />
+        </div>
+        <label className="flex items-center gap-2 text-xs text-muted-foreground pb-1 cursor-pointer">
+          <Checkbox
+            checked={failedOnly}
+            onCheckedChange={(v) => onFailedOnlyChange(v === true)}
+            data-testid="checkbox-recent-bulk-recomputes-failed-only"
+          />
+          Failed only
+        </label>
+      </div>
       {loading ? (
         <p
           className="text-xs text-muted-foreground"
@@ -348,12 +467,12 @@ function RecentRecomputesList({
         >
           Couldn't load recent runs.
         </p>
-      ) : runs.length === 0 ? (
+      ) : empty ? (
         <p
           className="text-xs text-muted-foreground"
           data-testid="text-recent-bulk-recomputes-empty"
         >
-          No bulk recomputes yet.
+          {emptyCopy}
         </p>
       ) : (
         <ul className="space-y-1" data-testid="list-recent-bulk-recomputes">
@@ -362,8 +481,61 @@ function RecentRecomputesList({
           ))}
         </ul>
       )}
+      {filtersActive && !loading && !isError && (
+        <div
+          className="flex items-center justify-between text-[11px] text-muted-foreground pt-1"
+          data-testid="footer-recent-bulk-recomputes"
+        >
+          <span data-testid="text-recent-bulk-recomputes-range">
+            {total === 0
+              ? "0 matches"
+              : `Showing ${startIdx}–${endIdx} of ${total}`}
+          </span>
+          <div className="flex gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[11px]"
+              disabled={!hasPrev}
+              onClick={() => onPageChange(Math.max(0, page - 1))}
+              data-testid="button-recent-bulk-recomputes-prev"
+            >
+              Prev
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[11px]"
+              disabled={!hasNext}
+              onClick={() => onPageChange(page + 1)}
+              data-testid="button-recent-bulk-recomputes-next"
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * Convert a `<input type="date">` value (`YYYY-MM-DD`) to an ISO
+ * timestamp at the start of that calendar day in the user's local
+ * timezone. Used for the `from` filter so "2026-04-20" means
+ * "anything on or after midnight local time on that day", matching
+ * the admin's intuition rather than UTC's.
+ */
+function toIsoDayStart(yyyyMmDd: string): string {
+  const [y, m, d] = yyyyMmDd.split("-").map(Number);
+  return new Date(y, (m ?? 1) - 1, d ?? 1, 0, 0, 0, 0).toISOString();
+}
+
+/** Same as `toIsoDayStart` but locked to 23:59:59.999 so the `to`
+ * bound is inclusive of the entire selected day. */
+function toIsoDayEnd(yyyyMmDd: string): string {
+  const [y, m, d] = yyyyMmDd.split("-").map(Number);
+  return new Date(y, (m ?? 1) - 1, d ?? 1, 23, 59, 59, 999).toISOString();
 }
 
 function RecentRecomputeRow({ run }: { run: BulkRecomputeRun }) {

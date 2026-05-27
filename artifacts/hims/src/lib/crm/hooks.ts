@@ -88,8 +88,13 @@ const k = {
   customerHealth: (params?: Record<string, unknown>) =>
     ["crm", "customer-health", params ?? {}] as const,
   lastBulkRecompute: () => ["crm", "health", "last-bulk-recompute"] as const,
-  recentBulkRecomputes: (limit: number) =>
-    ["crm", "health", "recent-bulk-recomputes", limit] as const,
+  recentBulkRecomputes: (params: {
+    limit: number;
+    offset: number;
+    from: string | null;
+    to: string | null;
+    failedOnly: boolean;
+  }) => ["crm", "health", "recent-bulk-recomputes", params] as const,
   healthAlertSettings: () => ["crm", "health", "alert-settings"] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
@@ -365,12 +370,32 @@ export function useLastBulkAccountHealth(
  * page is open shows up on its own.
  */
 export function useRecentBulkAccountHealthRuns(
-  limit = 10,
-  opts?: Partial<UseQueryOptions<{ runs: BulkRecomputeRun[] }, ApiError>>,
+  params: {
+    limit?: number;
+    offset?: number;
+    from?: string | null;
+    to?: string | null;
+    failedOnly?: boolean;
+  } = {},
+  opts?: Partial<
+    UseQueryOptions<{ runs: BulkRecomputeRun[]; total: number }, ApiError>
+  >,
 ) {
-  return useQuery<{ runs: BulkRecomputeRun[] }, ApiError>({
-    queryKey: k.recentBulkRecomputes(limit),
-    queryFn: () => accountsApi.recentBulkRecomputes(limit),
+  const limit = params.limit ?? 10;
+  const offset = params.offset ?? 0;
+  const from = params.from ?? null;
+  const to = params.to ?? null;
+  const failedOnly = params.failedOnly ?? false;
+  return useQuery<{ runs: BulkRecomputeRun[]; total: number }, ApiError>({
+    queryKey: k.recentBulkRecomputes({ limit, offset, from, to, failedOnly }),
+    queryFn: () =>
+      accountsApi.recentBulkRecomputes({
+        limit,
+        offset,
+        from: from ?? undefined,
+        to: to ?? undefined,
+        failedOnly,
+      }),
     refetchInterval: 60_000,
     ...opts,
   });

@@ -97,8 +97,8 @@ vi.mock("../services/crm/healthScoreService", () => ({
   recomputeAll: (...args: any[]) => recomputeAllMock(...args),
   getAccountHealthSnapshot: vi.fn(async () => null),
   getLastBulkRecompute: (orgId: number) => getLastBulkRecomputeMock(orgId),
-  getRecentBulkRecomputes: (orgId: number, limit: number) =>
-    getRecentBulkRecomputesMock(orgId, limit),
+  getRecentBulkRecomputes: (orgId: number, limit: number, options?: any) =>
+    getRecentBulkRecomputesMock(orgId, limit, options),
   claimManualBulkRecompute: (orgId: number, triggeredBy: number | null) =>
     claimManualBulkRecomputeMock(orgId, triggeredBy),
   BULK_RECOMPUTE_BLOCKED_MESSAGE: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
@@ -196,7 +196,7 @@ beforeEach(async () => {
     cooldownMs: 30 * 60 * 1000,
   });
   getRecentBulkRecomputesMock.mockReset();
-  getRecentBulkRecomputesMock.mockResolvedValue([]);
+  getRecentBulkRecomputesMock.mockResolvedValue({ rows: [], total: 0 });
   // Reset the durable cooldown simulator and (re)attach the default
   // claim impl. Stateful across calls within an `it` so back-to-back
   // POSTs see the prior run; cleared between `it`s so unrelated tests
@@ -578,30 +578,33 @@ describe("GET /api/crm/health/recompute-all/runs", () => {
   });
 
   it("returns the runs scoped to the caller's org for org_admin", async () => {
-    getRecentBulkRecomputesMock.mockResolvedValueOnce([
-      {
-        id: 99,
-        completedAt: "2026-04-27T12:00:00.000Z",
-        startedAt: "2026-04-27T11:59:30.000Z",
-        triggerSource: "manual",
-        triggeredBy: 1,
-        triggeredByName: "Priya",
-        ok: 9,
-        failed: 1,
-        total: 10,
-      },
-      {
-        id: 98,
-        completedAt: "2026-04-26T02:00:00.000Z",
-        startedAt: "2026-04-26T01:59:00.000Z",
-        triggerSource: "scheduled",
-        triggeredBy: null,
-        triggeredByName: null,
-        ok: 10,
-        failed: 0,
-        total: 10,
-      },
-    ]);
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 99,
+          completedAt: "2026-04-27T12:00:00.000Z",
+          startedAt: "2026-04-27T11:59:30.000Z",
+          triggerSource: "manual",
+          triggeredBy: 1,
+          triggeredByName: "Priya",
+          ok: 9,
+          failed: 1,
+          total: 10,
+        },
+        {
+          id: 98,
+          completedAt: "2026-04-26T02:00:00.000Z",
+          startedAt: "2026-04-26T01:59:00.000Z",
+          triggerSource: "scheduled",
+          triggeredBy: null,
+          triggeredByName: null,
+          ok: 10,
+          failed: 0,
+          total: 10,
+        },
+      ],
+      total: 2,
+    });
     const res = await callRuns({ userId: 1, role: "org_admin", orgId: 7 });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
@@ -609,40 +612,160 @@ describe("GET /api/crm/health/recompute-all/runs", () => {
         { id: 99, triggerSource: "manual", triggeredByName: "Priya" },
         { id: 98, triggerSource: "scheduled", triggeredByName: null },
       ],
+      total: 2,
     });
-    // Default limit is 10 when the query string is absent.
-    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(7, 10);
+    // Default limit is 10 when the query string is absent; filter options
+    // default to "no filter" so the existing pre-Task-#649 callers still
+    // get the full newest-first stream.
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(7, 10, {
+      from: null,
+      to: null,
+      failedOnly: false,
+      offset: 0,
+    });
   });
 
   it("forwards a valid limit query param to the service", async () => {
-    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
     const res = await callRuns(
       { userId: 9, role: "super_admin", orgId: 4 },
       { limit: 25 },
     );
     expect(res.status).toBe(200);
-    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(4, 25);
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(
+      4,
+      25,
+      expect.objectContaining({ offset: 0, failedOnly: false }),
+    );
   });
 
   it("falls back to 10 when limit is missing or invalid", async () => {
     // A non-numeric / negative limit should not 400 the caller — the UI's
     // default of 10 is a fine answer and bouncing the request would just
     // produce a worse failure mode for a polling list.
-    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
     const res = await callRuns(
       { userId: 1, role: "org_admin", orgId: 7 },
       { limit: "banana" as unknown as string },
     );
     expect(res.status).toBe(200);
-    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(7, 10);
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(
+      7,
+      10,
+      expect.any(Object),
+    );
   });
 
   it("returns an empty list when the org has no runs yet", async () => {
-    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
     const res = await callRuns({ userId: 9, role: "super_admin", orgId: 4 });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ runs: [] });
-    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(4, 10);
+    expect(res.body).toEqual({ runs: [], total: 0 });
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(
+      4,
+      10,
+      expect.any(Object),
+    );
+  });
+
+  // ---- Task #649 — filter knobs (date range + failed-only + paging) ----
+  //
+  // Customer-success leads investigating an incident need to scope past
+  // the default 10-row window: "show me last week's nightly runs only" or
+  // "show only runs that had failures > 0". The route accepts `from`,
+  // `to`, `failedOnly`, and `offset` and forwards them verbatim to the
+  // service so the same admin-gated, org-scoped query path is reused.
+
+  it("parses ISO date range bounds and forwards them to the service", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const from = "2026-04-20T00:00:00.000Z";
+    const to = "2026-04-27T23:59:59.999Z";
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { from, to },
+    );
+    expect(res.status).toBe(200);
+    const [, , options] = getRecentBulkRecomputesMock.mock.calls[0];
+    expect(options.from).toBeInstanceOf(Date);
+    expect(options.to).toBeInstanceOf(Date);
+    expect((options.from as Date).toISOString()).toBe(from);
+    expect((options.to as Date).toISOString()).toBe(to);
+  });
+
+  it("silently drops invalid date filters instead of 400'ing the caller", async () => {
+    // A half-typed date in the UI's filter field would otherwise bounce
+    // the polling list with a noisy error toast. The service treats
+    // null bounds as "no filter" and we want the same UX here.
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { from: "not-a-date", to: "" },
+    );
+    expect(res.status).toBe(200);
+    const [, , options] = getRecentBulkRecomputesMock.mock.calls[0];
+    expect(options.from).toBeNull();
+    expect(options.to).toBeNull();
+  });
+
+  it("accepts failedOnly=1 and failedOnly=true as the truthy flag", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const res1 = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { failedOnly: "1" },
+    );
+    expect(res1.status).toBe(200);
+    expect(
+      getRecentBulkRecomputesMock.mock.calls[0][2].failedOnly,
+    ).toBe(true);
+
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const res2 = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { failedOnly: "true" },
+    );
+    expect(res2.status).toBe(200);
+    expect(
+      getRecentBulkRecomputesMock.mock.calls[1][2].failedOnly,
+    ).toBe(true);
+  });
+
+  it("treats any other failedOnly value as false", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { failedOnly: "0" },
+    );
+    expect(res.status).toBe(200);
+    expect(
+      getRecentBulkRecomputesMock.mock.calls[0][2].failedOnly,
+    ).toBe(false);
+  });
+
+  it("forwards a positive offset for paging", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 47 });
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { offset: 20, limit: 10 },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ runs: [], total: 47 });
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(
+      7,
+      10,
+      expect.objectContaining({ offset: 20 }),
+    );
+  });
+
+  it("clamps a negative or non-numeric offset to 0", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce({ rows: [], total: 0 });
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { offset: "-5" },
+    );
+    expect(res.status).toBe(200);
+    expect(
+      getRecentBulkRecomputesMock.mock.calls[0][2].offset,
+    ).toBe(0);
   });
 
   it("returns 500 when the service throws", async () => {

@@ -593,8 +593,34 @@ export const accountsApi = {
    * Server clamps the limit to a max of 50 and defaults missing/invalid
    * limits to 10.
    */
-  recentBulkRecomputes: (limit = 10) =>
-    get<{ runs: BulkRecomputeRun[] }>(`/health/recompute-all/runs`, { limit }),
+  /**
+   * Task #649 — extended with optional `from` / `to` (ISO timestamps,
+   * inclusive bounds on `completedAt`), `failedOnly`, and `offset` so the
+   * /crm/reports UI can scope the history list past the default 10-row
+   * window when an admin is investigating an incident. The unfiltered
+   * default still returns the newest 10, matching pre-Task-#649 callers.
+   * Response now carries an unpaged `total` so the UI footer can size
+   * its pager.
+   */
+  recentBulkRecomputes: (
+    params: {
+      limit?: number;
+      offset?: number;
+      from?: string;
+      to?: string;
+      failedOnly?: boolean;
+    } = {},
+  ) => {
+    const query: Record<string, unknown> = { limit: params.limit ?? 10 };
+    if (params.offset && params.offset > 0) query.offset = params.offset;
+    if (params.from) query.from = params.from;
+    if (params.to) query.to = params.to;
+    if (params.failedOnly) query.failedOnly = 1;
+    return get<{ runs: BulkRecomputeRun[]; total: number }>(
+      `/health/recompute-all/runs`,
+      query,
+    );
+  },
   /**
    * Chronological audit log of recent health-score recomputes for one
    * account, newest first. Returns `null` body when the account is out of

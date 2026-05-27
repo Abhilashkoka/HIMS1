@@ -827,7 +827,7 @@ router.get(
 );
 
 /**
- * GET /api/crm/health/recompute-all/runs?limit=10
+ * GET /api/crm/health/recompute-all/runs?limit=10&offset=0&from=…&to=…&failedOnly=1
  *
  * Powers the "Recent recomputes" history list under the customer-success
  * admin card on /crm/reports (Task #617). The single "last run" line
@@ -836,11 +836,22 @@ router.get(
  * "we hit a spike of failures last Tuesday afternoon" need the trailing
  * run history. Defaults to 10 rows, clamped server-side to a max of 50.
  *
+ * Task #649 added three optional filter knobs so customer-success leads
+ * investigating an incident can scope past the default 10-row window:
+ *   - `from` / `to` — ISO timestamps; both inclusive bounds on
+ *     `completedAt`. Invalid dates are ignored rather than 400'd so a
+ *     half-typed filter field can't break the polling list.
+ *   - `failedOnly=1|true` — restrict to runs whose `failed > 0`.
+ *   - `offset` — page through filtered results. The response carries
+ *     the unpaged `total` so the UI footer can size its pager.
+ *
  * Same admin gate as `/last-run` so the two endpoints stay aligned —
  * non-admins never see the card so we don't leak any history of
  * admin-triggered runs to them either.
  *
- * Response: `{ runs: BulkRecomputeRunEntry[] }` — newest first.
+ * Response: `{ runs: BulkRecomputeRunEntry[]; total: number }` —
+ * newest first; `total` is the unpaged match count for the active
+ * filter set.
  */
 router.get(
   "/crm/health/recompute-all/runs",
@@ -852,9 +863,31 @@ router.get(
     // The service clamps too, but we default here so a missing query
     // string lands on the same "10" the UI expects.
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 10;
+    const rawOffset = Number(req.query.offset);
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    // Parse ISO timestamps; silently drop anything we can't interpret so
+    // a partially-typed date input can't bounce the request mid-edit.
+    const parseDate = (v: unknown): Date | null => {
+      if (typeof v !== "string" || v.length === 0) return null;
+      const d = new Date(v);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const from = parseDate(req.query.from);
+    const to = parseDate(req.query.to);
+    const failedOnlyRaw = req.query.failedOnly;
+    const failedOnly =
+      failedOnlyRaw === "1" ||
+      failedOnlyRaw === "true" ||
+      failedOnlyRaw === true;
     try {
-      const runs = await getRecentBulkRecomputes(orgId, limit);
-      res.json({ runs });
+      const result = await getRecentBulkRecomputes(orgId, limit, {
+        from,
+        to,
+        failedOnly,
+        offset,
+      });
+      res.json({ runs: result.rows, total: result.total });
     } catch (err) {
       logger.error(
         { err, orgId },
