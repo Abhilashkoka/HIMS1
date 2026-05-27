@@ -169,16 +169,26 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+/**
+ * Reset `window.location` to a clean root URL. CustomerHealth persists
+ * its search / risk / grade / page state in the URL via wouter's
+ * navigate(), and jsdom keeps a single window.location for the whole
+ * test file. Without an explicit reset, the URL the previous test left
+ * behind (e.g. ?q=Account+003 from the search spec, or a risk/grade
+ * chip from the filter specs) would seed the next test's initial
+ * render — silently filtering out the rows the helper is waiting for
+ * and tripping the 4s timeout in a way that looks like flake. This
+ * mirrors the helper in CustomerHealth.urlState.test.tsx so both
+ * suites scrub URL state the same way before and after each case.
+ */
+function setSearch(qs: string) {
+  const target = qs ? `/?${qs.replace(/^\?/, "")}` : "/";
+  window.history.replaceState({}, "", target);
+}
+
 beforeEach(() => {
   healthCalls = [];
-  // CustomerHealth persists its search / risk / grade / page state in
-  // the URL via wouter's navigate(). jsdom keeps a single window.location
-  // for the whole test file, so without an explicit reset the URL the
-  // previous test left behind (e.g. ?q=Account+003 from the search spec)
-  // would seed the next test's initial render — silently filtering out
-  // the rows the helper is waiting for and tripping the 4s timeout in a
-  // way that looked like flake. Reset to a clean URL before each test.
-  window.history.replaceState(null, "", "/crm/customer-health");
+  setSearch("");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -220,6 +230,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  setSearch("");
 });
 
 function renderPage() {
