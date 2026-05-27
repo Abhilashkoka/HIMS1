@@ -2170,7 +2170,9 @@ function PurgerDigestTab() {
 }
 
 interface PurgerAlertStateRow {
-  purgerType: "delivery_body" | "shared_view_events";
+  // Task #692 — filter_rescue joins the existing two purgers now that
+  // its singleton state row is also fed into `listPurgerAlertState()`.
+  purgerType: "delivery_body" | "shared_view_events" | "filter_rescue";
   state: "healthy" | "alerting";
   stateSince: string;
   lastKind: "stall" | "consecutive_failures" | null;
@@ -2299,11 +2301,21 @@ interface PurgerAlertSettingsResponse {
   /** Task #1286 — last-success / last-error per configured webhook URL. */
   webhookDeliveries: WebhookDeliverySummary[];
   stallCountAlert: StallCountAlertDTO;
+  /**
+   * Task #692 — true when this replica has
+   * `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0`, which intentionally
+   * disarms the filter-rescue events purger on this node. The UI uses
+   * this to swap the filter-rescue row's "Healthy" badge for an
+   * explanatory disarmed banner so admins don't read the green badge
+   * as "everything is fine" when nothing is actually running.
+   */
+  filterRescueDisarmed?: boolean;
 }
 
 const PURGER_LABEL: Record<PurgerAlertStateRow["purgerType"], string> = {
   delivery_body: "Delivery-body purger",
   shared_view_events: "Shared-view-events purger",
+  filter_rescue: "Filter-rescue events purger",
 };
 
 /**
@@ -3704,24 +3716,76 @@ export function PurgerAlertTab() {
           <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">Current status</div>
           <table className="w-full text-sm" data-testid="table-purger-alert-state">
             <tbody>
-              {(merged.state ?? []).map((s) => (
-                <tr key={s.purgerType} className="border-t first:border-t-0">
-                  <td className="px-3 py-2 font-medium">{PURGER_LABEL[s.purgerType]}</td>
-                  <td className="px-3 py-2">
-                    {s.state === "alerting" ? (
-                      <Badge variant="destructive">Alerting</Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-emerald-700 border-emerald-300">Healthy</Badge>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-muted-foreground text-xs">
-                    {s.lastMessage || "(no evaluation yet)"}
-                  </td>
-                  <td className="px-3 py-2 text-right text-xs text-muted-foreground whitespace-nowrap">
-                    Since {fmtSince(s.stateSince)}
-                  </td>
-                </tr>
-              ))}
+              {(merged.state ?? []).map((s) => {
+                const disarmed =
+                  s.purgerType === "filter_rescue" &&
+                  merged.filterRescueDisarmed === true;
+                return (
+                  <tr
+                    key={s.purgerType}
+                    className="border-t first:border-t-0"
+                    data-testid={`row-purger-alert-state-${s.purgerType}`}
+                  >
+                    <td className="px-3 py-2 font-medium">
+                      {PURGER_LABEL[s.purgerType] ?? s.purgerType}
+                    </td>
+                    <td className="px-3 py-2">
+                      {disarmed ? (
+                        <Badge
+                          variant="outline"
+                          className="text-slate-700 border-slate-300 bg-slate-50"
+                          data-testid={`badge-purger-alert-state-disarmed-${s.purgerType}`}
+                        >
+                          Not watched
+                        </Badge>
+                      ) : s.state === "alerting" ? (
+                        <Badge variant="destructive">Alerting</Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-emerald-700 border-emerald-300">Healthy</Badge>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground text-xs">
+                      {disarmed ? (
+                        <span
+                          data-testid={`text-purger-alert-state-disarmed-${s.purgerType}`}
+                        >
+                          Purger disarmed on this replica
+                          (<code>WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0</code>);
+                          stall watcher is paused here.
+                        </span>
+                      ) : (
+                        <>
+                          {s.lastMessage || "(no evaluation yet)"}
+                          {(s.lastAlertSentAt || s.lastRecoverySentAt) && (
+                            <div
+                              className="mt-1 space-x-2"
+                              data-testid={`text-purger-alert-state-timestamps-${s.purgerType}`}
+                            >
+                              {s.lastAlertSentAt && (
+                                <span>
+                                  Last alert {fmtSince(s.lastAlertSentAt)}
+                                </span>
+                              )}
+                              {s.lastRecoverySentAt && (
+                                <span>
+                                  Last recovery {fmtSince(s.lastRecoverySentAt)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right text-xs text-muted-foreground whitespace-nowrap">
+                      {disarmed
+                        ? "—"
+                        : s.state === "alerting"
+                          ? `Alerting since ${fmtSince(s.stateSince)}`
+                          : `Healthy since ${fmtSince(s.stateSince)}`}
+                    </td>
+                  </tr>
+                );
+              })}
               {(merged.state ?? []).length === 0 && (
                 <tr><td className="px-3 py-2 text-muted-foreground text-sm" colSpan={4}>No state recorded yet.</td></tr>
               )}

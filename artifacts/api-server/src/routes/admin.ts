@@ -44,6 +44,7 @@ import {
   listPurgerAlertHistory,
   resendWebhookDelivery,
 } from "../services/webhook-purger-alert";
+import { isFilterRescuePurgerDisarmed } from "../services/public-api/webhooks";
 import {
   getStallCountAlertSettings,
   getStallCountAlertState,
@@ -1290,6 +1291,11 @@ router.get("/admin/webhook-purger-alert-settings", ...adminOnly, async (_req, re
       smtpConfigured: isEmailConfigured(),
       state,
       webhookDeliveries,
+      // Task #692 — surface whether the filter-rescue events purger is
+      // disarmed on this replica (WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0)
+      // so the UI can explain why the filter-rescue stall card isn't
+      // being watched here instead of silently showing "Healthy".
+      filterRescueDisarmed: isFilterRescuePurgerDisarmed(),
       stallCountAlert: {
         ...stallCountSettings,
         state: stallCountState,
