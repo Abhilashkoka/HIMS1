@@ -1109,6 +1109,50 @@ export async function unsnoozePurgerAlert(opts: {
   return getPurgerAlertState(opts.purgerKey);
 }
 
+/**
+ * Task #694 — lightweight helper consumed by the stall watcher
+ * (`webhook-purger-alert.ts`) so it can honour the same per-purger
+ * `snoozed_until` mute that the failure-alert pipeline already exposes.
+ * Returns one entry per purger key whose mute is still in the future;
+ * expired snoozes are filtered out so callers don't have to repeat the
+ * `> now` check at every site. Best-effort: if the state table hasn't
+ * been bootstrapped yet (fresh install, replica that has never invoked
+ * the failure-alert path) we return an empty map rather than throw, so
+ * the watcher's own dispatch tick can never be aborted by a missing
+ * mute row.
+ */
+export async function getPurgerSnoozeMap(
+  now: Date = new Date(),
+): Promise<Map<PurgerKey, Date>> {
+  const out = new Map<PurgerKey, Date>();
+  try {
+    await ensureStateTable();
+    const r = await db.execute(sql`
+      SELECT purger_key, snoozed_until
+        FROM purger_failure_alert_state
+       WHERE snoozed_until IS NOT NULL
+    `);
+    const rows =
+      (r as unknown as {
+        rows: Array<{ purger_key: string; snoozed_until: string | Date | null }>;
+      }).rows ?? [];
+    for (const row of rows) {
+      if (!isPurgerKey(row.purger_key)) continue;
+      if (!row.snoozed_until) continue;
+      const d =
+        row.snoozed_until instanceof Date
+          ? row.snoozed_until
+          : new Date(row.snoozed_until);
+      if (Number.isNaN(d.getTime())) continue;
+      if (d.getTime() <= now.getTime()) continue;
+      out.set(row.purger_key, d);
+    }
+  } catch (e) {
+    console.error("[PurgerAlerts] failed to load snooze map:", e);
+  }
+  return out;
+}
+
 // Task #1300 — explicit "I'm working on it" acknowledgement that
 // suppresses further on-call escalation cycles for the currently-open
 // incident without muting the original alert (which `snoozePurgerAlert`

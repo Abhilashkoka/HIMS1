@@ -27,6 +27,10 @@ import {
   runPurgerSchedulerTick,
   updatePurgerDigestSettings,
 } from "../services/webhook-purger-digest";
+import {
+  snoozePurgerAlert,
+  unsnoozePurgerAlert,
+} from "../services/public-api/purger-failure-alerts";
 
 const TAG = `__patest__${process.pid}`;
 const opsEmail = `${TAG.toLowerCase()}-ops@example.com`;
@@ -514,6 +518,139 @@ describe("tickPurgerAlerts — filter-rescue purger (Task #625)", () => {
     expect(ev?.status).toBe("alerting");
     expect(ev?.kind).toBe("consecutive_failures");
     expect(ev?.consecutiveFailureCount).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("tickPurgerAlerts — filter-rescue mute (Task #694)", () => {
+  // Clear any leftover snooze rows between tests so a previous test's
+  // mute can't leak into the next one's evaluation.
+  async function clearSnooze() {
+    await db.execute(sql`
+      UPDATE purger_failure_alert_state
+         SET snoozed_until = NULL,
+             snoozed_by_user_id = NULL,
+             snoozed_at = NULL
+       WHERE purger_key = 'filter_rescue'
+    `);
+  }
+
+  it("does not page on-call while the filter-rescue purger is muted", async () => {
+    // Stall the purger past the (interval-derived) 48h threshold.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 3000,
+      success: true,
+      lastPurgeMinAgo: 3000,
+    });
+    // Admin mutes the purger for the duration of a planned migration.
+    await snoozePurgerAlert({
+      purgerKey: "filter_rescue",
+      hours: 4,
+      userId,
+    });
+    try {
+      sentMail.mockClear();
+      const r = await tickPurgerAlerts();
+      // Eval still reports alerting — the stall is real — but dispatch
+      // must be suppressed AND the state must NOT flip to alerting,
+      // otherwise un-snoozing wouldn't re-detect the transition.
+      const ev = r.evaluations.find(e => e.purgerType === "filter_rescue");
+      expect(ev?.status).toBe("alerting");
+      expect(sentMail).not.toHaveBeenCalled();
+      expect(r.alertsSent).toBe(0);
+
+      const state = await listPurgerAlertState();
+      const fr = state.find(s => s.purgerType === "filter_rescue");
+      expect(fr?.state).toBe("healthy");
+      expect(fr?.lastAlertSentAt).toBeNull();
+      // The last_message refresh keeps the UI's "would be alerting"
+      // banner current even while we're suppressing the page.
+      expect(fr?.lastMessage ?? "").toMatch(/filter-rescue|stall/i);
+    } finally {
+      await clearSnooze();
+    }
+  });
+
+  it("re-pages on the next tick once the snooze is lifted and the stall is still active", async () => {
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 3000,
+      success: true,
+      lastPurgeMinAgo: 3000,
+    });
+    await snoozePurgerAlert({
+      purgerKey: "filter_rescue",
+      hours: 4,
+      userId,
+    });
+    try {
+      sentMail.mockClear();
+      const muted = await tickPurgerAlerts();
+      expect(sentMail).not.toHaveBeenCalled();
+      expect(
+        muted.evaluations.find(e => e.purgerType === "filter_rescue")?.status,
+      ).toBe("alerting");
+
+      // Admin lifts the mute. Stall is unchanged → the next tick must
+      // detect the suppressed transition and page on-call.
+      await unsnoozePurgerAlert({ purgerKey: "filter_rescue" });
+      sentMail.mockClear();
+      const r = await tickPurgerAlerts();
+      expect(r.status).toBe("alerts_sent");
+      expect(r.alertsSent).toBeGreaterThanOrEqual(1);
+      const subjects = sentMail.mock.calls.map(c =>
+        (c[0] as { subject: string }).subject,
+      );
+      expect(
+        subjects.some(s => s.includes("Filter-rescue events purger")),
+      ).toBe(true);
+
+      const state = await listPurgerAlertState();
+      const fr = state.find(s => s.purgerType === "filter_rescue");
+      expect(fr?.state).toBe("alerting");
+      expect(fr?.lastAlertSentAt).not.toBeNull();
+    } finally {
+      await clearSnooze();
+    }
+  });
+
+  it("does not send a recovery email when the purger recovers while muted", async () => {
+    // 1) Alert fires before the mute is applied (so prior state is
+    //    'alerting'). Stall the purger and tick.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 3000,
+      success: true,
+      lastPurgeMinAgo: 3000,
+    });
+    const initial = await tickPurgerAlerts();
+    expect(initial.status).toBe("alerts_sent");
+    sentMail.mockClear();
+
+    // 2) Admin mutes the purger before kicking off the planned work.
+    await snoozePurgerAlert({
+      purgerKey: "filter_rescue",
+      hours: 4,
+      userId,
+    });
+    try {
+      // 3) Replica swap finishes, a fresh successful tick lands —
+      //    the would-be recovery transition fires while muted.
+      await seedFilterRescueState({
+        lastAttemptMinAgo: 0,
+        success: true,
+        lastPurgeMinAgo: 0,
+      });
+      const r = await tickPurgerAlerts();
+      // No recovery email — that's the whole point of the mute.
+      expect(sentMail).not.toHaveBeenCalled();
+      expect(r.recoveriesSent).toBe(0);
+      // State stays 'alerting' so the operator can decide whether
+      // to send a recovery email after lifting the mute (and so a
+      // future stall isn't masked by a silent recovery flip).
+      const state = await listPurgerAlertState();
+      const fr = state.find(s => s.purgerType === "filter_rescue");
+      expect(fr?.state).toBe("alerting");
+    } finally {
+      await clearSnooze();
+    }
   });
 });
 

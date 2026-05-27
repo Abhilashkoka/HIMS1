@@ -14,6 +14,10 @@ import {
   buildWebhooksPageUrl,
   getPurgerDigestRecipients,
 } from "./webhook-purger-digest";
+import {
+  getPurgerSnoozeMap,
+  type PurgerKey,
+} from "./public-api/purger-failure-alerts";
 
 /**
  * Real-time alerting for the webhook purgers.
@@ -2897,32 +2901,60 @@ export async function tickPurgerAlerts(
   }
 
   const stateMap = await loadStateMap();
+  // Task #694 — honour the same per-purger mute the failure-alert
+  // pipeline already exposes (`purger_failure_alert_state.snoozed_until`)
+  // so on-call has ONE control surface for "shut up during the planned
+  // 4am replica swap". A muted purger:
+  //   - never dispatches an alert OR recovery email/webhook
+  //   - never commits the state-machine transition either, so when the
+  //     snooze expires (or an admin un-snoozes) the very next tick
+  //     re-detects the still-active stall and pages on-call
+  //   - DOES still refresh `last_kind`/`last_message`/`updated_at` on
+  //     the alert-state row so the Webhooks UI can render "muted until
+  //     <X> — would be alerting: <reason>" without staleness.
+  const snoozeMap = await getPurgerSnoozeMap(now);
+  const isSnoozed = (t: PurgerType): boolean => {
+    const until = snoozeMap.get(t as unknown as PurgerKey);
+    return !!until && until.getTime() > now.getTime();
+  };
+
   const transitionsToAlert: PurgerEvaluationResult[] = [];
   const transitionsToRecovered: PurgerEvaluationResult[] = [];
   for (const ev of evaluations) {
     const cur = stateMap.get(ev.purgerType);
     const wasAlerting = cur?.state === "alerting";
-    if (ev.status === "alerting" && !wasAlerting) {
-      transitionsToAlert.push(ev);
-    } else if (ev.status === "healthy" && wasAlerting) {
-      transitionsToRecovered.push(ev);
-    }
+    const wouldAlert = ev.status === "alerting" && !wasAlerting;
+    const wouldRecover = ev.status === "healthy" && wasAlerting;
+    if (!wouldAlert && !wouldRecover) continue;
+    // Snoozed purgers: skip dispatch AND skip the state-machine commit,
+    // so the very next post-snooze tick re-detects the suppressed
+    // transition. `refreshNonDispatchedState` below still refreshes
+    // last_kind/last_message so the UI's "would be alerting" banner
+    // stays current during the maintenance window.
+    if (isSnoozed(ev.purgerType)) continue;
+    if (wouldAlert) transitionsToAlert.push(ev);
+    else transitionsToRecovered.push(ev);
   }
 
-  if (
-    transitionsToAlert.length === 0 &&
-    transitionsToRecovered.length === 0
-  ) {
-    // Even on no transition, refresh state-since / last_message so the
-    // UI shows the latest evaluation. Cheap and avoids stale UI.
+  // Helper that refreshes every alert-state row WITHOUT flipping the
+  // persisted `state` for muted purgers. Non-dispatching evaluations
+  // (no transition OR transition suppressed by snooze) flow through
+  // here so the UI always reflects the freshest `last_message`, while
+  // muted purgers preserve their pre-snooze `state` so un-snoozing
+  // re-detects the suppressed transition on the very next tick.
+  const refreshNonDispatchedState = async (skip: Set<PurgerType>) => {
     for (const ev of evaluations) {
+      if (skip.has(ev.purgerType)) continue;
       const cur = stateMap.get(ev.purgerType);
-      const stateSince = cur?.state === ev.status
-        ? new Date(cur.stateSince)
-        : now;
+      const muted = isSnoozed(ev.purgerType);
+      const targetState: "healthy" | "alerting" = muted
+        ? (cur?.state === "alerting" ? "alerting" : "healthy")
+        : ev.status;
+      const stateSince =
+        cur?.state === targetState ? new Date(cur.stateSince) : now;
       await recordTransition(
         ev.purgerType,
-        ev.status,
+        targetState,
         ev.kind,
         ev.message,
         null,
@@ -2930,6 +2962,16 @@ export async function tickPurgerAlerts(
         stateSince,
       );
     }
+  };
+
+  if (
+    transitionsToAlert.length === 0 &&
+    transitionsToRecovered.length === 0
+  ) {
+    // Even on no transition (including muted suppressions), refresh
+    // state-since / last_message so the UI shows the latest evaluation
+    // — and so the muted-but-stalled badge reflects "would be alerting".
+    await refreshNonDispatchedState(new Set());
     return {
       status: "no_changes",
       evaluations,
@@ -3074,6 +3116,17 @@ export async function tickPurgerAlerts(
       committedTransitions += 1;
     }
   }
+
+  // Task #694 — flush the last_message/last_kind refresh for every
+  // evaluation we didn't dispatch on this tick. Critically this
+  // includes muted purgers (whose transitions we deliberately
+  // suppressed above) so the UI's "muted until X — would be alerting"
+  // banner stays current without us flipping the persisted state.
+  const dispatched = new Set<PurgerType>([
+    ...transitionsToAlert.map((e) => e.purgerType),
+    ...transitionsToRecovered.map((e) => e.purgerType),
+  ]);
+  await refreshNonDispatchedState(dispatched);
 
   const totalAlerts = alertsSent + alertWebhooksSent;
   const totalRecoveries = recoveriesSent + recoveryWebhooksSent;
