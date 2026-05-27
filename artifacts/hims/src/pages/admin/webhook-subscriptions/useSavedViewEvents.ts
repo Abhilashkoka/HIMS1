@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { attachOpportunisticSseReconnect } from "./useOpportunisticSseReconnect";
 import type {
   SharedViewEventDTO,
   SharedViewPresenceEditor,
@@ -180,11 +181,6 @@ export function useSavedViewEvents(opts: UseSavedViewEventsOptions) {
     let retryTimer: number | null = null;
     let retries = 0;
     let cancelled = false;
-    // Tracks whether the stream is currently live (the server has
-    // emitted `ready`). Kept as a local variable rather than reading
-    // the React state because the opportunistic-reconnect handlers
-    // below need the freshest value within the same effect closure.
-    let isConnected = false;
     const SSE_RETRY_BASE_MS = 5_000;
     const SSE_RETRY_MAX_MS = 60_000;
 
@@ -200,7 +196,7 @@ export function useSavedViewEvents(opts: UseSavedViewEventsOptions) {
       }
       es.addEventListener("ready", () => {
         retries = 0;
-        isConnected = true;
+        sseReconnect.markConnected();
         setSharedSseConnected(true);
         // When the SSE channel comes up (initial connect or reconnect)
         // re-pull the presence snapshot so any editors who joined
@@ -260,7 +256,7 @@ export function useSavedViewEvents(opts: UseSavedViewEventsOptions) {
       es.onerror = () => {
         es?.close();
         es = null;
-        isConnected = false;
+        sseReconnect.markDisconnected();
         setSharedSseConnected(false);
         if (cancelled) return;
         retries += 1;
@@ -278,46 +274,32 @@ export function useSavedViewEvents(opts: UseSavedViewEventsOptions) {
     // after a long outage (e.g. proxy maintenance) can sit on the
     // 60s retry ceiling for nearly a full minute before realtime
     // updates resume — even though the network is already healthy.
-    // The gate is `isConnected`, which only flips true after the
-    // server emits `ready` — so a pre-ready EventSource is treated
-    // as "not connected" and may be recycled here. That's
-    // intentional: a stuck handshake is exactly the case where an
-    // online/focus signal is the most useful "try again now" prompt.
-    const opportunisticReconnect = () => {
-      if (cancelled) return;
-      if (isConnected) return;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      // Reset the backoff counter — this isn't another failed retry,
-      // it's an externally-signalled "the network is probably back
-      // now" prompt, so the next attempt should fire immediately and
-      // (if it fails) start the backoff over from the base delay.
-      retries = 0;
-      // Tear down any half-open ES so connect() can construct a
-      // fresh one rather than racing two sockets.
-      if (es) {
-        try {
-          es.close();
-        } catch {
-          /* close() is safe to call repeatedly; ignore errors */
-        }
-        es = null;
-      }
-      connect();
-    };
-    const onOnline = () => opportunisticReconnect();
-    const onVisibilityChange = () => {
-      if (typeof document === "undefined") return;
-      if (document.visibilityState === "visible") opportunisticReconnect();
-    };
-    if (typeof window !== "undefined") {
-      window.addEventListener("online", onOnline);
-    }
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
+    // See `useOpportunisticSseReconnect.ts` for the gating rule and
+    // listener wiring that's shared with the other two streams on
+    // the Webhook Subscriptions page.
+    const sseReconnect = attachOpportunisticSseReconnect({
+      isCancelled: () => cancelled,
+      lifecycle: {
+        resetBackoff: () => {
+          if (retryTimer !== null) {
+            window.clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          retries = 0;
+        },
+        closeEs: () => {
+          if (es) {
+            try {
+              es.close();
+            } catch {
+              /* close() is safe to call repeatedly; ignore errors */
+            }
+            es = null;
+          }
+        },
+        connect: () => connect(),
+      },
+    });
     connect();
     return () => {
       cancelled = true;
@@ -325,12 +307,7 @@ export function useSavedViewEvents(opts: UseSavedViewEventsOptions) {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
-      if (typeof window !== "undefined") {
-        window.removeEventListener("online", onOnline);
-      }
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
+      sseReconnect.detach();
     };
   }, [
     userIdForMigration,
