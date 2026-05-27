@@ -889,3 +889,126 @@ export async function listFollowupDigestLog(
     a.digestDate < b.digestDate ? 1 : a.digestDate > b.digestDate ? -1 : 0,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Per-user drill-down (Task #643)
+// ---------------------------------------------------------------------------
+//
+// The daily rollup in `listFollowupDigestLog` collapses every recipient row
+// into a single per-day bucket. That's the right shape for the admin
+// overview, but it hides *which* user fell into the `skipped_*` /
+// `send_failed` buckets — exactly the information an admin needs when a
+// user says "I didn't get my digest today". This function returns the
+// underlying per-(user, day) rows joined to `auth_users` so the UI can
+// show name + email + the recorded status pill without forcing admins to
+// query the database directly.
+//
+// Tenant-scoped on `org_id`; the route layer already gates on
+// org_admin / super_admin.
+
+export interface FollowupDigestLogUserRow {
+  /** ISO `YYYY-MM-DD` (UTC) the digest was scheduled for. */
+  digestDate: string;
+  userId: number;
+  fullName: string | null;
+  email: string | null;
+  status: string;
+  overdueCount: number;
+  upcomingCount: number;
+  /** ISO timestamp of the recorded attempt (`sent_at` in the log row). */
+  sentAt: string;
+}
+
+/**
+ * Per-recipient drill-down for the follow-up digest log.
+ *
+ * Returns one row per `(user_id, digest_date)` joined to `auth_users`
+ * for display name + email. When `digestDate` is supplied, results are
+ * limited to that single UTC day (the common case — admins click into
+ * one row of the daily rollup). When omitted, the last `days` of rows
+ * are returned, ordered most-recent-first then by user name. This keeps
+ * the endpoint useful for both "show me everyone skipped yesterday" and
+ * "show me everyone skipped in the last week" views without needing two
+ * separate endpoints.
+ *
+ * Tenant-scoped to `orgId`. Callers should already be gated to
+ * org_admin / super_admin by the route layer.
+ */
+export async function listFollowupDigestLogByUser(
+  orgId: number,
+  opts: { digestDate?: string; days?: number } = {},
+): Promise<FollowupDigestLogUserRow[]> {
+  await ensureLogTable();
+
+  let lowerBound: string | null = null;
+  if (opts.digestDate) {
+    // Validate the supplied date string strictly so a malformed query
+    // param can't be smuggled into the SQL via the date cast.
+    const ok = /^\d{4}-\d{2}-\d{2}$/.test(opts.digestDate);
+    if (!ok) {
+      throw new Error("digestDate must be ISO YYYY-MM-DD");
+    }
+  } else {
+    const safeDays = Math.min(Math.max(1, Math.floor(opts.days ?? 14)), 90);
+    lowerBound = new Date(Date.now() - (safeDays - 1) * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+  }
+
+  // Two flavours of the same query — single-day filter vs window. We
+  // build them separately rather than threading a conditional through
+  // the tagged template so the resulting SQL is easy to read.
+  const r = opts.digestDate
+    ? await db.execute(sql`
+        SELECT l.digest_date, l.user_id, l.status,
+               l.overdue_count, l.upcoming_count, l.sent_at,
+               u.full_name, u.email
+          FROM crm_followup_digest_log l
+          LEFT JOIN auth_users u ON u.id = l.user_id
+         WHERE l.org_id = ${orgId}
+           AND l.digest_date = ${opts.digestDate}::date
+         ORDER BY l.digest_date DESC,
+                  COALESCE(u.full_name, '') ASC,
+                  l.user_id ASC
+      `)
+    : await db.execute(sql`
+        SELECT l.digest_date, l.user_id, l.status,
+               l.overdue_count, l.upcoming_count, l.sent_at,
+               u.full_name, u.email
+          FROM crm_followup_digest_log l
+          LEFT JOIN auth_users u ON u.id = l.user_id
+         WHERE l.org_id = ${orgId}
+           AND l.digest_date >= ${lowerBound}::date
+         ORDER BY l.digest_date DESC,
+                  COALESCE(u.full_name, '') ASC,
+                  l.user_id ASC
+      `);
+
+  type SqlRow = {
+    digest_date: string | Date;
+    user_id: number;
+    status: string;
+    overdue_count: number | null;
+    upcoming_count: number | null;
+    sent_at: string | Date;
+    full_name: string | null;
+    email: string | null;
+  };
+
+  return (r.rows as SqlRow[]).map(raw => ({
+    digestDate:
+      raw.digest_date instanceof Date
+        ? raw.digest_date.toISOString().slice(0, 10)
+        : String(raw.digest_date).slice(0, 10),
+    userId: Number(raw.user_id),
+    fullName: raw.full_name,
+    email: raw.email,
+    status: String(raw.status),
+    overdueCount: Number(raw.overdue_count) || 0,
+    upcomingCount: Number(raw.upcoming_count) || 0,
+    sentAt:
+      raw.sent_at instanceof Date
+        ? raw.sent_at.toISOString()
+        : new Date(String(raw.sent_at)).toISOString(),
+  }));
+}

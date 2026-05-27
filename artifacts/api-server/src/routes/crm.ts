@@ -46,6 +46,7 @@ import {
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import {
   listFollowupDigestLog,
+  listFollowupDigestLogByUser,
   runFollowupDigest,
 } from "../services/crm/followupDigestService";
 import { isEmailConfigured } from "../services/email";
@@ -1922,7 +1923,6 @@ router.get("/crm/tasks/followup-digest/log", async (req, res) => {
 });
 
 /**
- * POST /api/crm/tasks/followup-digest/resend
  *
  * Re-runs the daily CRM follow-up digest scoped to the caller's org
  * (and optionally a single user) without waiting for tomorrow's
@@ -2000,6 +2000,63 @@ router.post(
     }
   },
 );
+
+/**
+ * GET /api/crm/tasks/followup-digest/log/by-user
+ *
+ * Per-recipient drill-down for the daily follow-up digest log. Where
+ * `…/log` aggregates to one row per UTC date, this endpoint returns the
+ * underlying `crm_followup_digest_log` rows joined to `auth_users` so an
+ * admin investigating "why didn't Asha get her digest today?" can see
+ * Asha's name, email, and the recorded status (`sent`, `send_failed`,
+ * `skipped_no_email`, etc.) directly in the UI.
+ *
+ * Query params:
+ *   - `date` (optional, ISO `YYYY-MM-DD`): filter to a single UTC day.
+ *     The common case when expanding one row of the daily rollup.
+ *   - `days` (1..90, default 14): inclusive lookback window when no
+ *     `date` is supplied.
+ *
+ * Response shape:
+ *   {
+ *     entries: [{ digestDate, userId, fullName, email, status,
+ *                 overdueCount, upcomingCount, sentAt }]
+ *   }
+ *
+ * Authorization: org_admin / super_admin only. Tenant-scoped to the
+ * caller's `orgId` (matches `…/log`).
+ */
+router.get("/crm/tasks/followup-digest/log/by-user", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const role = req.user?.role;
+  if (role !== "org_admin" && role !== "super_admin") {
+    res.status(403).json({
+      error: "Only org admins can view the follow-up digest log",
+    });
+    return;
+  }
+
+  const dateRaw = typeof req.query.date === "string" ? req.query.date : null;
+  if (dateRaw && !/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
+    res.status(400).json({ error: "date must be ISO YYYY-MM-DD" });
+    return;
+  }
+  const rawDays = Number(req.query.days);
+  const days = Number.isFinite(rawDays) && rawDays > 0
+    ? Math.min(Math.floor(rawDays), 90)
+    : 14;
+
+  try {
+    const entries = await listFollowupDigestLogByUser(orgId, {
+      digestDate: dateRaw ?? undefined,
+      days,
+    });
+    res.json({ entries });
+  } catch (e: unknown) {
+    const err = e as Error;
+    res.status(500).json({ error: err.message });
+  }
+});
 
 /**
  * POST /api/crm/tasks/:id/complete

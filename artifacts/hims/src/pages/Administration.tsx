@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { Fragment, useState, useMemo, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -197,7 +197,119 @@ interface FollowupDigestResendSummary {
   failed: number;
 }
 
+interface FollowupDigestLogUserRow {
+  digestDate: string;
+  userId: number;
+  fullName: string | null;
+  email: string | null;
+  status: string;
+  overdueCount: number;
+  upcomingCount: number;
+  sentAt: string;
+}
+
+interface FollowupDigestLogByUserResponse {
+  entries: FollowupDigestLogUserRow[];
+}
+
+/**
+ * Colour-coded pill for the per-user drill-down (Task #643). Matches the
+ * sent / failed / skipped split used by the daily rollup so admins can
+ * scan a single row and immediately see which bucket the user fell into.
+ */
+function StatusPill({ status }: { status: string }) {
+  const cls =
+    status === "sent"
+      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+      : status === "send_failed"
+        ? "bg-red-100 text-red-800 border-red-200"
+        : "bg-amber-100 text-amber-800 border-amber-200";
+  return (
+    <span
+      className={`inline-block px-2 py-0.5 rounded border text-[11px] font-medium ${cls}`}
+      data-testid={`pill-followup-digest-status-${status}`}
+    >
+      {formatStatusKey(status)}
+    </span>
+  );
+}
+
+/**
+ * Lazy per-date drill-down. Mounted only when an admin expands a row in
+ * the daily table, so the by-user query is never issued unprompted.
+ */
+function FollowupDigestUserBreakdown({ digestDate }: { digestDate: string }) {
+  const { data, isLoading, error } = useFetch<FollowupDigestLogByUserResponse>(
+    ["crm-followup-digest-log-by-user", digestDate],
+    `/crm/tasks/followup-digest/log/by-user?date=${encodeURIComponent(digestDate)}`,
+  );
+
+  if (isLoading) {
+    return (
+      <div className="px-4 py-3 bg-muted/30" data-testid={`expanded-followup-digest-${digestDate}-loading`}>
+        <div className="h-4 w-40 bg-muted animate-pulse rounded" />
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="px-4 py-3 text-xs text-muted-foreground bg-muted/30">
+        Failed to load per-user breakdown.
+      </div>
+    );
+  }
+  const rows = data?.entries ?? [];
+  if (rows.length === 0) {
+    return (
+      <div className="px-4 py-3 text-xs text-muted-foreground bg-muted/30">
+        No per-user rows recorded for this date.
+      </div>
+    );
+  }
+  return (
+    <div className="bg-muted/30" data-testid={`expanded-followup-digest-${digestDate}`}>
+      <table className="w-full text-xs">
+        <thead className="text-[10px] uppercase text-muted-foreground">
+          <tr>
+            <th className="text-left font-medium px-4 py-1.5">User</th>
+            <th className="text-left font-medium px-4 py-1.5">Email</th>
+            <th className="text-left font-medium px-4 py-1.5">Status</th>
+            <th className="text-right font-medium px-4 py-1.5">Overdue / Upcoming</th>
+            <th className="text-left font-medium px-4 py-1.5">Recorded</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => (
+            <tr
+              key={`${r.digestDate}-${r.userId}`}
+              className="border-t border-muted"
+              data-testid={`row-followup-digest-user-${r.digestDate}-${r.userId}`}
+            >
+              <td className="px-4 py-1.5">
+                {r.fullName || <span className="text-muted-foreground">(unknown #{r.userId})</span>}
+              </td>
+              <td className="px-4 py-1.5 text-muted-foreground">
+                {r.email || <span className="italic">no email on file</span>}
+              </td>
+              <td className="px-4 py-1.5">
+                <StatusPill status={r.status} />
+              </td>
+              <td className="px-4 py-1.5 text-right text-muted-foreground">
+                {r.overdueCount} / {r.upcomingCount}
+              </td>
+              <td className="px-4 py-1.5 text-muted-foreground">
+                {new Date(r.sentAt).toLocaleString()}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function FollowupDigestLogTab() {
+  const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const { data, isLoading, error } = useFetch<FollowupDigestLogResponse>(
     ["crm-followup-digest-log"],
     "/crm/tasks/followup-digest/log",
@@ -339,6 +451,7 @@ function FollowupDigestLogTab() {
               <table className="w-full text-sm" data-testid="table-followup-digest-log">
                 <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
                   <tr>
+                    <th className="w-8 px-2 py-2"></th>
                     <th className="text-left font-medium px-4 py-2">Digest Date (UTC)</th>
                     <th className="text-left font-medium px-4 py-2">Last Run</th>
                     <th className="text-right font-medium px-4 py-2">Recipients</th>
@@ -357,44 +470,79 @@ function FollowupDigestLogTab() {
                       .join(", ");
                     const needsAttention =
                       e.failedCount > 0 || e.skippedCount > 0;
+                    const isExpanded = expandedDate === e.digestDate;
                     return (
-                      <tr key={e.digestDate} className="border-t" data-testid={`row-followup-digest-${e.digestDate}`}>
-                        <td className="px-4 py-2 font-medium">{e.digestDate}</td>
-                        <td className="px-4 py-2 text-muted-foreground">
-                          {new Date(e.lastSentAt).toLocaleString()}
-                        </td>
-                        <td className="px-4 py-2 text-right">{e.totalRecipients}</td>
-                        <td className="px-4 py-2 text-right text-emerald-700">{e.sentCount}</td>
-                        <td className={`px-4 py-2 text-right ${e.failedCount > 0 ? "text-destructive font-medium" : ""}`}>
-                          {e.failedCount}
-                        </td>
-                        <td
-                          className="px-4 py-2 text-right text-muted-foreground"
-                          title={skippedDetail || undefined}
+                      <Fragment key={e.digestDate}>
+                        <tr
+                          className="border-t cursor-pointer hover:bg-muted/30"
+                          data-testid={`row-followup-digest-${e.digestDate}`}
+                          onClick={() =>
+                            setExpandedDate(prev => (prev === e.digestDate ? null : e.digestDate))
+                          }
                         >
-                          {e.skippedCount}
-                        </td>
-                        <td className="px-4 py-2 text-right text-muted-foreground">
-                          {e.overdueTotal} / {e.upcomingTotal}
-                        </td>
-                        <td className="px-4 py-2 text-right">
-                          <Button
-                            size="sm"
-                            variant={needsAttention ? "default" : "ghost"}
-                            onClick={() => resend.mutate(undefined)}
-                            disabled={resend.isPending || !smtpConfigured}
-                            data-testid={`button-followup-digest-resend-${e.digestDate}`}
-                            title={
-                              smtpConfigured
-                                ? "Re-run today's digest for every rep with overdue follow-ups"
-                                : "SMTP must be configured before a digest can be sent"
-                            }
+                          <td className="px-2 py-2 text-muted-foreground">
+                            <button
+                              type="button"
+                              className="p-1 rounded hover:bg-muted"
+                              aria-label={isExpanded ? "Collapse per-user breakdown" : "Expand per-user breakdown"}
+                              aria-expanded={isExpanded}
+                              data-testid={`button-expand-followup-digest-${e.digestDate}`}
+                              onClick={ev => {
+                                ev.stopPropagation();
+                                setExpandedDate(prev => (prev === e.digestDate ? null : e.digestDate));
+                              }}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2 font-medium">{e.digestDate}</td>
+                          <td className="px-4 py-2 text-muted-foreground">
+                            {new Date(e.lastSentAt).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2 text-right">{e.totalRecipients}</td>
+                          <td className="px-4 py-2 text-right text-emerald-700">{e.sentCount}</td>
+                          <td className={`px-4 py-2 text-right ${e.failedCount > 0 ? "text-destructive font-medium" : ""}`}>
+                            {e.failedCount}
+                          </td>
+                          <td
+                            className="px-4 py-2 text-right text-muted-foreground"
+                            title={skippedDetail || undefined}
                           >
-                            <Send className="h-3.5 w-3.5 mr-1.5" />
-                            Resend
-                          </Button>
-                        </td>
-                      </tr>
+                            {e.skippedCount}
+                          </td>
+                          <td className="px-4 py-2 text-right text-muted-foreground">
+                            {e.overdueTotal} / {e.upcomingTotal}
+                          </td>
+                          <td className="px-4 py-2 text-right" onClick={ev => ev.stopPropagation()}>
+                            <Button
+                              size="sm"
+                              variant={needsAttention ? "default" : "ghost"}
+                              onClick={() => resend.mutate(undefined)}
+                              disabled={resend.isPending || !smtpConfigured}
+                              data-testid={`button-followup-digest-resend-${e.digestDate}`}
+                              title={
+                                smtpConfigured
+                                  ? "Re-run today's digest for every rep with overdue follow-ups"
+                                  : "SMTP must be configured before a digest can be sent"
+                              }
+                            >
+                              <Send className="h-3.5 w-3.5 mr-1.5" />
+                              Resend
+                            </Button>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr className="border-t">
+                            <td colSpan={9} className="p-0">
+                              <FollowupDigestUserBreakdown digestDate={e.digestDate} />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

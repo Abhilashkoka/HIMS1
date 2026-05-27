@@ -259,6 +259,66 @@ describe("CRM follow-up digest: admin log readout", () => {
     expect((r.rows[0] as { status: string }).status).toBe("sent");
   });
 
+  it("per-user drill-down (Task #643) returns name/email and respects tenant scoping + date filter", async () => {
+    const {
+      runFollowupDigest,
+      listFollowupDigestLogByUser,
+    } = await import("../services/crm/followupDigestService");
+
+    const sentUser = await seedUser(
+      `${TAG}-byuser-sent`,
+      `${TAG.toLowerCase()}-byuser-sent@test.local`,
+      orgA,
+    );
+    const bouncedUser = await seedUser(
+      `${TAG}-byuser-bounce`,
+      `${TAG.toLowerCase()}-byuser-bounce@bounce.local`,
+      orgA,
+    );
+    const noEmailUser = await seedUser(`${TAG}-byuser-noemail`, null, orgA);
+    const otherOrgUser = await seedUser(
+      `${TAG}-byuser-otherorg`,
+      `${TAG.toLowerCase()}-byuser-otherorg@test.local`,
+      orgB,
+    );
+
+    await seedOverdueTask(sentUser, orgA, `${TAG} byuser sent task`);
+    await seedOverdueTask(bouncedUser, orgA, `${TAG} byuser bounced task`);
+    await seedOverdueTask(noEmailUser, orgA, `${TAG} byuser no-email task`);
+    await seedOverdueTask(otherOrgUser, orgB, `${TAG} byuser other-org task`);
+
+    await runFollowupDigest({ force: true });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = await listFollowupDigestLogByUser(orgA, { digestDate: today });
+    const ourRows = rows.filter(r =>
+      [sentUser, bouncedUser, noEmailUser].includes(r.userId),
+    );
+    expect(ourRows.length).toBe(3);
+
+    const byUser = new Map(ourRows.map(r => [r.userId, r]));
+    expect(byUser.get(sentUser)?.status).toBe("sent");
+    expect(byUser.get(sentUser)?.email).toContain("byuser-sent");
+    expect(byUser.get(sentUser)?.fullName).toContain("byuser-sent");
+    expect(byUser.get(bouncedUser)?.status).toBe("send_failed");
+    expect(byUser.get(noEmailUser)?.status).toBe("skipped_no_email");
+    expect(byUser.get(noEmailUser)?.email).toBeNull();
+
+    // Tenant scoping: org A's per-user readout never includes orgB's user.
+    expect(rows.find(r => r.userId === otherOrgUser)).toBeUndefined();
+
+    // Date filter rejects malformed input.
+    await expect(
+      listFollowupDigestLogByUser(orgA, { digestDate: "2026-1-1" }),
+    ).rejects.toThrow(/YYYY-MM-DD/);
+
+    // Without a digestDate, the windowed lookup still returns our rows.
+    const windowed = await listFollowupDigestLogByUser(orgA, { days: 1 });
+    expect(windowed.some(r => r.userId === sentUser && r.status === "sent")).toBe(
+      true,
+    );
+  });
+
   it("is tenant-scoped: org A's readout never includes org B's rows", async () => {
     const { listFollowupDigestLog } = await import(
       "../services/crm/followupDigestService"
