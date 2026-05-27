@@ -1,6 +1,9 @@
 import { logger } from "../../lib/logger";
 import { sweepExpiredUndoEntries } from "./default-view";
-import { sweepExpiredUnhideUndoEntries } from "./saved-views";
+import {
+  sweepExpiredSavedViewUndoEntries,
+  sweepExpiredUnhideUndoEntries,
+} from "./saved-views";
 
 /**
  * Task #675 — single shared janitor that periodically deletes expired
@@ -8,6 +11,7 @@ import { sweepExpiredUnhideUndoEntries } from "./saved-views";
  *
  *   - `webhook_default_view_undo_staging`         (default-view.ts)
  *   - `webhook_shared_view_unhide_undo_staging`   (saved-views.ts)
+ *   - `webhook_saved_view_undo_staging`           (saved-views.ts, Task #683)
  *
  * Both tables are opportunistically swept inside their respective write
  * paths, but a dormant org that stops issuing those writes would leave
@@ -34,6 +38,9 @@ export interface UndoStagingJanitorTickResult {
   unhideCleared: number;
   unhideSuccess: boolean;
   unhideError: string | null;
+  savedViewCleared: number;
+  savedViewSuccess: boolean;
+  savedViewError: string | null;
   durationMs: number;
 }
 
@@ -51,9 +58,10 @@ export interface UndoStagingJanitorTickResult {
  */
 export async function runUndoStagingJanitorTick(): Promise<UndoStagingJanitorTickResult> {
   const startedAt = Date.now();
-  const [defaultViewRes, unhideRes] = await Promise.allSettled([
+  const [defaultViewRes, unhideRes, savedViewRes] = await Promise.allSettled([
     sweepExpiredUndoEntries(),
     sweepExpiredUnhideUndoEntries(),
+    sweepExpiredSavedViewUndoEntries(),
   ]);
   const durationMs = Date.now() - startedAt;
 
@@ -67,6 +75,12 @@ export async function runUndoStagingJanitorTick(): Promise<UndoStagingJanitorTic
   const unhideCleared = unhideSuccess ? unhideRes.value : 0;
   const unhideError = unhideSuccess ? null : truncateError(unhideRes.reason);
 
+  const savedViewSuccess = savedViewRes.status === "fulfilled";
+  const savedViewCleared = savedViewSuccess ? savedViewRes.value : 0;
+  const savedViewError = savedViewSuccess
+    ? null
+    : truncateError(savedViewRes.reason);
+
   return {
     defaultViewCleared,
     defaultViewSuccess,
@@ -74,6 +88,9 @@ export async function runUndoStagingJanitorTick(): Promise<UndoStagingJanitorTic
     unhideCleared,
     unhideSuccess,
     unhideError,
+    savedViewCleared,
+    savedViewSuccess,
+    savedViewError,
     durationMs,
   };
 }
@@ -122,8 +139,14 @@ export function startUndoStagingJanitor(intervalMs?: number): void {
           unhideCleared: result.unhideCleared,
           unhideSuccess: result.unhideSuccess,
           unhideError: result.unhideError,
+          savedViewCleared: result.savedViewCleared,
+          savedViewSuccess: result.savedViewSuccess,
+          savedViewError: result.savedViewError,
         };
-        const anyFailure = !result.defaultViewSuccess || !result.unhideSuccess;
+        const anyFailure =
+          !result.defaultViewSuccess ||
+          !result.unhideSuccess ||
+          !result.savedViewSuccess;
         if (anyFailure) {
           logger.warn(fields, "[PublicAPI] undo staging janitor tick");
         } else {

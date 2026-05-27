@@ -1,34 +1,39 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 /**
- * Task #675 — single shared janitor that periodically deletes expired
- * rows from BOTH undo-staging tables on the WebhookSubscriptions page:
+ * Task #675 + Task #683 — single shared janitor that periodically
+ * deletes expired rows from ALL THREE undo-staging tables on the
+ * WebhookSubscriptions page:
  *
  *   - `webhook_default_view_undo_staging`
  *   - `webhook_shared_view_unhide_undo_staging`
+ *   - `webhook_saved_view_undo_staging`             (Task #683)
  *
- * Both tables already have opportunistic in-line sweeps inside their
- * respective write paths, but a dormant org that stops issuing those
- * writes would leave its expired rows in place indefinitely. This
- * scheduler closes that gap and emits ONE structured log line per
+ * All three tables already have opportunistic in-line sweeps inside
+ * their respective write paths, but a dormant org that stops issuing
+ * those writes would leave its expired rows in place indefinitely.
+ * This scheduler closes that gap and emits ONE structured log line per
  * tick (success or no-op) so an operator can see per-table counts +
- * durations without grepping for two independent sweepers.
+ * durations without grepping for three independent sweepers.
  *
- * These tests stub both sweep helpers so we can assert: the janitor
- * calls each on every tick, captures per-table failures independently
- * (one table failing doesn't suppress the other), logs every tick
- * with structured fields including zero-delete runs, honours the
- * configured cadence + env override, and is a no-op on double-arm.
+ * These tests stub all three sweep helpers so we can assert: the
+ * janitor calls each on every tick, captures per-table failures
+ * independently (one table failing doesn't suppress the others),
+ * logs every tick with structured fields including zero-delete runs,
+ * honours the configured cadence + env override, and is a no-op on
+ * double-arm.
  */
 
 const defaultViewSweep: ReturnType<typeof vi.fn> = vi.fn();
 const unhideSweep: ReturnType<typeof vi.fn> = vi.fn();
+const savedViewSweep: ReturnType<typeof vi.fn> = vi.fn();
 
 vi.mock("../services/public-api/default-view", () => ({
   sweepExpiredUndoEntries: () => defaultViewSweep(),
 }));
 vi.mock("../services/public-api/saved-views", () => ({
   sweepExpiredUnhideUndoEntries: () => unhideSweep(),
+  sweepExpiredSavedViewUndoEntries: () => savedViewSweep(),
 }));
 
 // Capture every logger.info / logger.error invocation so we can
@@ -56,6 +61,8 @@ import {
 beforeEach(() => {
   defaultViewSweep.mockReset();
   unhideSweep.mockReset();
+  savedViewSweep.mockReset();
+  savedViewSweep.mockResolvedValue(0);
   loggerInfo.mockReset();
   loggerWarn.mockReset();
   loggerError.mockReset();
@@ -63,18 +70,24 @@ beforeEach(() => {
 });
 
 describe("runUndoStagingJanitorTick", () => {
-  it("calls both sweep helpers and returns per-table counts", async () => {
+  it("calls all three sweep helpers and returns per-table counts", async () => {
     defaultViewSweep.mockResolvedValueOnce(3);
     unhideSweep.mockResolvedValueOnce(2);
+    savedViewSweep.mockReset();
+    savedViewSweep.mockResolvedValueOnce(5);
     const r = await runUndoStagingJanitorTick();
     expect(defaultViewSweep).toHaveBeenCalledTimes(1);
     expect(unhideSweep).toHaveBeenCalledTimes(1);
+    expect(savedViewSweep).toHaveBeenCalledTimes(1);
     expect(r.defaultViewCleared).toBe(3);
     expect(r.unhideCleared).toBe(2);
+    expect(r.savedViewCleared).toBe(5);
     expect(r.defaultViewSuccess).toBe(true);
     expect(r.unhideSuccess).toBe(true);
+    expect(r.savedViewSuccess).toBe(true);
     expect(r.defaultViewError).toBeNull();
     expect(r.unhideError).toBeNull();
+    expect(r.savedViewError).toBeNull();
     expect(r.durationMs).toBeGreaterThanOrEqual(0);
     expect(Number.isInteger(r.durationMs)).toBe(true);
   });
@@ -85,8 +98,25 @@ describe("runUndoStagingJanitorTick", () => {
     const r = await runUndoStagingJanitorTick();
     expect(r.defaultViewCleared).toBe(0);
     expect(r.unhideCleared).toBe(0);
+    expect(r.savedViewCleared).toBe(0);
     expect(r.defaultViewSuccess).toBe(true);
     expect(r.unhideSuccess).toBe(true);
+    expect(r.savedViewSuccess).toBe(true);
+  });
+
+  it("captures a saved-view failure WITHOUT suppressing the other two sweeps", async () => {
+    defaultViewSweep.mockResolvedValueOnce(1);
+    unhideSweep.mockResolvedValueOnce(2);
+    savedViewSweep.mockReset();
+    savedViewSweep.mockRejectedValueOnce(new Error("boom: sv-fail"));
+    const r = await runUndoStagingJanitorTick();
+    expect(r.savedViewSuccess).toBe(false);
+    expect(r.savedViewCleared).toBe(0);
+    expect(r.savedViewError).toMatch(/boom: sv-fail/);
+    expect(r.defaultViewSuccess).toBe(true);
+    expect(r.defaultViewCleared).toBe(1);
+    expect(r.unhideSuccess).toBe(true);
+    expect(r.unhideCleared).toBe(2);
   });
 
   it("captures a default-view failure WITHOUT suppressing the unhide sweep", async () => {
@@ -188,6 +218,9 @@ describe("startUndoStagingJanitor", () => {
       unhideCleared: 0,
       unhideSuccess: true,
       unhideError: null,
+      savedViewCleared: 0,
+      savedViewSuccess: true,
+      savedViewError: null,
     });
     expect(typeof (fields as { durationMs: unknown }).durationMs).toBe("number");
   });

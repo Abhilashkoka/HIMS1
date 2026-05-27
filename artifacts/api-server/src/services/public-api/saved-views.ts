@@ -4793,3 +4793,30 @@ export async function sweepExpiredUnhideUndoEntries(): Promise<number> {
   `);
   return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
 }
+
+/**
+ * Task #683: delete every `webhook_saved_view_undo_staging` row whose
+ * `expires_at` is in the past. Mirrors `sweepExpiredUnhideUndoEntries`
+ * above and the default-view sweeper (`sweepExpiredUndoEntries` in
+ * default-view.ts, Task #539): the opportunistic in-line sweeps inside
+ * the per-user and shared chip-delete paths keep the table bounded on
+ * a busy org, while this background helper (driven by the shared
+ * janitor in `undo-staging-janitor.ts`) closes the gap for dormant orgs
+ * whose admins delete a chip once a quarter and never trigger another
+ * delete to evict the prior row. Returns the number of rows actually
+ * deleted so the janitor can record per-table counts on its tick log;
+ * on an idle deployment this is almost always 0.
+ *
+ * Bounded by the existing `webhook_saved_view_undo_staging_expires_idx`,
+ * so the cost stays flat even when a burst of deletes briefly inflates
+ * the table.
+ */
+export async function sweepExpiredSavedViewUndoEntries(): Promise<number> {
+  await bootstrapSavedViews();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_saved_view_undo_staging
+    WHERE expires_at <= NOW()
+    RETURNING token
+  `);
+  return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+}
