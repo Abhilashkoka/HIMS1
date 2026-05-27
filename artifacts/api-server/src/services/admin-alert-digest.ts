@@ -1,4 +1,4 @@
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import {
   listActiveAdminAlerts,
@@ -547,6 +547,49 @@ async function getAdminEmails(orgId: number | null = null): Promise<string[]> {
   return [...emails].sort();
 }
 
+/**
+ * Task #648: drop any recipient emails belonging to users who have
+ * opted out of the admin alert digest via
+ * `user_notification_prefs.alert_digest_email = FALSE`. Operator-
+ * configured "extras" (shared mailboxes) are kept because they aren't
+ * tied to a specific `auth_users` row; admins still manage them via
+ * the cross-digest `excluded_recipients` list.
+ *
+ * Returns the filtered list in the original input order (case-
+ * preserved). Resolution is case-insensitive on email.
+ */
+export async function filterOutAlertDigestOptOuts(
+  emails: string[],
+): Promise<string[]> {
+  if (emails.length === 0) return emails;
+  try {
+    const { ensureNotificationPrefsTable } = await import(
+      "./crm/followupDigestService"
+    );
+    await ensureNotificationPrefsTable();
+  } catch {
+    return emails;
+  }
+  const lower = emails.map(e => e.trim().toLowerCase());
+  let r;
+  try {
+    r = await pool.query<{ email: string }>(
+      `SELECT DISTINCT LOWER(u.email) AS email
+         FROM auth_users u
+         JOIN user_notification_prefs p ON p.user_id = u.id
+        WHERE u.email IS NOT NULL AND u.email <> ''
+          AND LOWER(u.email) = ANY($1::text[])
+          AND p.alert_digest_email = FALSE`,
+      [lower],
+    );
+  } catch {
+    return emails;
+  }
+  if (r.rows.length === 0) return emails;
+  const optedOut = new Set(r.rows.map(row => row.email));
+  return emails.filter(e => !optedOut.has(e.trim().toLowerCase()));
+}
+
 function fingerprintAlerts(alerts: AdminAlertRow[]): string {
   return alerts
     .map(a => a.code)
@@ -704,6 +747,7 @@ export interface DigestRunResult {
     | "skipped_disabled"
     | "skipped_no_alerts"
     | "skipped_no_recipients"
+    | "skipped_user_opted_out"
     | "skipped_already_sent"
     | "skipped_not_due"
     | "sent";
@@ -769,11 +813,34 @@ export async function runAdminAlertDigest(opts?: {
   let anyDeliveryAttempted = false;
   let anyAlreadySent = false;
   let anyHadRecipients = false;
+  // Task #648: track whether *every* bucket with would-be human
+  // recipients ended up empty purely because those users had opted
+  // out. When this is the only reason we have no recipients we want
+  // to surface `skipped_user_opted_out` instead of the generic
+  // `skipped_no_recipients`. A bucket counts as opt-out-only when it
+  // had role emails and no extras to keep it alive.
+  let anyBucketAllOptedOut = false;
+  let anyBucketGenuinelyEmpty = false;
 
   for (const [orgId, bucketAlerts] of buckets) {
     const roleEmails = await getAdminEmails(orgId);
-    const recipients = [...new Set([...roleEmails, ...extraEmails])].sort();
-    if (recipients.length === 0) continue;
+    // Task #648: drop users who opted out of the admin alert digest
+    // before deduping with operator-configured extras (extras are
+    // shared inboxes and bypass per-user opt-out by design).
+    const filteredRoleEmails = await filterOutAlertDigestOptOuts(roleEmails);
+    const recipients = [...new Set([...filteredRoleEmails, ...extraEmails])].sort();
+    if (recipients.length === 0) {
+      if (
+        roleEmails.length > 0 &&
+        filteredRoleEmails.length === 0 &&
+        extraEmails.length === 0
+      ) {
+        anyBucketAllOptedOut = true;
+      } else {
+        anyBucketGenuinelyEmpty = true;
+      }
+      continue;
+    }
     anyHadRecipients = true;
     const fingerprint = `${orgId ?? "null"}::${fingerprintAlerts(bucketAlerts)}`;
 
@@ -838,6 +905,17 @@ export async function runAdminAlertDigest(opts?: {
       recipientCount: 0,
     };
   }
+  // Task #648: if at least one bucket dropped to empty purely due to
+  // opt-out, and no other bucket was empty for "no one configured"
+  // reasons, surface the opt-out status so dashboards and the
+  // scheduler can tell the two apart.
+  if (anyBucketAllOptedOut && !anyBucketGenuinelyEmpty) {
+    return {
+      status: "skipped_user_opted_out",
+      alertCount: alerts.length,
+      recipientCount: 0,
+    };
+  }
   return {
     status: "skipped_no_recipients",
     alertCount: alerts.length,
@@ -864,7 +942,8 @@ export async function tickAdminAlertDigest(now: Date = new Date()): Promise<Dige
   // — that's a transient infra issue.
   if (
     r.status === "skipped_no_alerts" ||
-    r.status === "skipped_no_recipients"
+    r.status === "skipped_no_recipients" ||
+    r.status === "skipped_user_opted_out"
   ) {
     await recordSent(periodId, now);
   }

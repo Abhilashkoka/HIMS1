@@ -327,6 +327,8 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       SELECT followup_digest_email,
              health_drop_digest_email,
              health_drop_threshold,
+             override_digest_email,
+             alert_digest_email,
              updated_at
         FROM user_notification_prefs
        WHERE user_id = ${req.user.userId}
@@ -336,6 +338,8 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       followup_digest_email?: boolean;
       health_drop_digest_email?: boolean;
       health_drop_threshold?: number | null;
+      override_digest_email?: boolean;
+      alert_digest_email?: boolean;
       updated_at?: string | Date | null;
     } | undefined;
     const rawThreshold = row?.health_drop_threshold;
@@ -346,6 +350,8 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       healthDropThreshold:
         rawThreshold == null ? null : Number(rawThreshold),
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      overrideDigestEmail: row ? row.override_digest_email !== false : true,
+      alertDigestEmail: row ? row.alert_digest_email !== false : true,
       updatedAt:
         rawUpdatedAt == null
           ? null
@@ -369,12 +375,16 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
     healthDropThreshold: z
       .union([z.number().int().min(1).max(100), z.null()])
       .optional(),
+    overrideDigestEmail: z.boolean().optional(),
+    alertDigestEmail: z.boolean().optional(),
   }).safeParse(req.body);
   if (
     !body.success ||
     (body.data.followupDigestEmail === undefined &&
       body.data.healthDropDigestEmail === undefined &&
-      body.data.healthDropThreshold === undefined)
+      body.data.healthDropThreshold === undefined &&
+      body.data.overrideDigestEmail === undefined &&
+      body.data.alertDigestEmail === undefined)
   ) {
     res.status(400).json({ error: "No supported preference fields supplied" });
     return;
@@ -392,7 +402,9 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
     const existing = await db.execute(sql`
       SELECT followup_digest_email,
              health_drop_digest_email,
-             health_drop_threshold
+             health_drop_threshold,
+             override_digest_email,
+             alert_digest_email
         FROM user_notification_prefs
        WHERE user_id = ${req.user.userId}
        LIMIT 1
@@ -401,6 +413,8 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       followup_digest_email?: boolean;
       health_drop_digest_email?: boolean;
       health_drop_threshold?: number | null;
+      override_digest_email?: boolean;
+      alert_digest_email?: boolean;
     } | undefined;
 
     const followupEnabled =
@@ -421,17 +435,33 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
         : cur && cur.health_drop_threshold != null
           ? Number(cur.health_drop_threshold)
           : null;
+    const overrideDigestEnabled =
+      body.data.overrideDigestEmail !== undefined
+        ? body.data.overrideDigestEmail
+        : cur
+          ? cur.override_digest_email !== false
+          : true;
+    const alertDigestEnabled =
+      body.data.alertDigestEmail !== undefined
+        ? body.data.alertDigestEmail
+        : cur
+          ? cur.alert_digest_email !== false
+          : true;
 
     const upserted = await db.execute(sql`
       INSERT INTO user_notification_prefs
         (user_id, followup_digest_email, health_drop_digest_email,
-         health_drop_threshold, updated_at)
+         health_drop_threshold, override_digest_email, alert_digest_email,
+         updated_at)
       VALUES (${req.user.userId}, ${followupEnabled}, ${healthDropEnabled},
-              ${healthDropThreshold}, NOW())
+              ${healthDropThreshold}, ${overrideDigestEnabled},
+              ${alertDigestEnabled}, NOW())
       ON CONFLICT (user_id) DO UPDATE
          SET followup_digest_email = EXCLUDED.followup_digest_email,
              health_drop_digest_email = EXCLUDED.health_drop_digest_email,
              health_drop_threshold = EXCLUDED.health_drop_threshold,
+             override_digest_email = EXCLUDED.override_digest_email,
+             alert_digest_email = EXCLUDED.alert_digest_email,
              updated_at = NOW()
       RETURNING updated_at
     `);
@@ -444,6 +474,8 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       healthDropDigestEmail: healthDropEnabled,
       healthDropThreshold,
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      overrideDigestEmail: overrideDigestEnabled,
+      alertDigestEmail: alertDigestEnabled,
       updatedAt:
         rawUpdatedAt == null
           ? null

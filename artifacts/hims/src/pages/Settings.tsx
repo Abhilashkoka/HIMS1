@@ -50,6 +50,8 @@ interface NotificationPrefs {
   healthDropDigestEmail: boolean;
   healthDropThreshold: number | null;
   healthDropThresholdDefault: number;
+  overrideDigestEmail: boolean;
+  alertDigestEmail: boolean;
   updatedAt: string | null;
 }
 
@@ -60,6 +62,8 @@ function MyNotificationPreferences() {
   const [savingFollowup, setSavingFollowup] = useState(false);
   const [savingHealthDrop, setSavingHealthDrop] = useState(false);
   const [savingThreshold, setSavingThreshold] = useState(false);
+  const [savingOverride, setSavingOverride] = useState(false);
+  const [savingAlert, setSavingAlert] = useState(false);
   const [thresholdInput, setThresholdInput] = useState<string>("");
 
   useEffect(() => {
@@ -75,6 +79,8 @@ function MyNotificationPreferences() {
               healthDropDigestEmail: true,
               healthDropThreshold: null,
               healthDropThresholdDefault: 5,
+              overrideDigestEmail: true,
+              alertDigestEmail: true,
               updatedAt: null,
             });
           }
@@ -91,6 +97,8 @@ function MyNotificationPreferences() {
                 : Number(data.healthDropThreshold),
             healthDropThresholdDefault:
               data.healthDropThresholdDefault ?? 5,
+            overrideDigestEmail: data.overrideDigestEmail !== false,
+            alertDigestEmail: data.alertDigestEmail !== false,
             updatedAt: data.updatedAt ?? null,
           };
           setPrefs(next);
@@ -107,6 +115,8 @@ function MyNotificationPreferences() {
             healthDropDigestEmail: true,
             healthDropThreshold: null,
             healthDropThresholdDefault: 5,
+            overrideDigestEmail: true,
+            alertDigestEmail: true,
           });
         }
       }
@@ -133,6 +143,8 @@ function MyNotificationPreferences() {
           ? null
           : Number(data.healthDropThreshold),
       healthDropThresholdDefault: data.healthDropThresholdDefault ?? 5,
+      overrideDigestEmail: data.overrideDigestEmail !== false,
+      alertDigestEmail: data.alertDigestEmail !== false,
       updatedAt: data.updatedAt ?? null,
     };
   };
@@ -186,6 +198,58 @@ function MyNotificationPreferences() {
       });
     } finally {
       setSavingHealthDrop(false);
+    }
+  };
+
+  const onOverrideDigestChange = async (next: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    setPrefs({ ...prefs, overrideDigestEmail: next });
+    setSavingOverride(true);
+    try {
+      const updated = await patch({ overrideDigestEmail: next });
+      if (updated) setPrefs(updated);
+      toast({
+        title: "Saved",
+        description: next
+          ? "You'll receive the weekly finance override email digest."
+          : "You'll no longer receive the weekly finance override email digest.",
+      });
+    } catch {
+      setPrefs(prev);
+      toast({
+        title: "Error",
+        description: "Failed to save your preference.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const onAlertDigestChange = async (next: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    setPrefs({ ...prefs, alertDigestEmail: next });
+    setSavingAlert(true);
+    try {
+      const updated = await patch({ alertDigestEmail: next });
+      if (updated) setPrefs(updated);
+      toast({
+        title: "Saved",
+        description: next
+          ? "You'll receive admin alert email digests."
+          : "You'll no longer receive admin alert email digests.",
+      });
+    } catch {
+      setPrefs(prev);
+      toast({
+        title: "Error",
+        description: "Failed to save your preference.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingAlert(false);
     }
   };
 
@@ -329,6 +393,47 @@ function MyNotificationPreferences() {
         >
           {savingThreshold ? "Saving…" : "Save threshold"}
         </Button>
+      </div>
+
+      <div
+        className="flex items-center justify-between"
+        data-testid="toggle-override-digest-email"
+      >
+        <div>
+          <p className="font-medium">Weekly Finance Override Email Digest</p>
+          <p className="text-sm text-muted-foreground">
+            Send me the weekly per-branch summary of three-way-match
+            overrides on supplier invoices, plus the immediate alert when a
+            high-value override is approved. Turn this off if you don't
+            review finance approvals.
+          </p>
+        </div>
+        <Switch
+          checked={prefs?.overrideDigestEmail ?? true}
+          disabled={loading || savingOverride}
+          onCheckedChange={onOverrideDigestChange}
+          data-testid="switch-override-digest-email"
+        />
+      </div>
+
+      <div
+        className="flex items-center justify-between"
+        data-testid="toggle-alert-digest-email"
+      >
+        <div>
+          <p className="font-medium">Admin Alert Email Digest</p>
+          <p className="text-sm text-muted-foreground">
+            Send me the rolled-up admin alert email digest (failed jobs,
+            backup issues, integration outages, queue backlogs). The in-app
+            alerts banner is unaffected.
+          </p>
+        </div>
+        <Switch
+          checked={prefs?.alertDigestEmail ?? true}
+          disabled={loading || savingAlert}
+          onCheckedChange={onAlertDigestChange}
+          data-testid="switch-alert-digest-email"
+        />
       </div>
     </div>
   );

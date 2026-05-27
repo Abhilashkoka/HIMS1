@@ -292,6 +292,50 @@ interface BranchRow {
   org_id: number | null;
 }
 
+/**
+ * Task #648: drop any recipient emails belonging to users who have
+ * opted out of the finance override digest via
+ * `user_notification_prefs.override_digest_email = FALSE`. Operator-
+ * configured "extras" (shared mailboxes) are kept because they aren't
+ * tied to a specific `auth_users` row.
+ *
+ * Returns the filtered list in the original input order (case-
+ * preserved). Resolution is case-insensitive on email. Best-effort:
+ * any unexpected failure falls back to the unfiltered list so a
+ * malformed prefs table can't silently silence the digest.
+ */
+export async function filterOutOverrideDigestOptOuts(
+  emails: string[],
+): Promise<string[]> {
+  if (emails.length === 0) return emails;
+  try {
+    const { ensureNotificationPrefsTable } = await import(
+      "./crm/followupDigestService"
+    );
+    await ensureNotificationPrefsTable();
+  } catch {
+    return emails;
+  }
+  const lower = emails.map(e => e.trim().toLowerCase());
+  let r;
+  try {
+    r = await pool.query<{ email: string }>(
+      `SELECT DISTINCT LOWER(u.email) AS email
+         FROM auth_users u
+         JOIN user_notification_prefs p ON p.user_id = u.id
+        WHERE u.email IS NOT NULL AND u.email <> ''
+          AND LOWER(u.email) = ANY($1::text[])
+          AND p.override_digest_email = FALSE`,
+      [lower],
+    );
+  } catch {
+    return emails;
+  }
+  if (r.rows.length === 0) return emails;
+  const optedOut = new Set(r.rows.map(row => row.email));
+  return emails.filter(e => !optedOut.has(e.trim().toLowerCase()));
+}
+
 async function listActiveBranches(): Promise<BranchRow[]> {
   const tbl = await db.execute(sql`
     SELECT 1 FROM information_schema.tables WHERE table_name='auth_branches'
@@ -785,6 +829,7 @@ export type BranchDigestStatus =
   | "sent"
   | "skipped_no_overrides"
   | "skipped_no_recipients"
+  | "skipped_user_opted_out"
   | "skipped_already_sent"
   | "skipped_email_disabled"
   | "send_failed";
@@ -979,21 +1024,38 @@ async function runForBranch(
   // because the settings row is a singleton — by design, intended for ops
   // mailing lists like ops@company.com, not per-tenant overrides.
   const roleEmails = await getFinanceLeadEmails(branch.id, branch.org_id);
+  // Task #648: drop role-derived recipients that have opted out of the
+  // weekly finance override digest before merging with the operator-
+  // configured extras (extras are shared inboxes and bypass per-user
+  // opt-out by design — admins manage them via `excluded_recipients`).
+  const filteredRoleEmails = await filterOutOverrideDigestOptOuts(roleEmails);
   const extraEmails = await getDigestExtraRecipients();
-  const recipients = [...new Set([...roleEmails, ...extraEmails])].sort();
+  const recipients = [...new Set([...filteredRoleEmails, ...extraEmails])].sort();
   if (recipients.length === 0) {
+    // Task #648: distinguish "everybody who would have received this
+    // opted out" from the legacy "nobody is configured" case so the
+    // log surfaces why a digest didn't go out. Opt-out-only happens
+    // when there *were* role recipients but all were filtered, and no
+    // extras are configured to take their place.
+    const optOutOnly =
+      roleEmails.length > 0 &&
+      filteredRoleEmails.length === 0 &&
+      extraEmails.length === 0;
+    const skipStatus: BranchDigestStatus = optOutOnly
+      ? "skipped_user_opted_out"
+      : "skipped_no_recipients";
     if (periodId) {
       await db.execute(sql`
         INSERT INTO finance_override_digest_log
           (branch_id, period_id, override_count, total_amount, recipient_count, status)
-        VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, 0, 'skipped_no_recipients')
+        VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, 0, ${skipStatus})
         ON CONFLICT (branch_id, period_id) DO NOTHING
       `);
     }
     return {
       branchId: branch.id,
       branchName: branch.name,
-      status: "skipped_no_recipients",
+      status: skipStatus,
       overrideCount: stats.totalOverrides,
       totalAmount: stats.totalAmount,
       recipientCount: 0,
@@ -1176,6 +1238,7 @@ export interface ImmediateOverrideResult {
     | "skipped_threshold_disabled"
     | "skipped_email_disabled"
     | "skipped_no_recipients"
+    | "skipped_user_opted_out"
     | "skipped_no_branch"
     | "send_failed";
   threshold: number;
@@ -1286,6 +1349,19 @@ export async function sendImmediateOverrideEmail(
     console.error("[Finance Override Immediate] Failed to resolve recipients:", e);
     return { status: "send_failed", threshold, recipientCount: 0 };
   }
+  // Task #648: per-user opt-out applies to the immediate high-value
+  // email too — users who muted the override digest shouldn't receive
+  // either flavour of override notification. Remember the pre-filter
+  // role count so we can surface `skipped_user_opted_out` distinctly
+  // from "no one is configured" below.
+  const originalRoleEmailCount = roleEmails.length;
+  try {
+    roleEmails = await filterOutOverrideDigestOptOuts(roleEmails);
+  } catch {
+    /* fall through with unfiltered list */
+  }
+  const allRoleEmailsOptedOut =
+    originalRoleEmailCount > 0 && roleEmails.length === 0;
   let extraEmails: string[] = [];
   try {
     extraEmails = await getDigestExtraRecipients();
@@ -1306,6 +1382,11 @@ export async function sendImmediateOverrideEmail(
     ),
   ].sort();
   if (recipients.length === 0) {
+    // Task #648: differentiate the opt-out-only case so dashboards can
+    // tell "all eligible humans muted this" from "nobody was configured".
+    if (allRoleEmailsOptedOut && extraEmails.length === 0) {
+      return { status: "skipped_user_opted_out", threshold, recipientCount: 0 };
+    }
     return { status: "skipped_no_recipients", threshold, recipientCount: 0 };
   }
   const { subject, text, html } = renderImmediateOverrideEmail(ctx);

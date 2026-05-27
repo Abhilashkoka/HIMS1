@@ -396,5 +396,19 @@ export const insertAuthUserSchema = createInsertSchema(authUsersTable).omit({ id
 export const userNotificationPrefsTable = pgTable("user_notification_prefs", {
   userId: integer("user_id").primaryKey().references(() => authUsersTable.id, { onDelete: "cascade" }),
   followupDigestEmail: boolean("followup_digest_email").notNull().default(true),
+  /**
+   * Opt-out for the weekly finance three-way-match override digest
+   * (Task #648). Defaults to TRUE — users receive the digest unless
+   * they explicitly turn it off in Settings → Notifications. Honoured
+   * by `finance-override-digest.ts` for both the weekly send and the
+   * immediate high-value override email.
+   */
+  overrideDigestEmail: boolean("override_digest_email").notNull().default(true),
+  /**
+   * Opt-out for the admin alert email digest (Task #648). Defaults to
+   * TRUE; honoured by `admin-alert-digest.ts` when resolving the
+   * per-org / cross-tenant recipient list.
+   */
+  alertDigestEmail: boolean("alert_digest_email").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

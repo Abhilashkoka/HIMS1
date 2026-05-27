@@ -149,6 +149,15 @@ export function ensureNotificationPrefsTable(): Promise<void> {
           updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
+      // Task #648: extend with override + alert digest opt-out flags so
+      // existing deployments (which created the table with only the
+      // follow-up column) gain the new opt-out surfaces without a
+      // separate migration step.
+      await db.execute(sql`
+        ALTER TABLE user_notification_prefs
+          ADD COLUMN IF NOT EXISTS override_digest_email BOOLEAN NOT NULL DEFAULT TRUE,
+          ADD COLUMN IF NOT EXISTS alert_digest_email    BOOLEAN NOT NULL DEFAULT TRUE
+      `);
     })().catch(err => {
       prefsTableReady = null;
       throw err;
