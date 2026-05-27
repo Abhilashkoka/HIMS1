@@ -6061,6 +6061,19 @@ export default function WebhookSubscriptions() {
         && auditAppliedFilters.beforeCreatedAt === null,
     };
   }, [auditAppliedFilters, activeHistoryFilters]);
+  // Task #666 — both date inputs are filled but the To value is before
+  // the From value. The browser's `min`/`max` attributes prevent this
+  // in the calendar popover, but typed input (or a stale server echo
+  // mid-rehydration) can still produce it. When backwards we surface
+  // an inline message under the To input, and we disable the Download
+  // CSV button so admins don't ship an empty export they'd misread as
+  // "no audit events in that window". The server-side normalizer also
+  // swaps the bounds before they persist, so the bad range never
+  // round-trips through SSE to peer tabs.
+  const historyDateRangeBackwards =
+    historyFilters.fromDate !== ""
+    && historyFilters.toDate !== ""
+    && historyFilters.fromDate > historyFilters.toDate;
   const [historyOlderPages, setHistoryOlderPages] = useState<HistoryEventDTO[]>([]);
   const [historyHasMoreOlder, setHistoryHasMoreOlder] = useState(true);
   const [historyLoadingOlder, setHistoryLoadingOlder] = useState(false);
@@ -19807,7 +19820,20 @@ export default function WebhookSubscriptions() {
             <Button
               size="sm"
               variant="outline"
-              disabled={auditHistoryQuery.isLoading || historyDownloading}
+              disabled={
+                auditHistoryQuery.isLoading
+                || historyDownloading
+                // Task #666 — a backwards From/To range would export
+                // an empty CSV that admins would mis-read as "no
+                // events". Block the download until the inputs are
+                // either fixed or one side is cleared.
+                || historyDateRangeBackwards
+              }
+              title={
+                historyDateRangeBackwards
+                  ? "Fix the date range to enable export"
+                  : undefined
+              }
               onClick={async () => {
                 setHistoryDownloading(true);
                 try {
@@ -20100,6 +20126,15 @@ export default function WebhookSubscriptions() {
                   data-testid="text-shared-view-history-to-ignored"
                 >
                   Filter ignored: invalid value
+                </div>
+              )}
+              {historyDateRangeBackwards && (
+                <div
+                  className="text-[11px] text-red-600 dark:text-red-500"
+                  role="alert"
+                  data-testid="text-shared-view-history-range-backwards"
+                >
+                  To must be on or after From
                 </div>
               )}
             </div>

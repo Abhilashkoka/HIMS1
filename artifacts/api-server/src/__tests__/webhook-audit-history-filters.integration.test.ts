@@ -248,6 +248,47 @@ describe("Task #417: per-user audit-history filters", () => {
     expect(bad.body.filters.toDate).toBe("");
   });
 
+  it("Task #666: PUT with fromDate > toDate swaps the bounds before persisting", async () => {
+    // Backwards range on the wire (an admin who typed the To value
+    // earlier than From, or a stale client that posted the dates in
+    // the wrong order). The server normalizer swaps the bounds so
+    // the saved bundle is always a valid forward range — the panel
+    // can never silently return zero rows because of a flipped pair.
+    const put = await request()
+      .put("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`)
+      .send({
+        actorUserId: null, viewName: "", action: "all",
+        fromDate: "2026-06-30", toDate: "2026-06-01",
+      });
+    expect(put.status).toBe(200);
+    expect(put.body.filters).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "2026-06-01", toDate: "2026-06-30",
+    });
+    // GET shows the swapped (forward) range — peer tabs hydrating
+    // from the server see a valid range, never the backwards one.
+    const get = await request()
+      .get("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`);
+    expect(get.body.filters).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "2026-06-01", toDate: "2026-06-30",
+    });
+    // A single-sided bound (one date blank) is left as-is — the
+    // swap only fires when both dates are present and out of order,
+    // so "From 2026-06-30 onwards" still round-trips intact.
+    const oneSided = await request()
+      .put("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`)
+      .send({
+        actorUserId: null, viewName: "", action: "all",
+        fromDate: "2026-06-30", toDate: "",
+      });
+    expect(oneSided.body.filters.fromDate).toBe("2026-06-30");
+    expect(oneSided.body.filters.toDate).toBe("");
+  });
+
   it("rejects unauthenticated requests", async () => {
     const r1 = await request()
       .get("/api/public-api/webhooks/audit-history/filters");

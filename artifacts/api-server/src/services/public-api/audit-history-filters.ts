@@ -170,8 +170,22 @@ export function normalizeAuditHistoryFilters(
     typeof v.action === "string" && VALID_ACTIONS.has(v.action as AuditHistoryAction)
       ? (v.action as AuditHistoryAction)
       : "all";
-  const fromDate = normalizeDateInput(v.fromDate);
-  const toDate = normalizeDateInput(v.toDate);
+  let fromDate = normalizeDateInput(v.fromDate);
+  let toDate = normalizeDateInput(v.toDate);
+  // Task #666: a backwards bundle (fromDate > toDate, both non-empty)
+  // would persist as-is and the audit panel's next query would
+  // silently return zero rows — the admin sees an empty log and
+  // assumes the system is broken. Swap the bounds here so the saved
+  // bundle is always a valid forward range. The client also surfaces
+  // an inline warning while the admin is mid-edit; this branch is the
+  // server-side safety net for direct API callers and for the SSE
+  // echo to peer tabs (which would otherwise propagate the broken
+  // range cross-device).
+  if (fromDate !== "" && toDate !== "" && fromDate > toDate) {
+    const tmp = fromDate;
+    fromDate = toDate;
+    toDate = tmp;
+  }
   return { actorUserId, viewName, action, fromDate, toDate };
 }
 
