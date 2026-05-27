@@ -1029,6 +1029,14 @@ export function useCustomerHealth(
     offset?: number;
     historyLimit?: number;
     /**
+     * Trailing per-dimension snapshots returned for each row's
+     * `subScoreHistory` arrays (the inline mini-trend sparklines on
+     * the expanded row, Task #620). Capped server-side at 26 so a
+     * CSM-picked window of 4 / 8 / 12 weeks (Task #672) is always
+     * honored while a hand-crafted URL can't force an unbounded scan.
+     */
+    subScoreHistoryLimit?: number;
+    /**
      * Optional server-side sort key. Currently the only non-default value
      * is `"biggestDrop"`, which orders accounts by the size of their
      * largest week-over-week sub-score drop so the table's

@@ -1175,11 +1175,14 @@ function parseOptionalInt(
  *   }
  */
 // Trailing snapshots per sub-score on the inline expand-row sparklines
-// (Task #620). Capped at 4 because the product calls for a "4-week
-// mini-trend" and most orgs run the recompute weekly — pulling more
-// just to clip them on the client wastes payload size for every row on
-// the page.
-const SUBSCORE_HISTORY_LIMIT = 4;
+// (Task #620). The default is 4 because the product calls for a
+// "4-week mini-trend" and most orgs run the recompute weekly — pulling
+// more just to clip them on the client wastes payload size for every
+// row on the page. CSMs can opt into a longer window (8 / 12) via the
+// `subScoreHistoryLimit` query param (Task #672); we cap server-side
+// so a hand-crafted URL can't force an unbounded scan.
+const SUBSCORE_HISTORY_LIMIT_DEFAULT = 4;
+const SUBSCORE_HISTORY_LIMIT_MAX = 26;
 
 router.get("/crm/customer-health", async (req, res) => {
   const orgId = requireUserOrgId(req, res); if (orgId === null) return;
@@ -1207,6 +1210,14 @@ router.get("/crm/customer-health", async (req, res) => {
   const historyLimit = Number.isFinite(rawHistory) && rawHistory > 0
     ? Math.min(Math.floor(rawHistory), 60)
     : 12;
+  // Task #672 — CSMs can switch the per-dimension mini-trend window
+  // (4 / 8 / 12 weeks) from the expanded row. Default stays at 4 to
+  // preserve the existing payload size for callers that don't ask.
+  const rawSubHistory = Number(req.query.subScoreHistoryLimit);
+  const subScoreHistoryLimit =
+    Number.isFinite(rawSubHistory) && rawSubHistory > 0
+      ? Math.min(Math.floor(rawSubHistory), SUBSCORE_HISTORY_LIMIT_MAX)
+      : SUBSCORE_HISTORY_LIMIT_DEFAULT;
 
   const sortMode = String(req.query.sort ?? "").trim();
   const orderParam = String(req.query.order ?? "").trim().toLowerCase();
@@ -1479,7 +1490,7 @@ router.get("/crm/customer-health", async (req, res) => {
     // Trailing 4 points per dimension for the inline mini-trend
     // sparklines on each sub-score card (Task #620). Reuses the same
     // bulk-fetched snapshot list — no extra round-trip.
-    subScoreHistoryByAccount = buildSubScoreHistoryMap(allSnapshots, SUBSCORE_HISTORY_LIMIT);
+    subScoreHistoryByAccount = buildSubScoreHistoryMap(allSnapshots, subScoreHistoryLimit);
   }
 
   res.json({

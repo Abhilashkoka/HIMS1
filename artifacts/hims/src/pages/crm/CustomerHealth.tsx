@@ -98,6 +98,47 @@ import {
 } from "./components/shared";
 import { CrmSubNav } from "./components/CrmSubNav";
 
+// Task #672 — allowed values for the per-dimension mini-trend window
+// toggle on the expanded row. Kept in lockstep with the server-side
+// cap in `crm.ts` (SUBSCORE_HISTORY_LIMIT_MAX = 26): any value here
+// must be ≤ that cap or the API will silently clamp it.
+const SUB_HISTORY_OPTIONS = [4, 8, 12] as const;
+type SubHistoryWeeks = (typeof SUB_HISTORY_OPTIONS)[number];
+const SUB_HISTORY_DEFAULT: SubHistoryWeeks = 4;
+const SUB_HISTORY_STORAGE_KEY = "crm.customerHealth.subHistoryWeeks";
+
+/**
+ * Per-user choice of mini-trend window (4 / 8 / 12 weeks), persisted in
+ * localStorage so it sticks across page loads. SSR-safe: falls back to
+ * the default when `window`/`localStorage` are unavailable or when the
+ * stored value isn't one of the allowed options (e.g. left over from a
+ * future build that supported other values).
+ */
+function useSubHistoryWeeks(): [SubHistoryWeeks, (n: SubHistoryWeeks) => void] {
+  const [value, setValue] = useState<SubHistoryWeeks>(() => {
+    if (typeof window === "undefined") return SUB_HISTORY_DEFAULT;
+    try {
+      const raw = window.localStorage.getItem(SUB_HISTORY_STORAGE_KEY);
+      const parsed = raw === null ? NaN : Number(raw);
+      return (SUB_HISTORY_OPTIONS as readonly number[]).includes(parsed)
+        ? (parsed as SubHistoryWeeks)
+        : SUB_HISTORY_DEFAULT;
+    } catch {
+      return SUB_HISTORY_DEFAULT;
+    }
+  });
+  const set = (n: SubHistoryWeeks) => {
+    setValue(n);
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(SUB_HISTORY_STORAGE_KEY, String(n));
+    } catch {
+      /* private mode / quota — silently keep the in-memory value */
+    }
+  };
+  return [value, set];
+}
+
 // Risk filter values mirror the values written by `healthScoreService`.
 const RISK_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "any", label: "All risks" },
@@ -599,11 +640,21 @@ function CustomerHealthTable() {
     }
   };
 
+  // Task #672 — CSMs pick the per-dimension mini-trend window (4 / 8 /
+  // 12 weeks) from the expanded row, and the choice persists per user
+  // in localStorage so the next page load remembers it. Lives here on
+  // the page (not inside the panel) so the same value is plumbed into
+  // every row's request and the query cache keys by the chosen
+  // window — switching the toggle invalidates instead of mixing
+  // payloads from two different windows.
+  const [subHistoryWeeks, setSubHistoryWeeks] = useSubHistoryWeeks();
+
   const params = useMemo(() => {
     const p: Record<string, unknown> = {
       limit: HEALTH_PAGE_SIZE,
       offset,
       historyLimit: 12,
+      subScoreHistoryLimit: subHistoryWeeks,
     };
     if (search) p.search = search;
     if (risk !== "any") p.risk = risk;
@@ -620,7 +671,7 @@ function CustomerHealthTable() {
     // on the current page).
     if (deepLinkAccountId !== null) p.accountId = deepLinkAccountId;
     return p;
-  }, [search, risk, grade, sortByDrop, dropOrder, minDrop, offset, deepLinkAccountId]);
+  }, [search, risk, grade, sortByDrop, dropOrder, minDrop, offset, deepLinkAccountId, subHistoryWeeks]);
 
   const query = useCustomerHealth(params);
   const rows = query.data?.rows ?? [];
@@ -865,6 +916,8 @@ function CustomerHealthTable() {
                     onToggle={() =>
                       setExpandedId((cur) => (cur === row.accountId ? null : row.accountId))
                     }
+                    subHistoryWeeks={subHistoryWeeks}
+                    onSubHistoryWeeksChange={setSubHistoryWeeks}
                   />
                 ))}
               </TableBody>
@@ -943,10 +996,14 @@ function HealthRow({
   row,
   expanded,
   onToggle,
+  subHistoryWeeks,
+  onSubHistoryWeeksChange,
 }: {
   row: CrmCustomerHealthRow;
   expanded: boolean;
   onToggle: () => void;
+  subHistoryWeeks: SubHistoryWeeks;
+  onSubHistoryWeeksChange: (n: SubHistoryWeeks) => void;
 }) {
   const score = typeof row.compositeScore === "number" ? row.compositeScore : null;
   const Chevron = expanded ? ChevronDown : ChevronRight;
@@ -1032,7 +1089,11 @@ function HealthRow({
           className="bg-muted/30 hover:bg-muted/30"
         >
           <TableCell colSpan={10} className="p-0">
-            <HealthDetailPanel row={row} />
+            <HealthDetailPanel
+              row={row}
+              subHistoryWeeks={subHistoryWeeks}
+              onSubHistoryWeeksChange={onSubHistoryWeeksChange}
+            />
           </TableCell>
         </TableRow>
       )}
@@ -1253,7 +1314,62 @@ export function biggestDelta(subs: SubScoreDelta[]): SubScoreDelta | null {
   return best;
 }
 
-function HealthDetailPanel({ row }: { row: CrmCustomerHealthRow }) {
+/**
+ * 4 / 8 / 12 weeks segmented control above the sub-score cards on the
+ * expanded row (Task #672). Lifts state up to the page so every row
+ * shares the same window and the same TanStack Query cache entry.
+ */
+function SubHistoryWindowToggle({
+  value,
+  onChange,
+  accountId,
+}: {
+  value: SubHistoryWeeks;
+  onChange: (n: SubHistoryWeeks) => void;
+  accountId: number;
+}) {
+  return (
+    <div
+      className="flex items-center gap-2 text-xs text-muted-foreground"
+      data-testid={`health-subhistory-toggle-${accountId}`}
+      role="group"
+      aria-label="Mini-trend window"
+    >
+      <span>Mini-trend window</span>
+      <div className="inline-flex overflow-hidden rounded-md border">
+        {SUB_HISTORY_OPTIONS.map((n) => {
+          const active = n === value;
+          return (
+            <button
+              key={n}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(n)}
+              className={`px-2 py-1 text-xs tabular-nums transition-colors ${
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-background hover:bg-muted"
+              }`}
+              data-testid={`health-subhistory-option-${accountId}-${n}`}
+            >
+              {n}w
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function HealthDetailPanel({
+  row,
+  subHistoryWeeks,
+  onSubHistoryWeeksChange,
+}: {
+  row: CrmCustomerHealthRow;
+  subHistoryWeeks: SubHistoryWeeks;
+  onSubHistoryWeeksChange: (n: SubHistoryWeeks) => void;
+}) {
   const subs = useMemo(() => buildSubScores(row), [row]);
   const top = useMemo(() => biggestDelta(subs), [subs]);
 
@@ -1271,6 +1387,12 @@ function HealthDetailPanel({ row }: { row: CrmCustomerHealthRow }) {
             : "First snapshot — nothing to compare against yet."}
         </p>
       )}
+
+      <SubHistoryWindowToggle
+        value={subHistoryWeeks}
+        onChange={onSubHistoryWeeksChange}
+        accountId={row.accountId}
+      />
 
       <div
         className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5"
