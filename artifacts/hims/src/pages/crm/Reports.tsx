@@ -2,8 +2,14 @@
 // /forecast query in a side panel for the selected period. Org admins
 // also see a small "Customer success admin" panel that can force a
 // fresh AI health-score recompute across every account in the org.
-import { useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, Brain, ChevronDown, ChevronRight, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BarChart3, Bell, BellRing, Brain, ChevronDown, ChevronRight, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
+import {
+  notificationPermission,
+  notificationsSupported,
+  requestNotificationPermission,
+  showNotification,
+} from "@/lib/notifications";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -324,6 +330,7 @@ export function HealthRecomputeAdminCard({
           data={lastRun.data}
           lockoutCopy={lockoutCopy}
         />
+        <CooldownNotifyToggle nextAvailableAt={nextAvailableAt} />
         <LastCleanupLine />
 
         <p className="text-xs text-muted-foreground">
@@ -349,6 +356,262 @@ export function HealthRecomputeAdminCard({
         <RecentScheduledRunsList />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Task #704 — opt-in toggle that fires a desktop notification when the
+ * bulk-recompute cooldown elapses. Customer-success leads asked for
+ * this so they can leave the tab open in the background after an AI
+ * outage and get pinged the moment the rate-limit window reopens
+ * instead of polling the page.
+ *
+ * Behaviour rules from the task spec:
+ *   - Opt-in: a checkbox the admin must enable. Enabling triggers the
+ *     browser permission prompt if permission is still "default".
+ *   - Background-safe: uses a plain in-tab `setTimeout` against the
+ *     deadline, which fires in background tabs without needing a
+ *     Service Worker. (Background-throttling can delay the timeout by
+ *     a second or two — acceptable for a 30-min cooldown.)
+ *   - Suppressed if the user triggers another recompute in the
+ *     meantime: when `nextAvailableAt` changes (e.g. a fresh run
+ *     pushed the deadline 30 min later), we cancel the old timer and
+ *     re-arm against the new deadline rather than firing on the
+ *     stale one.
+ *   - Suppressed if the cooldown ended while the page was unloaded:
+ *     we only arm when the deadline is still in the future, so a
+ *     page mount that finds the window already open silently does
+ *     nothing.
+ *
+ * Preference (toggle on/off) and the last-armed deadline are kept in
+ * localStorage so the toggle persists across navigations and the
+ * "armed for an old deadline" check survives a soft reload. We don't
+ * persist permission state — the browser owns that.
+ */
+const COOLDOWN_NOTIFY_PREF_KEY = "crm.reports.cooldownNotify.enabled";
+const COOLDOWN_NOTIFY_ARMED_KEY = "crm.reports.cooldownNotify.armedFor";
+
+function readNotifyPref(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(COOLDOWN_NOTIFY_PREF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeNotifyPref(enabled: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    if (enabled) {
+      window.localStorage.setItem(COOLDOWN_NOTIFY_PREF_KEY, "1");
+    } else {
+      window.localStorage.removeItem(COOLDOWN_NOTIFY_PREF_KEY);
+    }
+  } catch {
+    // Storage can be disabled (private mode) — degrade to in-memory.
+  }
+}
+
+function readArmedFor(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(COOLDOWN_NOTIFY_ARMED_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeArmedFor(deadline: number | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (deadline === null) {
+      window.localStorage.removeItem(COOLDOWN_NOTIFY_ARMED_KEY);
+    } else {
+      window.localStorage.setItem(COOLDOWN_NOTIFY_ARMED_KEY, String(deadline));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function CooldownNotifyToggle({
+  nextAvailableAt,
+}: {
+  /** Cooldown deadline (ms epoch) the button is waiting on, or null. */
+  nextAvailableAt: number | null;
+}) {
+  const { toast } = useToast();
+  const supported = notificationsSupported();
+  const [enabled, setEnabled] = useState<boolean>(() => readNotifyPref());
+  const [permission, setPermission] = useState(() => notificationPermission());
+  // Tracks the deadline the live timer is currently armed against so
+  // we can cancel/rearm when the cooldown shifts mid-flight.
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armedDeadlineRef = useRef<number | null>(null);
+
+  // Clear any "armed for an old deadline" pin on mount when that
+  // deadline has already elapsed — that's the "cooldown ended while
+  // the page was unloaded" case, and we must suppress firing.
+  useEffect(() => {
+    const armed = readArmedFor();
+    if (armed !== null && armed <= Date.now()) {
+      writeArmedFor(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    function clearTimer() {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      armedDeadlineRef.current = null;
+    }
+
+    if (!enabled || permission !== "granted" || nextAvailableAt === null) {
+      clearTimer();
+      writeArmedFor(null);
+      return;
+    }
+
+    const delay = nextAvailableAt - Date.now();
+    if (delay <= 0) {
+      // Window is already open — nothing to wait for. Don't fire,
+      // since the admin opening the page after the cooldown elapsed
+      // shouldn't be retroactively notified.
+      clearTimer();
+      writeArmedFor(null);
+      return;
+    }
+
+    // If the deadline shifted (e.g. a fresh recompute pushed it 30
+    // min later) cancel the prior timer before arming the new one so
+    // we never fire for a stale window.
+    if (armedDeadlineRef.current !== nextAvailableAt) {
+      clearTimer();
+    }
+    if (timerRef.current !== null) return;
+
+    armedDeadlineRef.current = nextAvailableAt;
+    writeArmedFor(nextAvailableAt);
+    const targetDeadline = nextAvailableAt;
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      // Re-check at fire time: if the page armed against this exact
+      // deadline and no newer cooldown has been started since, fire.
+      // (A newer cooldown would have triggered the effect again and
+      // overwritten `armedDeadlineRef`.)
+      if (armedDeadlineRef.current !== targetDeadline) return;
+      armedDeadlineRef.current = null;
+      writeArmedFor(null);
+      showNotification("Health-score recompute is ready", {
+        body: "The 30-minute cooldown has elapsed. You can recompute customer health scores again.",
+        tag: "crm-recompute-cooldown",
+        onClick: () => {
+          // Bring the Reports tab back to the foreground so the user
+          // lands on the button they were waiting for.
+          window.focus();
+        },
+      });
+    }, delay);
+
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [enabled, permission, nextAvailableAt]);
+
+  async function handleToggle(next: boolean) {
+    if (!next) {
+      setEnabled(false);
+      writeNotifyPref(false);
+      writeArmedFor(null);
+      return;
+    }
+    if (!supported) {
+      toast({
+        variant: "destructive",
+        title: "Notifications not supported",
+        description:
+          "This browser doesn't support desktop notifications — try Chrome, Firefox, Edge, or Safari.",
+      });
+      return;
+    }
+    const current = notificationPermission();
+    if (current === "granted") {
+      setPermission("granted");
+      setEnabled(true);
+      writeNotifyPref(true);
+      return;
+    }
+    if (current === "denied") {
+      toast({
+        variant: "destructive",
+        title: "Notifications blocked",
+        description:
+          "Re-enable notifications for this site in your browser settings, then try again.",
+      });
+      return;
+    }
+    const result = await requestNotificationPermission();
+    setPermission(result);
+    if (result === "granted") {
+      setEnabled(true);
+      writeNotifyPref(true);
+    } else if (result === "denied") {
+      toast({
+        variant: "destructive",
+        title: "Notifications blocked",
+        description:
+          "You won't get a ping when the cooldown ends. You can re-enable notifications in your browser settings.",
+      });
+    }
+    // For "default" / "unsupported" we silently leave the toggle off
+    // — the user dismissed the prompt without deciding.
+  }
+
+  return (
+    <div
+      className="flex items-start gap-2 pt-1"
+      data-testid="cooldown-notify-toggle"
+    >
+      <Checkbox
+        id="cooldown-notify-enabled"
+        checked={enabled && permission === "granted"}
+        disabled={!supported}
+        onCheckedChange={(v) => handleToggle(v === true)}
+        data-testid="checkbox-cooldown-notify"
+      />
+      <div className="space-y-0.5">
+        <label
+          htmlFor="cooldown-notify-enabled"
+          className="flex items-center gap-1 text-xs text-foreground cursor-pointer"
+        >
+          <BellRing className="h-3 w-3 text-muted-foreground" />
+          Notify me when the cooldown ends
+        </label>
+        <p
+          className="text-[11px] text-muted-foreground"
+          data-testid="text-cooldown-notify-status"
+        >
+          {!supported
+            ? "This browser doesn't support desktop notifications."
+            : permission === "denied"
+            ? "Notifications are blocked for this site — re-enable them in your browser settings."
+            : enabled && permission === "granted"
+            ? nextAvailableAt !== null && nextAvailableAt > Date.now()
+              ? "You'll get a desktop ping the moment the rate-limit window reopens."
+              : "Armed — you'll be notified next time a cooldown elapses."
+            : "Off — enable to be pinged when the next cooldown elapses."}
+        </p>
+      </div>
+    </div>
   );
 }
 
