@@ -3076,12 +3076,25 @@ export async function getSharedViewEventsPurgeHistory(
  * Resolve the configured purger interval the same way
  * `startSharedViewEventsPurger` does, so the stats endpoint can expose
  * it for the admin UI's "ran X ago" / staleness warning.
+ *
+ * Task #651 — explicit `0` disarms the purger on this replica
+ * (matches the filter-rescue purger's semantics added in Task #632);
+ * anything else invalid (negative, fractional <1, NaN, non-numeric)
+ * falls back to the default so a typo can't silently disable the
+ * purger. Mirrors `readFilterRescuePurgeIntervalMs`.
  */
-function readSharedViewEventsPurgeIntervalMs(): number {
-  const envIv = Number(process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"]);
-  return Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS;
+export function readSharedViewEventsPurgeIntervalMs(): number {
+  const raw = process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"];
+  if (raw === undefined || raw === "") return DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS;
+  const envIv = Number(raw);
+  if (!Number.isFinite(envIv)) return DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS;
+  if (envIv === 0) return 0;
+  if (envIv < 1) return DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS;
+  return Math.floor(envIv);
+}
+
+export function isSharedViewEventsPurgerDisarmed(): boolean {
+  return readSharedViewEventsPurgeIntervalMs() === 0;
 }
 
 /**
@@ -3120,10 +3133,16 @@ export async function getSharedViewEventsRetentionStats(orgId: number): Promise<
   lastTickStatus: "ok" | "error" | null;
   lastTickAt: string | null;
   lastTickError: string | null;
+  // Task #651: true when WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=0
+  // disarms the purger on this replica. Mirrors the filter-rescue
+  // retention payload (Task #632) so the admin UI can render the
+  // same "purger disarmed on this replica" indicator on this sub-card.
+  purgerDisarmed: boolean;
 }> {
   await bootstrapSavedViews();
   const retentionDays = readSharedViewEventsRetentionDays();
   const purgeIntervalMs = readSharedViewEventsPurgeIntervalMs();
+  const purgerDisarmed = isSharedViewEventsPurgerDisarmed();
 
   // Org-scoped row count + oldest row so admins can spot when the
   // table is unexpectedly large or the oldest row is past the
@@ -3214,6 +3233,7 @@ export async function getSharedViewEventsRetentionStats(orgId: number): Promise<
     lastTickStatus,
     lastTickAt,
     lastTickError,
+    purgerDisarmed,
   };
 }
 
@@ -3222,15 +3242,20 @@ let sharedViewEventsPurgeTimer: NodeJS.Timeout | null = null;
 /**
  * Start a periodic prune of `webhook_shared_view_events`. Runs once a
  * day by default; override via `WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS`.
- * No-op if already running.
+ * Set that env var to `0` to disarm the purger on this replica
+ * (Task #651, mirrors the filter-rescue purger's semantics from
+ * Task #632). No-op if already running.
  */
 export function startSharedViewEventsPurger(intervalMs?: number): void {
   if (sharedViewEventsPurgeTimer) return;
-  const envIv = Number(process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"]);
-  const iv = intervalMs ?? (Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS);
+  const iv = intervalMs ?? readSharedViewEventsPurgeIntervalMs();
   const retentionDays = readSharedViewEventsRetentionDays();
+  if (iv <= 0) {
+    console.log(
+      "[PublicAPI] shared-view events purger disarmed (WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=0)",
+    );
+    return;
+  }
   sharedViewEventsPurgeTimer = setInterval(() => {
     void pruneOldSharedViewEvents()
       .then((res) => {

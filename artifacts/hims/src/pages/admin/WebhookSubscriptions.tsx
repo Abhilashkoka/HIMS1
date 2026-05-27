@@ -12040,6 +12040,11 @@ export default function WebhookSubscriptions() {
     lastTickStatus: "ok" | "error" | null;
     lastTickAt: string | null;
     lastTickError: string | null;
+    // Task #651: true when WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS=0
+    // disarms the purger on this replica. Mirrors the filter-rescue
+    // sub-card's indicator (Task #632) so all three purger sub-cards
+    // surface the same disarm signal.
+    purgerDisarmed: boolean;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -12098,6 +12103,11 @@ export default function WebhookSubscriptions() {
     lastTickStatus: "ok" | "error" | null;
     lastTickAt: string | null;
     lastTickError: string | null;
+    // Task #651: true when WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=0
+    // disarms the purger on this replica. Mirrors the filter-rescue
+    // sub-card's indicator (Task #632) so all three purger sub-cards
+    // surface the same disarm signal.
+    purgerDisarmed: boolean;
   }>({
     queryKey: ["public-api-shared-view-events-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/shared-view-events/retention-stats"),
@@ -13196,6 +13206,10 @@ export default function WebhookSubscriptions() {
   >(() => {
     const data = retentionQuery.data;
     if (!data) return null;
+    // Task #651: disarm has its own dedicated indicator below;
+    // suppress stall + error banners so the signals don't overlap
+    // (mirrors the filter-rescue sub-card's gate from Task #632).
+    if (data.purgerDisarmed) return null;
     // Errored most-recent tick takes precedence over the staleness
     // heuristic — a fresh error is more actionable than a stale
     // last-success timestamp, and we want admins to see the captured
@@ -13324,6 +13338,10 @@ export default function WebhookSubscriptions() {
   >(() => {
     const data = sharedViewEventsRetentionQuery.data;
     if (!data) return null;
+    // Task #651: disarm has its own dedicated indicator below;
+    // suppress stall + error banners so the signals don't overlap
+    // (mirrors the filter-rescue sub-card's gate from Task #632).
+    if (data.purgerDisarmed) return null;
     // Errored most-recent tick takes precedence over the staleness
     // heuristic — a fresh error is more actionable than a stale
     // last-success timestamp, and we want admins to see the captured
@@ -14511,6 +14529,11 @@ export default function WebhookSubscriptions() {
               retention window are automatically nulled out to reclaim
               storage. Row metadata (status, timestamps, errors) is kept
               for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
+              Set <code>WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS</code> to{" "}
+              <code>0</code> to disarm the purger on a replica (useful
+              when one replica owns the prune cadence and the others
+              should stay quiet); the indicator below confirms the
+              disarm is in effect.
             </CardDescription>
           </div>
         </CardHeader>
@@ -14975,6 +14998,25 @@ export default function WebhookSubscriptions() {
               )}
             </div>
           ) : null}
+          {/* Task #651: distinct "purger disarmed" indicator for
+              WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS=0. Mirrors the
+              filter-rescue sub-card's treatment (Task #632). */}
+          {retentionQuery.data?.purgerDisarmed ? (
+            <div
+              className="mt-4 flex items-start gap-2 rounded-md border border-slate-300 bg-slate-50 p-3 text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+              data-testid="text-retention-disarmed"
+              role="status"
+            >
+              <Info className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>
+                Delivery-body purge is disarmed on this replica
+                (<code>WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS=0</code>).
+                No prune ticks will run here; another replica must
+                own the cadence. Unset the env var or set it to a
+                positive number of milliseconds to re-arm.
+              </span>
+            </div>
+          ) : null}
           {purgeStaleness ? (
             <div
               className={
@@ -15337,7 +15379,11 @@ export default function WebhookSubscriptions() {
               <code>WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS</code>{" "}
               and{" "}
               <code>WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS</code>{" "}
-              env vars.
+              env vars. Set the interval env var to <code>0</code> to{" "}
+              disarm the purger on a replica (useful when one replica
+              owns the prune cadence and the others should stay
+              quiet); the indicator below confirms the disarm is in
+              effect.
             </p>
             {sharedViewEventsRetentionQuery.isLoading ? (
               <p className="text-xs text-muted-foreground">
@@ -15453,6 +15499,27 @@ export default function WebhookSubscriptions() {
                     </div>
                   </div>
                 </div>
+                {/* Task #651: distinct "purger disarmed" indicator for
+                    WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=0.
+                    Mirrors the filter-rescue sub-card's treatment
+                    (Task #632). */}
+                {sharedViewEventsRetentionQuery.data?.purgerDisarmed ? (
+                  <div
+                    className="flex items-start gap-2 rounded-md border border-slate-300 bg-slate-50 p-3 text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                    data-testid="text-shared-view-events-disarmed"
+                    role="status"
+                  >
+                    <Info className="h-4 w-4 mt-0.5 shrink-0" />
+                    <span>
+                      Shared-view events purge is disarmed on this
+                      replica (<code>WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=0</code>).
+                      No prune ticks will run here; another replica
+                      must own the cadence. Unset the env var or set
+                      it to a positive number of milliseconds to
+                      re-arm.
+                    </span>
+                  </div>
+                ) : null}
                 {sharedViewEventsStaleness ? (
                   <div
                     className={

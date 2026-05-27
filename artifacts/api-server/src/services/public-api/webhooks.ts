@@ -3768,11 +3768,24 @@ export async function getDeliveryBodyPurgeHistory(
 // Resolve the configured purger interval the same way
 // `startWebhookDeliveryBodyPurger` does, so the stats endpoint can
 // expose it for the admin UI's "ran X ago" / staleness warning.
+//
+// Task #651 — explicit `0` disarms the purger on this replica
+// (matches the filter-rescue purger's semantics added in Task #632);
+// anything else invalid (negative, fractional <1, NaN, non-numeric)
+// falls back to the default so a typo can't silently disable the
+// purger. Mirrors `readFilterRescuePurgeIntervalMs`.
 export function readPurgeIntervalMs(): number {
-  const envIv = Number(process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"]);
-  return Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS;
+  const raw = process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
+  if (raw === undefined || raw === "") return DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS;
+  const envIv = Number(raw);
+  if (!Number.isFinite(envIv)) return DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS;
+  if (envIv === 0) return 0;
+  if (envIv < 1) return DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS;
+  return Math.floor(envIv);
+}
+
+export function isDeliveryBodyPurgerDisarmed(): boolean {
+  return readPurgeIntervalMs() === 0;
 }
 
 /**
@@ -3845,10 +3858,16 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   lastTickStatus: "ok" | "error" | null;
   lastTickAt: string | null;
   lastTickError: string | null;
+  // Task #651: true when WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS=0
+  // disarms the purger on this replica. Mirrors the filter-rescue
+  // retention payload (Task #632) so the admin UI can render the
+  // same "purger disarmed on this replica" indicator on this sub-card.
+  purgerDisarmed: boolean;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
   const purgeIntervalMs = readPurgeIntervalMs();
+  const purgerDisarmed = isDeliveryBodyPurgerDisarmed();
   // bytesHeld is computed on demand: SUM(octet_length(response_body))
   // + SUM(octet_length(response_headers::text)) across the org's
   // un-purged delivery rows. Gives admins a concrete read on how
@@ -4001,6 +4020,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     lastTickStatus,
     lastTickAt,
     lastTickError,
+    purgerDisarmed,
   };
 }
 
@@ -4098,13 +4118,24 @@ export async function getTopBytesHeldSubscriptions(
 }
 
 let purgeTimer: NodeJS.Timeout | null = null;
+/**
+ * Start a periodic prune of `webhook_deliveries` response bodies.
+ * Runs once an hour by default; override via
+ * `WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS`. Set that env var to `0`
+ * to disarm the purger on this replica (Task #651, mirrors the
+ * filter-rescue purger's semantics from Task #632). No-op if already
+ * running.
+ */
 export function startWebhookDeliveryBodyPurger(intervalMs?: number): void {
   if (purgeTimer) return;
-  const envIv = Number(process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"]);
-  const iv = intervalMs ?? (Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS);
+  const iv = intervalMs ?? readPurgeIntervalMs();
   const retentionDays = readRetentionDays();
+  if (iv <= 0) {
+    console.log(
+      "[Webhooks] delivery-body retention purger disarmed (WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS=0)",
+    );
+    return;
+  }
   purgeTimer = setInterval(() => {
     void purgeOldDeliveryBodies()
       .then((res) => {
