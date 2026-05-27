@@ -41,6 +41,8 @@ import {
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
   hardDeleteSubscription,
+  deleteSubscriptionWithUndo,
+  undoDeleteSubscription,
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, streamDeliveriesForSubscription,
@@ -2247,6 +2249,92 @@ router.patch(
       }
       res.status(400).json({ error: (e as Error).message });
     }
+  }
+);
+
+// Task #681 — row-delete with one-shot Undo affordance for the Active
+// Subscriptions table. Mirrors the saved-views chip-delete undo
+// route (Task #614): the DELETE stages a JSONB snapshot of the row
+// (url, secret, event_types, branch, original id, timestamps) under
+// a per-caller one-shot token and returns `undoToken`; the
+// companion POST replays the snapshot back into webhook_subscriptions
+// with the original id + secret intact so partners using the same
+// endpoint don't suddenly see a different signing secret.
+//
+// Registered BEFORE `/public-api/webhooks/:id` even though that
+// handler's `/^\d+$/` numeric guard would defer "subscriptions" /
+// "undo" to next() anyway — the explicit ordering is for clarity
+// and to keep the express route table robust against future
+// refactors that drop the numeric guard.
+router.delete(
+  "/public-api/webhooks/subscriptions/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    if (!/^\d+$/.test(String(req.params.id))) {
+      res.status(400).json({ error: "id_required" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const result = await deleteSubscriptionWithUndo(
+      orgIdOf(req), Number(req.params.id), scope, userId,
+    );
+    if (!result.ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({
+      ok: true,
+      undoToken: result.undoToken,
+      url: result.url,
+      pendingDeliveries: result.pendingDeliveries,
+    });
+  }
+);
+
+// Task #681 — companion to the DELETE above. Re-inserts the staged
+// subscription row (with its original id + secret) keyed by the
+// one-shot `token` the DELETE handed back. Per-user gate is
+// enforced server-side (token + JWT must agree on orgId+userId).
+// Failure-mode contract mirrors POST /saved-views/undo:
+//   - 410 undo_expired   → row existed for this admin but past expires_at
+//   - 410 undo_consumed  → no row matches the token at all
+//   - 410 undo_not_yours → row belongs to a different admin
+//   - 409 undo_url_taken → a fresh subscription with the same id was
+//                          minted in the gap (PK conflict on restore)
+//   - 409 undo_name_taken → reserved for future unique constraints on
+//                           the subscriptions table; never emitted
+//                           today but kept in the discriminated
+//                           contract so clients can handle it.
+router.post(
+  "/public-api/webhooks/subscriptions/undo",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const token = String((req.body as { token?: unknown })?.token ?? "").trim();
+    if (!token) {
+      res.status(400).json({ error: "token_required" });
+      return;
+    }
+    const result = await undoDeleteSubscription(orgIdOf(req), userId, token);
+    if (!result.ok) {
+      if (result.reason === "url_taken") {
+        res.status(409).json({ error: "undo_url_taken" });
+        return;
+      }
+      if (result.reason === "name_taken") {
+        res.status(409).json({ error: "undo_name_taken" });
+        return;
+      }
+      const errorCode =
+        result.reason === "expired" ? "undo_expired"
+        : result.reason === "not_yours" ? "undo_not_yours"
+        : "undo_consumed";
+      res.status(410).json({ error: errorCode });
+      return;
+    }
+    res.json({ ok: true, id: result.id, url: result.url });
   }
 );
 

@@ -689,6 +689,26 @@ export async function bootstrapWebhooks(): Promise<void> {
     -- compiled-in "feature off" default).
     ALTER TABLE webhook_purge_settings
       ADD COLUMN IF NOT EXISTS body_bytes_warn_override BIGINT;
+
+    -- Task #681 — short-lived staging table for the row-delete "Undo"
+    -- toast on the Active Subscriptions table. Mirrors
+    -- webhook_saved_view_undo_staging (Task #614): one row per
+    -- (admin, delete) pair, keyed by a one-shot opaque token, with a
+    -- JSONB snapshot of the deleted subscription (url, secret,
+    -- event_types, branch, original id, timestamps) so the undo can
+    -- re-INSERT with the original id and secret intact. Bounded by
+    -- SUBSCRIPTION_UNDO_WINDOW_MS — see opportunistic sweep inside
+    -- deleteSubscriptionWithUndo.
+    CREATE TABLE IF NOT EXISTS webhook_subscription_undo_staging (
+      token        TEXT PRIMARY KEY,
+      org_id       INTEGER NOT NULL,
+      user_id      INTEGER NOT NULL,
+      payload      JSONB   NOT NULL,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at   TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS webhook_subscription_undo_staging_expires_idx
+      ON webhook_subscription_undo_staging (expires_at);
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -1780,6 +1800,375 @@ export async function hardDeleteSubscription(
     actorUserId: actorUserId ?? null,
   }).catch((e) => console.error("[Webhooks] subscription push (purged) failed:", e));
   return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Task #681 — row-delete "Undo" toast for the Active Subscriptions
+// table. Mirrors the saved-views chip-delete undo flow (Task #614):
+// DELETE stages a JSONB snapshot of the row (url, secret, event_types,
+// branch, original id, timestamps, created_by) under a one-shot
+// `undoToken` keyed to the caller, and the companion POST replays
+// that snapshot back into webhook_subscriptions with the original id
+// + secret intact so partners using the same endpoint don't suddenly
+// see a different signing secret. Deliveries cascade on hard-delete
+// and aren't recovered — the `pendingDeliveries` count in the
+// response is informational (the toast can mention "N pending
+// deliveries were dropped") rather than something the undo replays.
+
+export const SUBSCRIPTION_UNDO_WINDOW_MS = 12_000;
+
+function generateSubscriptionUndoToken(): string {
+  return randomBytes(18).toString("base64url");
+}
+
+function toIsoForSubscriptionUndo(v: unknown): string | null {
+  if (v == null) return null;
+  if (v instanceof Date) return v.toISOString();
+  const d = new Date(v as string);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
+interface SubscriptionUndoSnapshot {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  url: string;
+  secret: string;
+  eventTypes: string[];
+  active: boolean;
+  createdAt: string | null;
+  createdBy: number | null;
+}
+
+export interface DeleteSubscriptionWithUndoResult {
+  ok: boolean;
+  undoToken: string | null;
+  url: string | null;
+  pendingDeliveries: number;
+}
+
+/**
+ * Hard-delete a subscription and stage a one-shot undo token so the
+ * row (with its original id + secret) can be restored within
+ * SUBSCRIPTION_UNDO_WINDOW_MS. Mirrors the route+service contract of
+ * `deleteSavedView` (Task #614). Refuses to act when the row is out
+ * of branch scope or doesn't exist (returns `ok: false`).
+ *
+ * Unlike `hardDeleteSubscription`, this path does NOT require the
+ * row to already be soft-deleted (`active=false`) — the undo
+ * affordance replaces the two-step disable+purge with a single
+ * fat-finger-safe delete. webhook_deliveries cascade on the DELETE;
+ * `pendingDeliveries` reports the count of un-delivered rows that
+ * went with it so the toast can be honest about what was dropped.
+ */
+export async function deleteSubscriptionWithUndo(
+  orgId: number,
+  id: number,
+  branchScope: number[] | null | undefined,
+  callerUserId: number,
+): Promise<DeleteSubscriptionWithUndoResult> {
+  await bootstrapWebhooks();
+  return await db.transaction(async (tx) => {
+    // Pending deliveries count is captured BEFORE the cascade DELETE
+    // wipes them, so the toast can report "N pending deliveries
+    // were dropped" — informational only; the undo does not replay
+    // deliveries.
+    const pendingRes = await tx.execute(sql`
+      SELECT COUNT(*)::int AS n
+      FROM webhook_deliveries
+      WHERE subscription_id = ${id}
+        AND status IN ('pending', 'failed')
+    `);
+    const pendingDeliveries = Number(
+      (pendingRes as unknown as { rows: Array<{ n: number }> }).rows[0]?.n ?? 0,
+    );
+
+    let row:
+      | {
+          id: number;
+          org_id: number;
+          branch_id: number | null;
+          url: string;
+          secret: string;
+          event_types: string[];
+          active: boolean;
+          created_at: unknown;
+          created_by: number | null;
+        }
+      | undefined;
+    if (branchScope === undefined || branchScope === null) {
+      const r = await tx.execute(sql`
+        DELETE FROM webhook_subscriptions
+        WHERE id = ${id} AND org_id = ${orgId}
+        RETURNING id, org_id, branch_id, url, secret, event_types,
+                  active, created_at, created_by
+      `);
+      row = (
+        r as unknown as { rows: Array<NonNullable<typeof row>> }
+      ).rows[0];
+    } else {
+      if (branchScope.length === 0) {
+        return {
+          ok: false,
+          undoToken: null,
+          url: null,
+          pendingDeliveries: 0,
+        };
+      }
+      const ids = branchScope
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (ids.length === 0) {
+        return {
+          ok: false,
+          undoToken: null,
+          url: null,
+          pendingDeliveries: 0,
+        };
+      }
+      const arrLit = `{${ids.join(",")}}`;
+      const r = await tx.execute(sql`
+        DELETE FROM webhook_subscriptions
+        WHERE id = ${id} AND org_id = ${orgId}
+          AND branch_id = ANY(${arrLit}::int[])
+        RETURNING id, org_id, branch_id, url, secret, event_types,
+                  active, created_at, created_by
+      `);
+      row = (
+        r as unknown as { rows: Array<NonNullable<typeof row>> }
+      ).rows[0];
+    }
+    if (!row) {
+      return { ok: false, undoToken: null, url: null, pendingDeliveries: 0 };
+    }
+
+    // Opportunistic sweep — same cheap pattern as deleteSavedView, keeps
+    // the staging table bounded without a dedicated background job.
+    await tx.execute(sql`
+      DELETE FROM webhook_subscription_undo_staging WHERE expires_at <= NOW()
+    `);
+
+    const undoToken = generateSubscriptionUndoToken();
+    const payload: SubscriptionUndoSnapshot = {
+      id: Number(row.id),
+      orgId: Number(row.org_id),
+      branchId: row.branch_id == null ? null : Number(row.branch_id),
+      url: row.url,
+      secret: row.secret,
+      eventTypes: Array.isArray(row.event_types) ? row.event_types : [],
+      active: row.active,
+      createdAt: toIsoForSubscriptionUndo(row.created_at),
+      createdBy: row.created_by == null ? null : Number(row.created_by),
+    };
+    await tx.execute(sql`
+      INSERT INTO webhook_subscription_undo_staging
+        (token, org_id, user_id, payload, expires_at)
+      VALUES
+        (${undoToken}, ${orgId}, ${callerUserId},
+         ${JSON.stringify(payload)}::jsonb,
+         NOW() + (${SUBSCRIPTION_UNDO_WINDOW_MS} || ' milliseconds')::interval)
+    `);
+
+    // Best-effort realtime push so peer admins on the Subscriptions
+    // page see the row vanish in real time, matching the existing
+    // hardDeleteSubscription contract. Outside the transaction would
+    // be cleaner but the saved-views path also pushes inside the
+    // critical section and the channel handler is fire-and-forget.
+    await emitWebhookSubscriptionChange({
+      orgId,
+      subscriptionId: Number(row.id),
+      branchId: row.branch_id,
+      url: row.url,
+      action: "purged",
+      actorUserId: callerUserId,
+    }).catch((e) =>
+      console.error("[Webhooks] subscription push (purged+undo) failed:", e),
+    );
+
+    return {
+      ok: true,
+      undoToken,
+      url: row.url,
+      pendingDeliveries,
+    };
+  });
+}
+
+export interface UndoDeleteSubscriptionSuccess {
+  ok: true;
+  id: number;
+  url: string;
+}
+export type UndoDeleteSubscriptionFailureReason =
+  | "expired"
+  | "consumed"
+  | "not_yours"
+  | "name_taken"
+  | "url_taken";
+export interface UndoDeleteSubscriptionFailure {
+  ok: false;
+  reason: UndoDeleteSubscriptionFailureReason;
+}
+export type UndoDeleteSubscriptionResult =
+  | UndoDeleteSubscriptionSuccess
+  | UndoDeleteSubscriptionFailure;
+
+/**
+ * Replay a staged subscription delete: re-INSERT the row with its
+ * original id + secret so partners using the same endpoint don't
+ * suddenly see a different signing secret on the next event.
+ * Mirrors `undoDeleteSavedView` (Task #614) — probe first, then
+ * claim-and-restore inside a transaction. Returns one of:
+ *
+ *   - { ok:true, id, url }                   row restored
+ *   - { ok:false, reason: "expired" }        staging row aged out
+ *   - { ok:false, reason: "consumed" }       token unknown / already used
+ *   - { ok:false, reason: "not_yours" }      token belongs to another admin
+ *   - { ok:false, reason: "url_taken" }      a fresh subscription with the
+ *                                            SAME id was created in the
+ *                                            gap; the PK conflict makes
+ *                                            the restore impossible
+ *                                            without clobbering it.
+ *   - { ok:false, reason: "name_taken" }     reserved for future unique-
+ *                                            constraint additions on the
+ *                                            subscriptions table so the
+ *                                            failure-mode contract lines
+ *                                            up with the saved-views one.
+ */
+export async function undoDeleteSubscription(
+  orgId: number,
+  callerUserId: number,
+  token: string,
+): Promise<UndoDeleteSubscriptionResult> {
+  await bootstrapWebhooks();
+  const probe = await db.execute(sql`
+    SELECT org_id, user_id, payload, expires_at <= NOW() AS is_expired
+    FROM webhook_subscription_undo_staging
+    WHERE token = ${token}
+    LIMIT 1
+  `);
+  const probeRow = (
+    probe as unknown as {
+      rows: Array<{
+        org_id: number;
+        user_id: number;
+        payload: unknown;
+        is_expired: boolean;
+      }>;
+    }
+  ).rows[0];
+  if (!probeRow) return { ok: false, reason: "consumed" };
+  if (probeRow.org_id !== orgId || probeRow.user_id !== callerUserId) {
+    return { ok: false, reason: "not_yours" };
+  }
+  if (probeRow.is_expired) return { ok: false, reason: "expired" };
+
+  const snapshot = probeRow.payload as SubscriptionUndoSnapshot;
+  let restored: { id: number; url: string } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const claim = await tx.execute(sql`
+        DELETE FROM webhook_subscription_undo_staging
+        WHERE token = ${token}
+          AND org_id = ${orgId}
+          AND user_id = ${callerUserId}
+          AND expires_at > NOW()
+        RETURNING token
+      `);
+      const claimed =
+        (claim as unknown as { rows: unknown[] }).rows.length > 0;
+      if (!claimed) {
+        const err = new Error("undo_consumed_race") as Error & {
+          undoSentinel?: string;
+        };
+        err.undoSentinel = "consumed";
+        throw err;
+      }
+      // Re-INSERT with the ORIGINAL id so partners replaying signed
+      // deliveries against this subscription continue to see the
+      // same id (and same secret). event_types is preserved as-is.
+      const ins = await tx.execute(sql`
+        INSERT INTO webhook_subscriptions
+          (id, org_id, branch_id, url, secret, event_types, active,
+           created_at, created_by)
+        VALUES
+          (${snapshot.id}, ${snapshot.orgId}, ${snapshot.branchId},
+           ${snapshot.url}, ${snapshot.secret},
+           ${snapshot.eventTypes}::text[],
+           ${snapshot.active},
+           COALESCE(${snapshot.createdAt}::timestamptz, NOW()),
+           ${snapshot.createdBy})
+        RETURNING id, url
+      `);
+      const insRow = (
+        ins as unknown as { rows: Array<{ id: number; url: string }> }
+      ).rows[0];
+      restored = insRow
+        ? { id: Number(insRow.id), url: insRow.url }
+        : null;
+      // Keep the BIGSERIAL sequence ahead of the restored id so a
+      // future createSubscription doesn't try to mint the same id
+      // and PK-conflict. setval(..., MAX(id), true) is a no-op when
+      // the sequence is already ahead.
+      await tx.execute(sql`
+        SELECT setval(
+          pg_get_serial_sequence('webhook_subscriptions', 'id'),
+          GREATEST(
+            (SELECT COALESCE(MAX(id), 0) FROM webhook_subscriptions),
+            1
+          ),
+          true
+        )
+      `);
+    });
+  } catch (e: unknown) {
+    const sentinel = (e as { undoSentinel?: string }).undoSentinel;
+    if (sentinel === "consumed") return { ok: false, reason: "consumed" };
+    const err = e as { code?: string; cause?: { code?: string } };
+    const code = err.code ?? err.cause?.code;
+    // 23505 = unique_violation. The only unique constraint on
+    // webhook_subscriptions today is the PK on id, so a conflict
+    // here means a row with the original id was minted in the
+    // gap. Surface as `url_taken` (the partner-visible
+    // consequence) rather than `name_taken`, since these rows are
+    // keyed by url for admins.
+    if (code === "23505") return { ok: false, reason: "url_taken" };
+    throw e;
+  }
+  if (!restored) return { ok: false, reason: "consumed" };
+
+  // Emit a "created" SSE frame so peer admins' tables reflect the
+  // restored row in real time, matching the createSubscription
+  // realtime contract.
+  await emitWebhookSubscriptionChange({
+    orgId,
+    subscriptionId: (restored as { id: number; url: string }).id,
+    branchId: snapshot.branchId,
+    url: (restored as { id: number; url: string }).url,
+    action: "created",
+    actorUserId: callerUserId,
+  }).catch((e) =>
+    console.error("[Webhooks] subscription push (undo restore) failed:", e),
+  );
+
+  return {
+    ok: true,
+    id: (restored as { id: number; url: string }).id,
+    url: (restored as { id: number; url: string }).url,
+  };
+}
+
+/**
+ * Test-only hook for forcing the subscription-undo window closed
+ * without sleeping SUBSCRIPTION_UNDO_WINDOW_MS. Mirrors
+ * `_expireAllSavedViewUndoEntriesForTest`.
+ */
+export async function _expireAllSubscriptionUndoEntriesForTest(): Promise<void> {
+  await bootstrapWebhooks();
+  await db.execute(sql`
+    UPDATE webhook_subscription_undo_staging
+    SET expires_at = NOW() - interval '1 second'
+  `);
 }
 
 /**

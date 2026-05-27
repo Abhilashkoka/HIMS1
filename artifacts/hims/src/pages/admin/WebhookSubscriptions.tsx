@@ -11723,6 +11723,114 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to remove", description: e.message, variant: "destructive" }),
   });
 
+  // Task #681 — companion to `deleteSubMut` below: replays the
+  // one-shot undo token returned by DELETE /webhooks/subscriptions/:id
+  // so a fat-fingered row delete can be recovered within the
+  // visible "Undo (Ns) → Expired" window. Failure-mode mapping
+  // (410 expired/consumed/not_yours, 409 url_taken/name_taken)
+  // lines up with the server's discriminated error contract for
+  // POST /public-api/webhooks/subscriptions/undo.
+  const undoDeleteSubMut = useMutation({
+    mutationFn: (undoToken: string) =>
+      jsonFetch<{ ok: true; id: number; url: string }>(
+        "/public-api/webhooks/subscriptions/undo",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: undoToken }),
+        },
+      ),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      toast({
+        title: "Subscription restored",
+        description: `Brought back ${data.url}.`,
+      });
+    },
+    onError: (e: Error) => {
+      let description = e.message;
+      if (e.message === "undo_expired") {
+        description =
+          "The undo window has expired — that subscription is gone for good.";
+      } else if (e.message === "undo_consumed") {
+        description =
+          "That undo has already been used (or the link is no longer valid).";
+      } else if (e.message === "undo_not_yours") {
+        description =
+          "That undo link belongs to a different admin and can't be used from this account.";
+      } else if (
+        e.message === "undo_url_taken" ||
+        e.message === "undo_name_taken"
+      ) {
+        description =
+          "A new subscription has already claimed the slot — rename or remove it first if you still want the original back.";
+      }
+      toast({
+        title: "Couldn't undo the delete",
+        description,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #681 — hard-deletes the row AND stages a one-shot undo
+  // token so the just-deleted subscription (url, secret,
+  // event_types, branch) can be restored from the toast within the
+  // SUBSCRIPTION_UNDO_WINDOW_MS recovery window. Replaces the older
+  // soft-delete (`remove`) flow at the row's Trash icon: that flow
+  // left rows in an awkward "Disabled" half-state that admins then
+  // had to either reactivate or explicitly purge. The new flow is
+  // a single fat-finger-safe delete that mirrors the saved-views
+  // chip-delete + Default-view-history-clear undo affordances
+  // already on this page.
+  const deleteSubMut = useMutation({
+    mutationFn: (id: number) =>
+      jsonFetch<{
+        ok: true;
+        undoToken: string | null;
+        url: string | null;
+        pendingDeliveries: number;
+      }>(`/public-api/webhooks/subscriptions/${id}`, { method: "DELETE" }),
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      const pending = Number(data.pendingDeliveries ?? 0);
+      const description =
+        pending > 0
+          ? `${pending} pending ${
+              pending === 1 ? "delivery was" : "deliveries were"
+            } dropped. Undo restores the subscription with its original signing secret.`
+          : "Undo restores the subscription with its original signing secret.";
+      if (data.undoToken) {
+        const undoToken = data.undoToken;
+        const t = toast({
+          title: "Subscription removed",
+          description,
+          action: (
+            <UndoCountdownAction
+              seconds={UNDO_COUNTDOWN_SECONDS}
+              dismissMs={UNDO_TOAST_DISMISS_MS}
+              altText={`Undo deleting the subscription ${data.url ?? ""}`}
+              onUndo={() => {
+                t.dismiss();
+                undoDeleteSubMut.mutate(undoToken);
+              }}
+              onDismiss={() => t.dismiss()}
+              testId="button-undo-delete-webhook-subscription"
+            />
+          ),
+        });
+      } else {
+        toast({ title: "Subscription removed", description });
+      }
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Failed to remove",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+
   // Task #476 — flip a soft-deleted (disabled) subscription back on
   // without forcing the admin to recreate it (which would mint a new
   // id + secret and orphan the existing delivery history). The server
@@ -19583,8 +19691,11 @@ export default function WebhookSubscriptions() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => remove.mutate(s.id)}
-                                disabled={remove.isPending}
+                                onClick={() => deleteSubMut.mutate(s.id)}
+                                disabled={
+                                  deleteSubMut.isPending
+                                  && deleteSubMut.variables === s.id
+                                }
                                 data-testid={`button-delete-webhook-${s.id}`}
                               >
                                 <Trash2 className="h-4 w-4" />
