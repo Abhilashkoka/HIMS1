@@ -20219,14 +20219,70 @@ export default function WebhookSubscriptions() {
             </div>
           )}
           {!auditHistoryQuery.isLoading && combinedAuditEvents.length === 0 && !auditHistoryQuery.isError && (
-            <div
-              className="text-sm text-muted-foreground"
-              data-testid="text-shared-view-history-empty"
-            >
-              {hasAnyHistoryFilter
-                ? "No matching changes. Try clearing a filter to broaden the list."
-                : "When teammates edit or delete a shared view, the change will appear here."}
-            </div>
+            (() => {
+              // Task #667 — when the empty state is caused by filters
+              // (including a server-persisted date range carried over
+              // from a previous session, Task #603), surface the
+              // active filter values inline so admins can tell
+              // "nothing happened" apart from "your filters hide
+              // everything", and offer a Clear filters affordance
+              // right here instead of forcing a trip back up to the
+              // filter card header.
+              if (!hasAnyHistoryFilter) {
+                return (
+                  <div
+                    className="text-sm text-muted-foreground"
+                    data-testid="text-shared-view-history-empty"
+                  >
+                    When teammates edit or delete a shared view, the change will appear here.
+                  </div>
+                );
+              }
+              const parts: string[] = [];
+              const from = activeHistoryFilters.from;
+              const to = activeHistoryFilters.to;
+              if (from && to) parts.push(`between ${from} and ${to}`);
+              else if (from) parts.push(`on or after ${from}`);
+              else if (to) parts.push(`on or before ${to}`);
+              if (activeHistoryFilters.actorUserId !== null) {
+                const actor = historyActorsQuery.data?.actors.find(
+                  (a) => a.actorUserId === activeHistoryFilters.actorUserId,
+                );
+                const actorLabel = actor?.actorName?.trim()
+                  || `User #${activeHistoryFilters.actorUserId}`;
+                parts.push(`by ${actorLabel}`);
+              }
+              if (activeHistoryFilters.viewName.length > 0) {
+                parts.push(`for view "${activeHistoryFilters.viewName}"`);
+              }
+              if (activeHistoryFilters.action !== "all") {
+                parts.push(
+                  activeHistoryFilters.action === "updated"
+                    ? "limited to edits"
+                    : "limited to deletions",
+                );
+              }
+              const summary = parts.length > 0 ? ` ${parts.join(", ")}` : "";
+              return (
+                <div
+                  className="text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1"
+                  data-testid="text-shared-view-history-empty"
+                >
+                  <span data-testid="text-shared-view-history-empty-summary">
+                    No changes{summary}.
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto p-0 text-sm"
+                    onClick={clearHistoryFilters}
+                    data-testid="button-shared-view-history-empty-clear-filters"
+                  >
+                    Clear filters
+                  </Button>
+                </div>
+              );
+            })()
           )}
           {combinedAuditEvents.length > 0 && (
             <ul
