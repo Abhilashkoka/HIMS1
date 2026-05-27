@@ -94,6 +94,10 @@ interface RecentErrorsPayload {
   last15mCount: number;
   windowShortMs: number;
   windowLongMs: number;
+  // Task #661 — per-minute 5xx counts over the long window, oldest
+  // first. Length is fixed (15) so the sparkline x-axis is stable.
+  perMinuteBuckets: number[];
+  bucketSizeMs: number;
   alertThreshold: number;
   observedSinceMs: number;
   capacityReached: boolean;
@@ -690,6 +694,19 @@ export default function SystemStatus() {
           )}
           {recentErrors && (
             <div className="space-y-3" data-testid="recent-errors-body">
+              <RecentErrorsSparkline
+                buckets={
+                  Array.isArray(recentErrors.perMinuteBuckets)
+                    ? recentErrors.perMinuteBuckets
+                    : new Array(15).fill(0)
+                }
+                bucketSizeMs={
+                  typeof recentErrors.bucketSizeMs === "number" && recentErrors.bucketSizeMs > 0
+                    ? recentErrors.bucketSizeMs
+                    : 60_000
+                }
+                exceeded={isErrorBudgetExceeded}
+              />
               <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
                 <div data-testid="recent-errors-short">
                   <div className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -778,6 +795,97 @@ export default function SystemStatus() {
         Other replicas in a multi-replica deployment may report different
         uptime, version, or dependency status.
       </p>
+    </div>
+  );
+}
+
+// Task #661 — tiny inline sparkline of per-minute 5xx counts so an
+// admin watching the System Status card during an incident can tell
+// at a glance whether errors are rising, holding steady, or
+// recovering. Renders with raw SVG (mirrors the LateTrendSparkline
+// pattern used elsewhere) to avoid pulling Recharts into this
+// admin-only page just for a 15-point line. Buckets are oldest →
+// newest; the rightmost dot is the in-progress current minute.
+function RecentErrorsSparkline({
+  buckets,
+  bucketSizeMs,
+  exceeded,
+}: {
+  buckets: number[];
+  bucketSizeMs: number;
+  exceeded: boolean;
+}) {
+  const total = buckets.reduce((a, b) => a + b, 0);
+  const max = Math.max(1, ...buckets);
+  const W = 180;
+  const H = 28;
+  const n = buckets.length;
+  const stepX = n > 1 ? W / (n - 1) : W;
+  const minutes = Math.max(1, Math.round(bucketSizeMs / 60_000) * n);
+  const points = buckets
+    .map((v, i) => {
+      const x = i * stepX;
+      const y = H - (v / max) * H;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const colorClass = exceeded ? "text-destructive" : "text-muted-foreground";
+  return (
+    <div
+      className="flex items-center gap-3"
+      data-testid="recent-errors-sparkline"
+    >
+      <span className="text-xs uppercase tracking-wide text-muted-foreground">
+        Last {minutes}m
+      </span>
+      {total === 0 ? (
+        <span
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-errors-sparkline-empty"
+        >
+          No 5xx in this window.
+        </span>
+      ) : (
+        <svg
+          width={W}
+          height={H}
+          viewBox={`0 0 ${W} ${H}`}
+          role="img"
+          aria-label={`5xx errors per minute over the last ${minutes} minutes; ${total} total.`}
+          data-testid="svg-recent-errors-sparkline"
+          className={`overflow-visible ${colorClass}`}
+        >
+          <polyline
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            points={points}
+          />
+          {buckets.map((v, i) => {
+            const x = i * stepX;
+            const y = H - (v / max) * H;
+            return (
+              <circle
+                key={i}
+                cx={x}
+                cy={y}
+                r={v > 0 ? 2 : 1.2}
+                fill="currentColor"
+                opacity={v > 0 ? 1 : 0.4}
+                data-testid={`dot-recent-errors-sparkline-${i}`}
+                data-bucket-count={v}
+              >
+                <title>
+                  {(n - 1 - i) === 0
+                    ? "Current minute"
+                    : `${n - 1 - i} min ago`}
+                  : {v} 5xx
+                </title>
+              </circle>
+            );
+          })}
+        </svg>
+      )}
     </div>
   );
 }

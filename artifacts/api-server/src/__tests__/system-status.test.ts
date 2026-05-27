@@ -650,14 +650,19 @@ describe("Task #608: in-memory recent 5xx tracker", () => {
     const out = getRecentErrorCounts();
     expect(Object.keys(out).sort()).toEqual([
       "alertThreshold",
+      "bucketSizeMs",
       "capacityReached",
       "last15mCount",
       "last5mCount",
       "observedSinceMs",
+      "perMinuteBuckets",
       "replicaId",
       "windowLongMs",
       "windowShortMs",
     ]);
+    expect(out.bucketSizeMs).toBe(60 * 1000);
+    expect(out.perMinuteBuckets).toHaveLength(15);
+    expect(out.perMinuteBuckets.every((n) => n === 0)).toBe(true);
     expect(out.windowShortMs).toBe(5 * 60 * 1000);
     expect(out.windowLongMs).toBe(15 * 60 * 1000);
     expect(out.last5mCount).toBe(0);
@@ -699,6 +704,29 @@ describe("Task #608: in-memory recent 5xx tracker", () => {
     const out = getRecentErrorCounts(now);
     expect(out.last5mCount).toBe(1);
     expect(out.last15mCount).toBe(2);
+  });
+
+  it("Task #661: per-minute histogram bucketizes samples within the 15 min window", () => {
+    const now = 1_700_000_000_000;
+    // bucket index = floor((t - (now - 15*60s)) / 60s) = 15 - X for
+    // a sample X whole minutes ago, so X=14 → bucket 1, X=5 → bucket
+    // 10, X=1 → bucket 14, and sub-minute samples also land in
+    // bucket 14 (clamped). Samples >= 15 min ago are pruned.
+    recordServerError(now - 20 * 60 * 1000);     // pruned from buffer
+    recordServerError(now - 14 * 60 * 1000 - 1); // bucket 0 (just past 14m)
+    recordServerError(now - 14 * 60 * 1000);     // bucket 1
+    recordServerError(now - 5 * 60 * 1000);      // bucket 10
+    recordServerError(now - 1 * 60 * 1000);      // bucket 14
+    recordServerError(now - 500);                // bucket 14 (in-progress)
+
+    const out = getRecentErrorCounts(now);
+    expect(out.perMinuteBuckets).toHaveLength(15);
+    expect(out.perMinuteBuckets[0]).toBe(1);
+    expect(out.perMinuteBuckets[1]).toBe(1);
+    expect(out.perMinuteBuckets[10]).toBe(1);
+    expect(out.perMinuteBuckets[14]).toBe(2);
+    const sum = out.perMinuteBuckets.reduce((a, b) => a + b, 0);
+    expect(sum).toBe(out.last15mCount);
   });
 
   it("respects API_RECENT_ERRORS_ALERT_THRESHOLD env override and falls back when malformed", () => {
@@ -773,10 +801,12 @@ describe("Task #608: GET /public-api/system/recent-errors", () => {
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual([
       "alertThreshold",
+      "bucketSizeMs",
       "capacityReached",
       "last15mCount",
       "last5mCount",
       "observedSinceMs",
+      "perMinuteBuckets",
       "replicaId",
       "windowLongMs",
       "windowShortMs",
@@ -786,6 +816,9 @@ describe("Task #608: GET /public-api/system/recent-errors", () => {
     expect(typeof res.body.alertThreshold).toBe("number");
     expect(typeof res.body.capacityReached).toBe("boolean");
     expect(typeof res.body.observedSinceMs).toBe("number");
+    expect(typeof res.body.bucketSizeMs).toBe("number");
+    expect(Array.isArray(res.body.perMinuteBuckets)).toBe(true);
+    expect(res.body.perMinuteBuckets).toHaveLength(15);
   });
 
   it("reflects directly recorded 5xx samples in the response counts", async () => {
