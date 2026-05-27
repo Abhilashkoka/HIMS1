@@ -3340,14 +3340,12 @@ function SharedViewEventsPurgeDiagnostics() {
   );
 }
 
-// Task #912 — same wrapper as `SharedViewEventsPurgeDiagnostics` above
-// but pointed at the filter dead-end events purger's history endpoint.
-// The filter-rescue purger has no per-tick history table (Task #538
-// keeps only the singleton state row), so the dialog's `runs` array
-// is at most a single synthesized entry derived from
-// `webhook_filter_rescue_purge_state`. The description prefix calls
-// that out so admins aren't surprised when only the most recent tick
-// is listed. Distinct testid scope (`filter-rescue-purge`) keeps all
+// Task #912 / Task #688 — same wrapper as `SharedViewEventsPurgeDiagnostics`
+// above but pointed at the filter dead-end events purger's history
+// endpoint. Task #688 added `webhook_filter_rescue_purge_history` so
+// the dialog now lists every recent tick (success and failure) up to
+// the 200-row rolling cap — same shape as the other two purger
+// dialogs. Distinct testid scope (`filter-rescue-purge`) keeps all
 // three purger dialogs' testids disjoint when they happen to render
 // side-by-side — see the parallel WebhookSubscriptions.test.tsx
 // coverage that pins exactly that.
@@ -13937,6 +13935,66 @@ export default function WebhookSubscriptions() {
     [sharedViewEventsPurgeChartData],
   );
 
+  // Task #688 — recent prune ticks for the filter-rescue purger.
+  // Mirrors `sharedViewEventsPurgeHistoryQuery` so the filter-rescue
+  // sub-card can render the same multi-tick trend chart and admins
+  // can spot a flaky purger (succeeds, fails, succeeds, fails over
+  // a week) instead of relying on the single "last tick" snapshot
+  // above. Org/super admins only; matches the route's role gate.
+  // The filter-rescue DELETE is unbounded so `batchCap` is always 0
+  // and the near-cap highlight collapses to a no-op (kept for shape
+  // parity with the other two charts).
+  const filterRescuePurgeHistoryQuery = useQuery<{
+    runs: Array<{
+      ranAt: string;
+      cleared: number;
+      durationMs: number;
+      status: "ok" | "error";
+      error: string | null;
+    }>;
+    cap: number;
+    batchCap: number;
+  }>({
+    queryKey: ["public-api-filter-rescue-purge-history"],
+    queryFn: () =>
+      jsonFetch("/public-api/webhooks/filter-rescue/purge-history?limit=60"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Same shape transform as `sharedViewEventsPurgeChartData` so the
+  // same Recharts ComposedChart renders the filter-rescue trend
+  // without duplicating the JSX. batchCap is always 0 here (the
+  // DELETE is unbounded), which sets nearCapThreshold to Infinity so
+  // no bar ever lights up amber.
+  const filterRescuePurgeChartData = useMemo(() => {
+    const runs = filterRescuePurgeHistoryQuery.data?.runs ?? [];
+    const batchCap = filterRescuePurgeHistoryQuery.data?.batchCap ?? 0;
+    const nearCapThreshold = batchCap > 0 ? Math.floor(batchCap * 0.9) : Infinity;
+    return runs
+      .slice()
+      .reverse()
+      .map((r) => ({
+        ranAt: r.ranAt,
+        label: new Date(r.ranAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        cleared: r.cleared,
+        durationMs: r.durationMs,
+        nearCap: r.cleared >= nearCapThreshold,
+        status: r.status,
+        error: r.error,
+      }));
+  }, [filterRescuePurgeHistoryQuery.data]);
+
+  const filterRescuePurgeErrorCount = useMemo(
+    () => filterRescuePurgeChartData.filter((d) => d.status === "error").length,
+    [filterRescuePurgeChartData],
+  );
+
   // Task #506: 24h purger activity summary card. Backed by the same
   // `collectPurgerActivity` helper the daily email digest uses so the
   // card and the email can never disagree. Org/super admins only — the
@@ -16152,6 +16210,163 @@ export default function WebhookSubscriptions() {
                   acknowledgePurgerAlertMutation.isPending
                 }
               />
+            ) : null}
+            {/*
+              Task #688 — multi-tick trend chart for the filter-rescue
+              purger. Mirrors the shared-view-events card's chart so
+              admins can spot a flaky purger (succeeds, fails,
+              succeeds, fails over a week) instead of relying on the
+              single "last tick" snapshot above. Org/super admins only;
+              the filter-rescue DELETE has no per-tick batch cap so
+              the near-cap badge never fires (kept for shape parity).
+            */}
+            {isOrgAdmin ? (
+              <div
+                className="space-y-3 pt-2"
+                data-testid="block-filter-rescue-purge-history"
+              >
+                <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
+                </div>
+                {filterRescuePurgeHistoryQuery.isLoading ? (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-testid="text-filter-rescue-purge-history-loading"
+                  >
+                    Loading prune history...
+                  </p>
+                ) : filterRescuePurgeHistoryQuery.isError ? (
+                  <p
+                    className="text-sm text-destructive"
+                    data-testid="text-filter-rescue-purge-history-error"
+                  >
+                    Failed to load filter dead-end prune history.
+                  </p>
+                ) : filterRescuePurgeChartData.length === 0 ? (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-testid="text-filter-rescue-purge-history-empty"
+                  >
+                    No prune ticks have run yet — the chart will populate once the background prune runs at least once.
+                  </p>
+                ) : (
+                  <>
+                    {filterRescuePurgeErrorCount > 0 ? (
+                      <div
+                        className="text-xs rounded-md border border-red-300 bg-red-50 text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200 px-3 py-2 flex items-start gap-2"
+                        data-testid="alert-filter-rescue-purge-errors"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                        <span>
+                          <strong>{filterRescuePurgeErrorCount}</strong> of the last{" "}
+                          {filterRescuePurgeChartData.length} ticks failed. Red bars below mark the failed runs; hover for the captured error.
+                        </span>
+                      </div>
+                    ) : null}
+                    <div
+                      className="h-56 w-full"
+                      data-testid="chart-filter-rescue-purge-history"
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart
+                          data={filterRescuePurgeChartData}
+                          margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fontSize: 10 }}
+                            interval="preserveStartEnd"
+                            minTickGap={32}
+                          />
+                          <YAxis
+                            yAxisId="left"
+                            tick={{ fontSize: 10 }}
+                            allowDecimals={false}
+                            label={{
+                              value: "Cleared",
+                              angle: -90,
+                              position: "insideLeft",
+                              style: { fontSize: 10 },
+                            }}
+                          />
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            tick={{ fontSize: 10 }}
+                            label={{
+                              value: "ms",
+                              angle: 90,
+                              position: "insideRight",
+                              style: { fontSize: 10 },
+                            }}
+                          />
+                          <Tooltip
+                            formatter={(value: number, name: string) => {
+                              if (name === "Duration (ms)") return [`${value.toLocaleString()} ms`, name];
+                              return [value.toLocaleString(), name];
+                            }}
+                            content={({ active, payload, label }) => {
+                              if (!active || !payload || payload.length === 0) return null;
+                              const row = payload[0]?.payload as
+                                | (typeof filterRescuePurgeChartData)[number]
+                                | undefined;
+                              if (!row) return null;
+                              return (
+                                <div className="rounded-md border bg-popover text-popover-foreground px-3 py-2 text-xs shadow-md">
+                                  <div className="font-medium">{label}</div>
+                                  <div>Rows cleared: {row.cleared.toLocaleString()}</div>
+                                  <div>Duration: {row.durationMs.toLocaleString()} ms</div>
+                                  {row.status === "error" ? (
+                                    <div className="mt-1 text-red-600 dark:text-red-300">
+                                      Failed{row.error ? `: ${row.error}` : ""}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Bar
+                            yAxisId="left"
+                            dataKey="cleared"
+                            name="Rows cleared"
+                            fill="#3b82f6"
+                            minPointSize={(_value, index) => {
+                              const entry = filterRescuePurgeChartData[index];
+                              return entry?.status === "error" ? 4 : 0;
+                            }}
+                          >
+                            {filterRescuePurgeChartData.map((entry, idx) => (
+                              <Cell
+                                key={idx}
+                                fill={
+                                  entry.status === "error"
+                                    ? "#ef4444"
+                                    : entry.nearCap
+                                    ? "#f59e0b"
+                                    : "#3b82f6"
+                                }
+                                data-testid={`bar-filter-rescue-purge-tick-${idx}`}
+                                data-status={entry.status}
+                              />
+                            ))}
+                          </Bar>
+                          <Line
+                            yAxisId="right"
+                            type="monotone"
+                            dataKey="durationMs"
+                            name="Duration (ms)"
+                            stroke="#10b981"
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </>
+                )}
+              </div>
             ) : null}
           </div>
           {/* Task #593 — default-view undo-staging sweeper sub-card.

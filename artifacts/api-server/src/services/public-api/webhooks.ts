@@ -662,6 +662,28 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_filter_rescue_purge_state
       ADD COLUMN IF NOT EXISTS streak_started_at    TIMESTAMPTZ;
 
+    -- Task #688 — rolling per-tick history for the filter-rescue
+    -- events purger. Mirrors webhook_shared_view_events_purge_history
+    -- on the shared-view side: each prune tick (success or failure)
+    -- appends a row carrying the timestamp, rows cleared, duration,
+    -- outcome, and captured error so the admin Webhooks UI can render
+    -- a multi-tick trend chart instead of just the latest tick from
+    -- the singleton state row above. A short cap (200 rows) keeps
+    -- the table tiny — at the default 24h tick interval that's ~6
+    -- months of trend data per replica. The singleton state row is
+    -- kept too because the alerter and "last ran X ago" stat boxes
+    -- still read from it; the history table is purely additive.
+    CREATE TABLE IF NOT EXISTS webhook_filter_rescue_purge_history (
+      id          BIGSERIAL PRIMARY KEY,
+      ran_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      cleared     INTEGER     NOT NULL DEFAULT 0,
+      duration_ms INTEGER     NOT NULL DEFAULT 0,
+      success     BOOLEAN     NOT NULL DEFAULT true,
+      error       TEXT
+    );
+    CREATE INDEX IF NOT EXISTS webhook_filter_rescue_purge_history_ran_at_idx
+      ON webhook_filter_rescue_purge_history (ran_at DESC);
+
     -- Task #255: admin-editable overrides for the delivery-body purger
     -- knobs that previously required redeploying with a new env var.
     -- Singleton row keyed on id=1; columns are nullable so an unset
@@ -4986,14 +5008,14 @@ export async function pruneOldFilterRescueEvents(
     ? clampFilterRescueRetentionDays(opts.retentionDays)
     : readFilterRescueRetentionDays();
   // Wrap the DELETE so a failed tick still records its outcome on the
-  // singleton state row (Task #604). The shared-view-events + delivery-
-  // body purgers both append a per-tick history row in this branch so
-  // the existing failure-alert evaluator can see a streak; here we
-  // deliberately don't carry a per-tick history table (Task #538), so
-  // we instead record `last_attempt_at` / `last_attempt_success` /
-  // `last_error` / `consecutive_failures` / `streak_started_at` on the
-  // singleton row and re-throw — the alerter (called by the scheduler
-  // wrapper below) reads those fields to synthesize the streak.
+  // singleton state row (Task #604) AND appends a row to the per-tick
+  // history table (Task #688) so the admin Webhooks UI can render a
+  // multi-tick trend chart instead of just the latest snapshot. The
+  // singleton state row also gets bumped with `last_attempt_at` /
+  // `last_attempt_success` / `last_error` / `consecutive_failures` /
+  // `streak_started_at` so the alerter (called by the scheduler
+  // wrapper below) can synthesize a streak from a single read.
+  const startedAt = Date.now();
   let deleted = 0;
   let success = true;
   let errorMsg: string | null = null;
@@ -5013,6 +5035,7 @@ export async function pruneOldFilterRescueEvents(
     if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
     console.error("[Webhooks] filter-rescue events prune failed:", e);
   }
+  const durationMs = Date.now() - startedAt;
 
   // Persist the tick. Singleton row keyed on id=1. On a SUCCESS we
   // advance `last_purge_at`, reset the failure streak, and clear
@@ -5062,6 +5085,35 @@ export async function pruneOldFilterRescueEvents(
     }
   } catch (e) {
     console.error("[Webhooks] filter-rescue events purge state write failed:", e);
+  }
+
+  // Task #688: append the tick to the rolling per-tick history so the
+  // admin Webhooks UI can render a multi-tick trend chart. Captured on
+  // both success and failure (failed ticks render as red bars) so a
+  // flaky purger surfaces a recognisable pattern instead of admins
+  // only ever seeing whatever the most recent tick happened to be.
+  // Wrapped in its own try/catch so a history-write failure can't
+  // shadow the underlying prune outcome (re-thrown below) or the
+  // singleton state row above (which the alerter still reads from).
+  // We trim past the cap in the same try so the history table stays
+  // bounded across long-running deployments — mirrors the shared-view-
+  // events purger's pattern.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_filter_rescue_purge_history
+        (ran_at, cleared, duration_ms, success, error)
+      VALUES (NOW(), ${deleted}, ${durationMs}, ${success}, ${errorMsg})
+    `);
+    await db.execute(sql`
+      DELETE FROM webhook_filter_rescue_purge_history
+      WHERE id IN (
+        SELECT id FROM webhook_filter_rescue_purge_history
+        ORDER BY id DESC
+        OFFSET ${FILTER_RESCUE_PURGE_HISTORY_CAP}
+      )
+    `);
+  } catch (e) {
+    console.error("[Webhooks] failed to record filter-rescue events purge tick history:", e);
   }
 
   // Task #604: out-of-band failure-alert evaluation. Wrapped in its
@@ -5206,50 +5258,47 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
   };
 }
 
-// Task #912 — recent filter-rescue prune ticks for the admin Webhooks
-// UI's "View full history" diagnostics dialog. Mirrors the
-// delivery-body and shared-view-events purge-history payloads
-// (`{ runs, cap, batchCap }`) so the page can reuse the same
-// `PurgeTickDiagnosticsDialog` component verbatim.
+// Task #688 — rolling history cap for `webhook_filter_rescue_purge_history`.
+// 200 ticks at the default 24h interval ≈ 6 months of trend data;
+// matches `SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP` so the two trend
+// charts in the admin UI keep a comparable window.
+export const FILTER_RESCUE_PURGE_HISTORY_CAP = 200;
+
+// Task #688 — recent filter-rescue prune ticks for the admin Webhooks
+// UI's multi-tick trend chart and "View full history" diagnostics
+// dialog. Mirrors `getSharedViewEventsPurgeHistory` so the page can
+// reuse the same Recharts ComposedChart + PurgeTickDiagnosticsDialog
+// component verbatim.
 //
-// Unlike the other two purgers, the filter-rescue purger has no
-// per-tick history table (Task #538 deliberately keeps only the
-// singleton state row — see the comment block on
-// `webhook_filter_rescue_purge_state` above for why). To honour the
-// shared dialog contract we synthesize a single run from that state
-// row when a tick has been recorded:
-//   - `ranAt`     ← `last_attempt_at` (most recent tick wall-clock,
-//                   regardless of outcome — same field the stall
-//                   banner above the dialog uses, so admins see the
-//                   same timestamp in both surfaces)
-//   - `cleared`   ← `last_purge_cleared` on success, 0 on failure
-//                   (`last_purge_cleared` only advances on a
-//                   successful tick; reporting it on a failed run
-//                   would misrepresent that tick's outcome)
-//   - `durationMs`← 0 (the filter-rescue purger doesn't record per-
-//                   tick duration on its singleton state row — kept
-//                   in the payload for shape parity)
-//   - `status`    ← `error` when `last_attempt_success === false`,
-//                   `ok` otherwise (matches the legacy-row coercion
-//                   the other two purgers apply so a missing column
-//                   doesn't masquerade as a failure)
-//   - `error`     ← `last_error` (cleared on the next successful tick)
+// Before Task #688 this returned at most a single synthesized run
+// derived from the singleton state row because the purger had no
+// per-tick history table (Task #538 deliberately kept only the
+// state row). Task #688 adds `webhook_filter_rescue_purge_history`
+// so a flaky job's pattern (succeeds, fails, succeeds, fails) is
+// visible at a glance instead of admins only seeing whatever the
+// last tick happened to be.
 //
-// `cap` and `batchCap` are reported as 0 because there is no rolling
-// history cap or per-tick batch cap to report — the filter-rescue
-// DELETE is unbounded and the singleton state row never grows. The
-// frontend wrapper compensates for the resulting "Capped at the
-// rolling history limit." suffix by passing a description prefix
-// that explains the one-row-only nature up-front.
+// `batchCap` is reported as 0 because the filter-rescue DELETE is
+// unbounded (no LIMIT on the prune SQL) — kept in the payload for
+// shape parity with the delivery-body chart so the frontend
+// "near cap" highlight is simply gated out via Infinity rather than
+// requiring a forked chart component.
 //
-// Not org-scoped — the purger itself is process-global, so the row
-// count and timestamps reflect platform behaviour. Same role gate as
-// the route handler (org/super only).
-export async function getFilterRescuePurgeHistory(): Promise<{
+// Not org-scoped — the purger itself is process-global, so the
+// history reflects platform behaviour. Same role gate as the route
+// handler (org/super only).
+export async function getFilterRescuePurgeHistory(
+  opts: { limit?: number } = {},
+): Promise<{
   runs: Array<{
     ranAt: string;
     cleared: number;
     durationMs: number;
+    // Outcome of the tick. "ok" for a successful prune, "error"
+    // when the DELETE / state-row write threw. The accompanying
+    // `error` carries the truncated message; null on successful
+    // ticks and on legacy rows recorded before the success/error
+    // columns existed.
     status: "ok" | "error";
     error: string | null;
   }>;
@@ -5257,41 +5306,45 @@ export async function getFilterRescuePurgeHistory(): Promise<{
   batchCap: number;
 }> {
   await bootstrapWebhooks();
-  const stateRes = await db.execute(sql`
-    SELECT last_purge_cleared,
-           last_attempt_at, last_attempt_success, last_error
-    FROM webhook_filter_rescue_purge_state
-    WHERE id = 1
+  const lim = Math.min(
+    Math.max(Number(opts.limit) || FILTER_RESCUE_PURGE_HISTORY_CAP, 1),
+    FILTER_RESCUE_PURGE_HISTORY_CAP,
+  );
+  const r = await db.execute(sql`
+    SELECT ran_at, cleared, duration_ms, success, error
+    FROM webhook_filter_rescue_purge_history
+    ORDER BY id DESC
+    LIMIT ${lim}
   `);
-  const stateRow = (stateRes as unknown as {
+  const rows = (r as unknown as {
     rows: Array<{
-      last_purge_cleared: number | string | null;
-      last_attempt_at: string | Date | null;
-      last_attempt_success: boolean | null;
-      last_error: string | null;
+      ran_at: string | Date;
+      cleared: number | string;
+      duration_ms: number | string;
+      success: boolean | null;
+      error: string | null;
     }>;
-  }).rows[0];
-  const runs: Array<{
-    ranAt: string;
-    cleared: number;
-    durationMs: number;
-    status: "ok" | "error";
-    error: string | null;
-  }> = [];
-  if (stateRow?.last_attempt_at) {
-    const ranAt = stateRow.last_attempt_at instanceof Date
-      ? stateRow.last_attempt_at.toISOString()
-      : new Date(stateRow.last_attempt_at).toISOString();
-    const success = stateRow.last_attempt_success !== false;
-    runs.push({
-      ranAt,
-      cleared: success ? Number(stateRow.last_purge_cleared ?? 0) : 0,
-      durationMs: 0,
-      status: success ? "ok" : "error",
-      error: stateRow.last_error ?? null,
-    });
-  }
-  return { runs, cap: 0, batchCap: 0 };
+  }).rows;
+  return {
+    cap: FILTER_RESCUE_PURGE_HISTORY_CAP,
+    // No batch cap on the filter-rescue DELETE (it's unbounded).
+    // Reported as 0 so the frontend "near cap" gate (which compares
+    // against `batchCap > 0`) simply never fires. Keeps the payload
+    // shape symmetrical with the delivery-body / shared-view-events
+    // charts so the React component doesn't fork.
+    batchCap: 0,
+    runs: rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+      // Treat unknown/null as success so legacy rows recorded before
+      // the success column was added don't render as a sea of red.
+      status: row.success === false ? "error" : "ok",
+      error: row.error ?? null,
+    })),
+  };
 }
 
 let filterRescuePurgeTimer: NodeJS.Timeout | null = null;

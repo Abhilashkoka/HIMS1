@@ -38,6 +38,24 @@ type PurgeStateRow = {
 };
 let purgeStateRow: PurgeStateRow | null = null;
 
+// Task #688 — rolling per-tick history written by the prune helper.
+// Mirrors the production `webhook_filter_rescue_purge_history` table:
+// each tick appends a row carrying the timestamp, rows cleared,
+// duration, success flag, and captured error so the admin Webhooks
+// UI can render a multi-tick trend chart. Reset in beforeEach so
+// tests start from a clean slate.
+type PurgeHistoryRow = {
+  id: number;
+  ran_at: Date;
+  cleared: number;
+  duration_ms: number;
+  success: boolean;
+  error: string | null;
+};
+const purgeHistory: PurgeHistoryRow[] = [];
+let nextPurgeHistoryId = 1;
+const PURGE_HISTORY_CAP = 200;
+
 // Optional injected failure for the DELETE statement (Task #624).
 // When set, the mock throws this error the next time the prune helper
 // runs its DELETE so we can assert the failed-tick path records the
@@ -185,6 +203,57 @@ vi.mock("@workspace/db", () => ({
         return { rows: [] };
       }
 
+      // Task #688 — per-tick history INSERT issued by the prune
+      // helper after the singleton state UPSERT. The helper binds
+      // `cleared` / `duration_ms` / `success` / `error` as params
+      // (in that order based on the SQL template). We record the
+      // tick in the in-memory history table so the assertion suite
+      // can verify both success and failure ticks are captured.
+      if (text.includes("insert into webhook_filter_rescue_purge_history")) {
+        const cleared = (params.find((p) => typeof p === "number") as number | undefined) ?? 0;
+        // duration_ms is the second numeric param; recover by index.
+        const numericParams = params.filter((p) => typeof p === "number") as number[];
+        const durationMs = numericParams[1] ?? 0;
+        const success = (params.find((p) => typeof p === "boolean") as boolean | undefined) ?? true;
+        const errorMsg = (params.find((p) => typeof p === "string") as string | undefined) ?? null;
+        purgeHistory.push({
+          id: nextPurgeHistoryId++,
+          ran_at: new Date(),
+          cleared,
+          duration_ms: durationMs,
+          success,
+          error: errorMsg,
+        });
+        return { rows: [] };
+      }
+
+      // Cap trim issued right after the INSERT. Keeps the in-memory
+      // history newest-first within the cap so the test mock
+      // mirrors the production rolling-window semantics.
+      if (text.includes("delete from webhook_filter_rescue_purge_history")) {
+        purgeHistory.sort((a, b) => b.id - a.id);
+        if (purgeHistory.length > PURGE_HISTORY_CAP) {
+          purgeHistory.length = PURGE_HISTORY_CAP;
+        }
+        return { rows: [] };
+      }
+
+      // SELECT issued by getFilterRescuePurgeHistory — newest-first
+      // ordered slice up to the bound LIMIT.
+      if (text.includes("from webhook_filter_rescue_purge_history")) {
+        const lim = (params.find((p) => typeof p === "number") as number | undefined) ?? PURGE_HISTORY_CAP;
+        const sorted = [...purgeHistory].sort((a, b) => b.id - a.id).slice(0, lim);
+        return {
+          rows: sorted.map((row) => ({
+            ran_at: row.ran_at,
+            cleared: row.cleared,
+            duration_ms: row.duration_ms,
+            success: row.success,
+            error: row.error,
+          })),
+        };
+      }
+
       // SELECT for the stats helper and the failure-alert evaluator's
       // `loadFilterRescueStreak` — both read the singleton state row
       // (full column set including `last_attempt_*` /
@@ -244,6 +313,8 @@ beforeEach(() => {
   nextId = 1;
   inserts.length = 0;
   purgeStateRow = null;
+  purgeHistory.length = 0;
+  nextPurgeHistoryId = 1;
   // Task #624: clear any pending injected DELETE failure so a test
   // that throws mid-tick doesn't poison the next test (the helper
   // clears it on consumption, but we belt-and-brace here for the
@@ -606,5 +677,91 @@ describe("getFilterRescueRetentionStats", () => {
     // next failure starts a fresh streak rather than inheriting
     // the previous one.
     expect(purgeStateRow?.streak_started_at).toBeNull();
+  });
+});
+
+// Task #688 — per-tick history table behaviour. Mirrors the
+// shared-view-events purge-history tests so future divergence
+// between the two purgers is caught here.
+describe("filter-rescue purge-tick history (Task #688)", () => {
+  it("appends a row on a successful tick with cleared/duration/success", async () => {
+    const { getFilterRescuePurgeHistory } = await import(
+      "../services/public-api/webhooks"
+    );
+    seed(120); seed(45);
+    await pruneOldFilterRescueEvents();
+    const hist = await getFilterRescuePurgeHistory();
+    expect(hist.cap).toBe(200);
+    expect(hist.batchCap).toBe(0);
+    expect(hist.runs).toHaveLength(1);
+    expect(hist.runs[0]?.status).toBe("ok");
+    expect(hist.runs[0]?.cleared).toBe(1);
+    expect(hist.runs[0]?.error).toBeNull();
+    expect(typeof hist.runs[0]?.durationMs).toBe("number");
+    expect(hist.runs[0]?.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("appends a row on a failed tick carrying the captured error", async () => {
+    const { getFilterRescuePurgeHistory } = await import(
+      "../services/public-api/webhooks"
+    );
+    nextDeleteError = new Error("boom: simulated DB error");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow(/boom/);
+    const hist = await getFilterRescuePurgeHistory();
+    expect(hist.runs).toHaveLength(1);
+    expect(hist.runs[0]?.status).toBe("error");
+    expect(hist.runs[0]?.cleared).toBe(0);
+    expect(hist.runs[0]?.error).toMatch(/boom/);
+  });
+
+  it("returns rows newest-first across multiple ticks", async () => {
+    const { getFilterRescuePurgeHistory } = await import(
+      "../services/public-api/webhooks"
+    );
+    seed(120);
+    await pruneOldFilterRescueEvents();             // tick 1: ok, cleared 1
+    nextDeleteError = new Error("transient failure");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow();
+    await pruneOldFilterRescueEvents();             // tick 3: ok, cleared 0
+    const hist = await getFilterRescuePurgeHistory();
+    expect(hist.runs).toHaveLength(3);
+    // Newest-first: the recovery tick is the head, then the failed
+    // tick, then the original successful tick.
+    expect(hist.runs[0]?.status).toBe("ok");
+    expect(hist.runs[0]?.cleared).toBe(0);
+    expect(hist.runs[1]?.status).toBe("error");
+    expect(hist.runs[1]?.error).toMatch(/transient failure/);
+    expect(hist.runs[2]?.status).toBe("ok");
+    expect(hist.runs[2]?.cleared).toBe(1);
+  });
+
+  it("trims past the 200-row cap so the history table stays bounded", async () => {
+    const { getFilterRescuePurgeHistory } = await import(
+      "../services/public-api/webhooks"
+    );
+    // Run 205 ticks and confirm the in-memory history stays at the
+    // cap. The mock's DELETE-OFFSET handler mirrors the production
+    // trim SQL, so the cap behaviour exercised here is the same one
+    // a live deployment would see.
+    for (let i = 0; i < 205; i++) {
+      await pruneOldFilterRescueEvents();
+    }
+    const hist = await getFilterRescuePurgeHistory();
+    expect(hist.runs.length).toBe(200);
+    expect(hist.cap).toBe(200);
+  });
+
+  it("honours the limit option (clamped to the 200 cap)", async () => {
+    const { getFilterRescuePurgeHistory } = await import(
+      "../services/public-api/webhooks"
+    );
+    await pruneOldFilterRescueEvents();
+    await pruneOldFilterRescueEvents();
+    await pruneOldFilterRescueEvents();
+    const head = await getFilterRescuePurgeHistory({ limit: 2 });
+    expect(head.runs).toHaveLength(2);
+    const overshoot = await getFilterRescuePurgeHistory({ limit: 9_999 });
+    expect(overshoot.runs).toHaveLength(3);
+    expect(overshoot.cap).toBe(200);
   });
 });

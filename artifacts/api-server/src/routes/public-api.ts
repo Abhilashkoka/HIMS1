@@ -3603,24 +3603,27 @@ router.get(
   }
 );
 
-// Task #912 — sibling endpoint for the filter dead-end events purger's
-// "View full history" diagnostics dialog. Returns the same payload
-// shape as the two purge-history routes above (`{ runs, cap, batchCap }`)
-// so the admin Webhooks page can reuse the existing
-// `PurgeTickDiagnosticsDialog` component verbatim. Same role gate
-// (org/super only — branch admins don't see the retention card this
-// dialog hangs off). The filter-rescue purger has no per-tick history
-// table so `runs` is at most a single synthesized entry derived from
-// the singleton state row; see `getFilterRescuePurgeHistory` for the
-// rationale and field-by-field mapping. The `?limit=` query param is
-// accepted (and ignored) so callers can use the same URL shape as the
-// other two purger history endpoints without a special case.
+// Task #912 / Task #688 — sibling endpoint for the filter dead-end
+// events purger's trend chart and "View full history" diagnostics
+// dialog. Returns the same payload shape as the two purge-history
+// routes above (`{ runs, cap, batchCap }`) so the admin Webhooks
+// page can reuse the existing chart + `PurgeTickDiagnosticsDialog`
+// components verbatim. Same role gate (org/super only — branch
+// admins don't see the retention card this hangs off). Task #688
+// added `webhook_filter_rescue_purge_history` so `runs` now lists
+// every recent tick (success and failure) up to the cap, replacing
+// the earlier single-synthesized-run behaviour. The `?limit=` query
+// param is honoured here just like the other two history endpoints
+// so a caller can request a shorter trend window (clamped to the
+// 200-row cap inside `getFilterRescuePurgeHistory`).
 router.get(
   "/public-api/webhooks/filter-rescue/purge-history",
   requireAuth,
   requireRole("org_admin", "super_admin"),
-  async (_req, res) => {
-    res.json(await getFilterRescuePurgeHistory());
+  async (req, res) => {
+    const rawLimit = Number((req.query as { limit?: unknown }).limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
+    res.json(await getFilterRescuePurgeHistory(limit ? { limit } : {}));
   }
 );
 
