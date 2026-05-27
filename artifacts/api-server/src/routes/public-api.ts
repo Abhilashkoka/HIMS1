@@ -162,6 +162,7 @@ import {
   getDefaultViewUndoSweepStats,
   getDefaultViewUndoSweepHistory,
 } from "../services/public-api/default-view";
+import { getUnhideUndoSweepStats } from "../services/public-api/saved-views";
 import {
   bootstrapAuditHistoryFilters,
   getAuditHistoryFilters,
@@ -3422,6 +3423,22 @@ router.get(
     res.json(await getDefaultViewUndoSweepHistory(
       Number.isFinite(limit) && limit > 0 ? { limit } : {},
     ));
+  }
+);
+
+// Task #702: stats for the bulk-unhide undo-staging sweeper that the
+// shared janitor (`undo-staging-janitor.ts`) drives alongside the
+// default-view sweep. Mirrors the default-view sweep-stats endpoint
+// above so the admin Webhooks page can render a matching "last ran X
+// ago" + stall warning sub-card. Org-scoped on the staging-row count
+// (a branch-admin tenant sees its own slice); cadence + last-tick
+// fields are server-wide because the janitor is process-global.
+router.get(
+  "/public-api/webhooks/unhide-undo/sweep-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json(await getUnhideUndoSweepStats(orgIdOf(req)));
   }
 );
 

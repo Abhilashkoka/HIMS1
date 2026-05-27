@@ -338,6 +338,29 @@ export async function bootstrapSavedViews(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_shared_view_unhide_undo_staging_expires_idx
       ON webhook_shared_view_unhide_undo_staging (expires_at)
   `);
+  // Task #702: singleton state row for the bulk-unhide undo-staging
+  // sweeper. Mirrors `webhook_default_view_undo_sweep_state` on the
+  // default-view side (Task #593): the shared janitor in
+  // `undo-staging-janitor.ts` sweeps this table on every tick, but
+  // without a state row there's no breadcrumb for the admin Webhooks
+  // UI to render a "last ran X ago" indicator or a stall warning
+  // that survives an API restart. Every tick (success OR failure)
+  // updates this row from inside `sweepExpiredUnhideUndoEntries`,
+  // and the singleton CHECK constraint matches the analogous tables
+  // so a stray INSERT with id != 1 fails loudly instead of silently
+  // fragmenting the row across replicas.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_unhide_undo_sweep_state (
+      id                INTEGER PRIMARY KEY DEFAULT 1,
+      last_ran_at       TIMESTAMPTZ,
+      last_success      BOOLEAN,
+      last_cleared      INTEGER NOT NULL DEFAULT 0,
+      last_duration_ms  INTEGER NOT NULL DEFAULT 0,
+      last_error        TEXT,
+      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT webhook_shared_view_unhide_undo_sweep_state_singleton CHECK (id = 1)
+    );
+  `);
   // Task #461 — per-user "notify on hide" defaults. The Bell/BellOff
   // toggle (Task #404) lives on each shared chip's row, but admins
   // who publish lots of chips wanted a single switch that controls
@@ -4786,13 +4809,193 @@ export function __resetSharedViewPresenceForTests(): void {
  */
 export async function sweepExpiredUnhideUndoEntries(): Promise<number> {
   await bootstrapSavedViews();
-  const r = await db.execute(sql`
-    DELETE FROM webhook_shared_view_unhide_undo_staging
-    WHERE expires_at <= NOW()
-    RETURNING token
-  `);
-  return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+  // Task #702: capture every tick (success OR failure) into the
+  // singleton `webhook_shared_view_unhide_undo_sweep_state` row so
+  // the admin Webhooks UI can render a "last ran X ago" indicator
+  // and a stall warning that survive API restarts. Mirrors the
+  // default-view sweeper's state-write pattern (Task #593). The
+  // state write is wrapped in its own try/catch so a state-row
+  // write failure can never mask the underlying DELETE outcome
+  // (success or error). The DELETE error is re-thrown so the shared
+  // janitor records it via `Promise.allSettled` and surfaces it in
+  // its structured per-tick log, preserving the prior behaviour.
+  const startedAt = Date.now();
+  let deleted = 0;
+  let success = true;
+  let errorMsg: string | null = null;
+  try {
+    const r = await db.execute(sql`
+      DELETE FROM webhook_shared_view_unhide_undo_staging
+      WHERE expires_at <= NOW()
+      RETURNING token
+    `);
+    deleted = (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+  } catch (e) {
+    success = false;
+    errorMsg = e instanceof Error ? e.message : String(e);
+    // Same 500-char cap as the default-view sweeper so a runaway
+    // Postgres error doesn't blow up the UI tooltip or log line
+    // without adding signal.
+    if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
+    console.error(
+      "[PublicAPI] bulk-unhide undo staging sweep failed:",
+      e,
+    );
+  }
+  const durationMs = Date.now() - startedAt;
+  try {
+    if (success) {
+      await db.execute(sql`
+        INSERT INTO webhook_shared_view_unhide_undo_sweep_state
+          (id, last_ran_at, last_success, last_cleared, last_duration_ms,
+           last_error, updated_at)
+        VALUES
+          (1, NOW(), true, ${deleted}, ${durationMs}, NULL, NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_ran_at      = EXCLUDED.last_ran_at,
+              last_success     = EXCLUDED.last_success,
+              last_cleared     = EXCLUDED.last_cleared,
+              last_duration_ms = EXCLUDED.last_duration_ms,
+              last_error       = EXCLUDED.last_error,
+              updated_at       = EXCLUDED.updated_at
+      `);
+    } else {
+      await db.execute(sql`
+        INSERT INTO webhook_shared_view_unhide_undo_sweep_state
+          (id, last_ran_at, last_success, last_cleared, last_duration_ms,
+           last_error, updated_at)
+        VALUES
+          (1, NOW(), false, ${deleted}, ${durationMs}, ${errorMsg}, NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_ran_at      = EXCLUDED.last_ran_at,
+              last_success     = EXCLUDED.last_success,
+              last_cleared     = EXCLUDED.last_cleared,
+              last_duration_ms = EXCLUDED.last_duration_ms,
+              last_error       = EXCLUDED.last_error,
+              updated_at       = EXCLUDED.updated_at
+      `);
+    }
+  } catch (e) {
+    console.error(
+      "[PublicAPI] failed to record bulk-unhide undo sweep state:",
+      e,
+    );
+  }
+  if (!success) {
+    throw new Error(errorMsg ?? "bulk-unhide undo staging sweep failed");
+  }
+  return deleted;
 }
+
+/**
+ * Task #702: stats surface for the admin Webhooks UI's bulk-unhide
+ * undo-staging sub-card. Returns the configured shared-janitor
+ * cadence + undo window, the most recent tick's outcome (timestamp,
+ * rows cleared, duration, success/error), the caller's currently-
+ * staged row count, and the API process uptime.
+ *
+ * Org-scoped on the staging-row count so a branch-admin tenant sees
+ * its own slice; cadence + last-tick fields are server-wide because
+ * the sweeper itself is process-global. Mirrors
+ * `getDefaultViewUndoSweepStats` so the two undo-staging cards on
+ * the admin Webhooks page present consistent shapes.
+ *
+ * `processUptimeMs` is exposed so the UI's no-tick stall banner can
+ * gate on the API replica's lifetime rather than `performance.now()`
+ * on the browser (which resets on every tab navigation and would
+ * otherwise silently swallow the warning right after a server
+ * restart).
+ */
+export async function getUnhideUndoSweepStats(orgId: number): Promise<{
+  sweepIntervalMs: number;
+  undoWindowMs: number;
+  lastRanAt: string | null;
+  lastSuccess: boolean | null;
+  lastCleared: number;
+  lastDurationMs: number;
+  lastError: string | null;
+  totalStagingRows: number;
+  oldestExpiresAt: string | null;
+  processUptimeMs: number;
+}> {
+  await bootstrapSavedViews();
+  const sweepIntervalMs = readUnhideUndoSweepIntervalMs();
+
+  const orgRes = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total,
+           MIN(expires_at)  AS oldest
+    FROM webhook_shared_view_unhide_undo_staging
+    WHERE org_id = ${orgId}
+  `);
+  const orgRow = (orgRes as unknown as {
+    rows: Array<{
+      total: string | number | null;
+      oldest: string | Date | null;
+    }>;
+  }).rows[0];
+  const totalStagingRows = Number(orgRow?.total ?? 0);
+  let oldestExpiresAt: string | null = null;
+  if (orgRow?.oldest) {
+    oldestExpiresAt = orgRow.oldest instanceof Date
+      ? orgRow.oldest.toISOString()
+      : new Date(orgRow.oldest).toISOString();
+  }
+
+  const stateRes = await db.execute(sql`
+    SELECT last_ran_at, last_success, last_cleared, last_duration_ms, last_error
+    FROM webhook_shared_view_unhide_undo_sweep_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: Array<{
+      last_ran_at: string | Date | null;
+      last_success: boolean | null;
+      last_cleared: number | string | null;
+      last_duration_ms: number | string | null;
+      last_error: string | null;
+    }>;
+  }).rows[0];
+  let lastRanAt: string | null = null;
+  if (stateRow?.last_ran_at) {
+    lastRanAt = stateRow.last_ran_at instanceof Date
+      ? stateRow.last_ran_at.toISOString()
+      : new Date(stateRow.last_ran_at).toISOString();
+  }
+
+  return {
+    sweepIntervalMs,
+    undoWindowMs: UNHIDE_UNDO_WINDOW_MS,
+    lastRanAt,
+    lastSuccess: stateRow?.last_success ?? null,
+    lastCleared: Number(stateRow?.last_cleared ?? 0),
+    lastDurationMs: Number(stateRow?.last_duration_ms ?? 0),
+    lastError: stateRow?.last_error ?? null,
+    totalStagingRows,
+    oldestExpiresAt,
+    processUptimeMs: Math.round(process.uptime() * 1000),
+  };
+}
+
+/**
+ * Task #702: the bulk-unhide sweep runs from the shared janitor in
+ * `undo-staging-janitor.ts`, so its cadence is governed by
+ * `WEBHOOK_UNDO_STAGING_JANITOR_INTERVAL_MS` (the same env var the
+ * default-view stats helper reads). Mirrors
+ * `readUndoStagingSweepIntervalMs` in default-view.ts so the two
+ * stats endpoints report the same interval the janitor is actually
+ * ticking at.
+ */
+function readUnhideUndoSweepIntervalMs(): number {
+  const janitorEnv = Number(
+    process.env["WEBHOOK_UNDO_STAGING_JANITOR_INTERVAL_MS"],
+  );
+  if (Number.isFinite(janitorEnv) && janitorEnv > 0) {
+    return Math.floor(janitorEnv);
+  }
+  return DEFAULT_UNHIDE_UNDO_SWEEP_INTERVAL_MS;
+}
+
+const DEFAULT_UNHIDE_UNDO_SWEEP_INTERVAL_MS = 60_000;
 
 /**
  * Task #683: delete every `webhook_saved_view_undo_staging` row whose

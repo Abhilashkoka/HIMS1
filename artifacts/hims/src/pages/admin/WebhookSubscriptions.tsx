@@ -12542,6 +12542,132 @@ export default function WebhookSubscriptions() {
     defaultViewUndoStaleness,
   ]);
 
+  // Task #702 — bulk-unhide undo-staging sweeper stats. The same
+  // shared janitor (`undo-staging-janitor.ts`) that ticks the
+  // default-view sweep above also sweeps the bulk-unhide staging
+  // table, but until now its outcome was only visible in server logs.
+  // The stats endpoint exposes the most recent tick + the org's
+  // currently-staged row count so we can render a slim "last ran X
+  // ago" + stall warning sub-card alongside the default-view one,
+  // and so an operator can spot a stalled sweep on this table without
+  // having to grep server logs.
+  const unhideUndoSweepStatsQuery = useQuery<{
+    sweepIntervalMs: number;
+    undoWindowMs: number;
+    lastRanAt: string | null;
+    lastSuccess: boolean | null;
+    lastCleared: number;
+    lastDurationMs: number;
+    lastError: string | null;
+    totalStagingRows: number;
+    oldestExpiresAt: string | null;
+    processUptimeMs: number;
+  }>({
+    queryKey: ["public-api-webhook-unhide-undo-sweep-stats"],
+    queryFn: () => jsonFetch("/public-api/webhooks/unhide-undo/sweep-stats"),
+    refetchInterval: 60_000,
+  });
+
+  const unhideUndoLastRanRelative = useMemo(() => {
+    const iso = unhideUndoSweepStatsQuery.data?.lastRanAt;
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "just now";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }, [
+    unhideUndoSweepStatsQuery.data?.lastRanAt,
+    unhideUndoSweepStatsQuery.dataUpdatedAt,
+  ]);
+
+  // Stall + error heuristic for the bulk-unhide sweeper. Same shape
+  // as `defaultViewUndoStaleness` above so both undo-staging cards
+  // present identical affordances: red banner on a freshly-errored
+  // tick, amber "hasn't run since startup" once uptime crosses the
+  // effective threshold, amber "may have stalled" once `lastRanAt`
+  // exceeds 2× the configured cadence, otherwise nothing.
+  const unhideUndoStaleness = useMemo<
+    | { severity: "warning" | "error"; message: string }
+    | null
+  >(() => {
+    const data = unhideUndoSweepStatsQuery.data;
+    if (!data) return null;
+    if (data.lastSuccess === false) {
+      const errSuffix = data.lastError ? ` Error: ${data.lastError}` : "";
+      return {
+        severity: "error",
+        message:
+          `The bulk-unhide undo-staging sweeper errored on its most recent tick. ` +
+          `Subsequent ticks may continue to fail until the underlying issue is resolved.${errSuffix}`,
+      };
+    }
+    const interval = data.sweepIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const threshold = interval * 2;
+    if (!data.lastRanAt) {
+      const uptimeMs = Number.isFinite(data.processUptimeMs)
+        ? data.processUptimeMs
+        : 0;
+      const noTickThreshold = Math.max(threshold, NO_TICK_MIN_THRESHOLD_MS);
+      if (uptimeMs > noTickThreshold) {
+        return {
+          severity: "warning",
+          message:
+            "The bulk-unhide undo-staging sweeper hasn't run since startup. It may be misconfigured or not armed on this replica.",
+        };
+      }
+      return null;
+    }
+    const age = Date.now() - new Date(data.lastRanAt).getTime();
+    if (age > threshold) {
+      const ONE_HOUR_MS = 60 * 60_000;
+      const window = interval >= ONE_HOUR_MS
+        ? (() => {
+            const hrs = Math.round(interval / ONE_HOUR_MS);
+            return `${hrs} hour${hrs === 1 ? "" : "s"}`;
+          })()
+        : (() => {
+            const mins = Math.round(interval / 60_000);
+            return `${mins} minute${mins === 1 ? "" : "s"}`;
+          })();
+      return {
+        severity: "warning",
+        message:
+          `Last bulk-unhide sweep was ${unhideUndoLastRanRelative}, which is more than 2× the configured interval (${window}). The sweeper may have stalled.`,
+      };
+    }
+    return null;
+  }, [
+    unhideUndoSweepStatsQuery.data,
+    unhideUndoSweepStatsQuery.dataUpdatedAt,
+    unhideUndoLastRanRelative,
+  ]);
+
+  const unhideUndoNoTickFireAtLocal = useMemo<string | null>(() => {
+    const data = unhideUndoSweepStatsQuery.data;
+    if (!data || data.lastRanAt) return null;
+    if (unhideUndoStaleness) return null;
+    const interval = data.sweepIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const uptimeMs = Number.isFinite(data.processUptimeMs)
+      ? data.processUptimeMs
+      : 0;
+    const noTickThreshold = Math.max(interval * 2, NO_TICK_MIN_THRESHOLD_MS);
+    return new Date(
+      Date.now() - uptimeMs + noTickThreshold,
+    ).toLocaleString();
+  }, [
+    unhideUndoSweepStatsQuery.data,
+    unhideUndoSweepStatsQuery.dataUpdatedAt,
+    unhideUndoStaleness,
+  ]);
+
   // Task #484 — top-3 filter combos that triggered the "filter is
   // hiding rows" rescue banner over the last 30 days. Org-admin only
   // (matches the route role gate); branch admins see the banner but
@@ -16728,6 +16854,181 @@ export default function WebhookSubscriptions() {
                   acknowledgePurgerAlertMutation.isPending
                 }
               />
+            ) : null}
+          </div>
+          {/* Task #702 — bulk-unhide undo-staging sweeper sub-card.
+              The shared janitor that drives the default-view sweep
+              above also sweeps `webhook_shared_view_unhide_undo_staging`
+              on every tick, but until now its outcome was only
+              visible in server logs. Mirrors the default-view card's
+              affordances so the two undo-staging sub-cards present
+              consistently; kept slim (no trend chart) because the
+              singleton state row alone is enough to satisfy "show
+              admins when the sweeper last ran and warn on a stall". */}
+          <div
+            className="mt-4 pt-4 border-t border-border space-y-3"
+            data-testid="text-unhide-undo-sweep-retention"
+          >
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <RotateCcw className="h-4 w-4" /> Bulk-unhide undo staging
+            </div>
+            <p className="text-xs text-muted-foreground">
+              When an admin clicks "Unhide all" on the chip row, the
+              previous per-user hidden snapshot is parked in a staging
+              table for a short undo window before it's removed for
+              good. The same background janitor that runs the
+              default-view sweep above also trims rows whose undo
+              window has expired so the table stays bounded. Shares
+              the{" "}
+              <code>WEBHOOK_UNDO_STAGING_JANITOR_INTERVAL_MS</code>{" "}
+              env var with the default-view sweep above.
+            </p>
+            {unhideUndoSweepStatsQuery.isLoading ? (
+              <p className="text-xs text-muted-foreground">
+                Loading bulk-unhide sweeper stats...
+              </p>
+            ) : unhideUndoSweepStatsQuery.isError ? (
+              <p
+                className="text-xs text-destructive"
+                data-testid="text-unhide-undo-sweep-error"
+              >
+                Failed to load bulk-unhide sweeper stats.
+              </p>
+            ) : unhideUndoSweepStatsQuery.data ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Sweep cadence
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-unhide-undo-sweep-interval"
+                    >
+                      {(() => {
+                        const ms = unhideUndoSweepStatsQuery.data.sweepIntervalMs;
+                        const ONE_HOUR_MS = 60 * 60_000;
+                        if (ms >= ONE_HOUR_MS) {
+                          const hrs = Math.round(ms / ONE_HOUR_MS);
+                          return `${hrs}h`;
+                        }
+                        if (ms >= 60_000) {
+                          const mins = Math.round(ms / 60_000);
+                          return `${mins}m`;
+                        }
+                        const secs = Math.round(ms / 1000);
+                        return `${secs}s`;
+                      })()}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      between sweeps
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Staged rows
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-unhide-undo-sweep-total"
+                    >
+                      {unhideUndoSweepStatsQuery.data.totalStagingRows.toLocaleString()}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      rows in this org
+                      {unhideUndoSweepStatsQuery.data.oldestExpiresAt ? (
+                        <>
+                          {" "}· next expires{" "}
+                          {new Date(
+                            unhideUndoSweepStatsQuery.data.oldestExpiresAt,
+                          ).toLocaleString()}
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Last sweep
+                    </div>
+                    {unhideUndoSweepStatsQuery.data.lastRanAt ? (
+                      <>
+                        <div
+                          className="text-sm font-medium"
+                          data-testid="text-unhide-undo-sweep-last-ran-relative"
+                          title={new Date(
+                            unhideUndoSweepStatsQuery.data.lastRanAt,
+                          ).toLocaleString()}
+                        >
+                          {unhideUndoLastRanRelative ?? "just now"}
+                          {unhideUndoSweepStatsQuery.data.lastSuccess === false ? (
+                            <span
+                              className="ml-2 text-xs font-normal text-red-700 dark:text-red-300"
+                              data-testid="text-unhide-undo-sweep-last-status"
+                            >
+                              (failed)
+                            </span>
+                          ) : null}
+                        </div>
+                        <div
+                          className="text-xs text-muted-foreground"
+                          data-testid="text-unhide-undo-sweep-last-ran"
+                        >
+                          {new Date(
+                            unhideUndoSweepStatsQuery.data.lastRanAt,
+                          ).toLocaleString()}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div
+                          className="text-sm font-medium"
+                          data-testid="text-unhide-undo-sweep-last-ran"
+                        >
+                          Not yet run since startup
+                        </div>
+                        {unhideUndoNoTickFireAtLocal ? (
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-unhide-undo-sweep-no-tick-fire-hint"
+                          >
+                            We'll flag this as stalled if no tick lands by{" "}
+                            {unhideUndoNoTickFireAtLocal}.
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Cleared on last tick
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-unhide-undo-sweep-last-cleared"
+                    >
+                      {unhideUndoSweepStatsQuery.data.lastCleared.toLocaleString()}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      rows removed (server-wide)
+                    </div>
+                  </div>
+                </div>
+                {unhideUndoStaleness ? (
+                  <div
+                    className={
+                      unhideUndoStaleness.severity === "error"
+                        ? "flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200"
+                        : "flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    }
+                    data-testid="text-unhide-undo-sweep-stale-warning"
+                    data-severity={unhideUndoStaleness.severity}
+                    role={unhideUndoStaleness.severity === "error" ? "alert" : "status"}
+                  >
+                    <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                    <span>{unhideUndoStaleness.message}</span>
+                  </div>
+                ) : null}
+              </>
             ) : null}
           </div>
         </CardContent>
