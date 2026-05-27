@@ -609,6 +609,11 @@ export const accountsApi = {
       from?: string;
       to?: string;
       failedOnly?: boolean;
+      /**
+       * Task #671 — restrict to nightly scheduler rows. Powers the
+       * "Recent scheduled runs" sub-section on /crm/reports.
+       */
+      scheduledOnly?: boolean;
     } = {},
   ) => {
     const query: Record<string, unknown> = { limit: params.limit ?? 10 };
@@ -616,6 +621,7 @@ export const accountsApi = {
     if (params.from) query.from = params.from;
     if (params.to) query.to = params.to;
     if (params.failedOnly) query.failedOnly = 1;
+    if (params.scheduledOnly) query.scheduledOnly = 1;
     return get<{ runs: BulkRecomputeRun[]; total: number }>(
       `/health/recompute-all/runs`,
       query,

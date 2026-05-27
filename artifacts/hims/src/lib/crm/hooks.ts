@@ -95,6 +95,7 @@ const k = {
     from: string | null;
     to: string | null;
     failedOnly: boolean;
+    scheduledOnly: boolean;
   }) => ["crm", "health", "recent-bulk-recomputes", params] as const,
   bulkRecomputeRunOutcomes: (runId: number, failedOnly: boolean) =>
     [
@@ -386,6 +387,12 @@ export function useRecentBulkAccountHealthRuns(
     from?: string | null;
     to?: string | null;
     failedOnly?: boolean;
+    /**
+     * Task #671 — restrict to nightly scheduler rows. Used by the
+     * "Recent scheduled runs" sub-section on /crm/reports so admins
+     * can see at a glance whether the nightly job has been ticking.
+     */
+    scheduledOnly?: boolean;
   } = {},
   opts?: Partial<
     UseQueryOptions<{ runs: BulkRecomputeRun[]; total: number }, ApiError>
@@ -396,8 +403,16 @@ export function useRecentBulkAccountHealthRuns(
   const from = params.from ?? null;
   const to = params.to ?? null;
   const failedOnly = params.failedOnly ?? false;
+  const scheduledOnly = params.scheduledOnly ?? false;
   return useQuery<{ runs: BulkRecomputeRun[]; total: number }, ApiError>({
-    queryKey: k.recentBulkRecomputes({ limit, offset, from, to, failedOnly }),
+    queryKey: k.recentBulkRecomputes({
+      limit,
+      offset,
+      from,
+      to,
+      failedOnly,
+      scheduledOnly,
+    }),
     queryFn: () =>
       accountsApi.recentBulkRecomputes({
         limit,
@@ -405,6 +420,7 @@ export function useRecentBulkAccountHealthRuns(
         from: from ?? undefined,
         to: to ?? undefined,
         failedOnly,
+        scheduledOnly,
       }),
     refetchInterval: 60_000,
     ...opts,

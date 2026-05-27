@@ -343,8 +343,103 @@ export function HealthRecomputeAdminCard({
           pageSize={PAGE_SIZE}
           onPageChange={setPage}
         />
+        <RecentScheduledRunsList />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Task #671 — small "Recent scheduled runs" sub-section showing the
+ * last few nightly tallies for the caller's org. The main "Recent
+ * recomputes" list mixes manual and scheduled runs; admins triaging
+ * "did the nightly job actually run last night?" need a manual-free
+ * view at a glance instead of cracking open the rbac audit inspector
+ * or twiddling filters. Org-scoping is enforced server-side on
+ * `/health/recompute-all/runs`, same as the rest of the card.
+ *
+ * Stays compact (5 rows) on purpose — anything bigger overlaps with
+ * the filtered history list above it. Empty orgs get a placeholder
+ * line so the section never appears as a blank header.
+ */
+function RecentScheduledRunsList() {
+  const scheduledRuns = useRecentBulkAccountHealthRuns({
+    limit: 5,
+    scheduledOnly: true,
+  });
+  const runs = scheduledRuns.data?.runs ?? [];
+  return (
+    <div
+      className="border-t border-border pt-2 mt-2 space-y-2"
+      data-testid="section-recent-scheduled-runs"
+    >
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        Recent scheduled runs
+      </p>
+      {scheduledRuns.isLoading ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-scheduled-runs-loading"
+        >
+          Loading scheduled runs…
+        </p>
+      ) : scheduledRuns.isError ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-scheduled-runs-error"
+        >
+          Couldn't load scheduled runs.
+        </p>
+      ) : runs.length === 0 ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-scheduled-runs-empty"
+        >
+          No nightly runs yet for your org.
+        </p>
+      ) : (
+        <ul
+          className="space-y-1"
+          data-testid="list-recent-scheduled-runs"
+        >
+          {runs.map((run) => (
+            <ScheduledRunRow key={run.id} run={run} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One row in the "Recent scheduled runs" sub-section — timestamp
+ * (relative) plus the ok/total · failed tally. Kept deliberately
+ * smaller than the main `RecentRecomputeRow` because the section is
+ * a glance-only summary, not an interactive drill-down — admins who
+ * need failure details should use the filtered list above.
+ */
+function ScheduledRunRow({ run }: { run: BulkRecomputeRun }) {
+  const completed = new Date(run.completedAt);
+  const relative = formatRelativeAgo(completed.getTime());
+  return (
+    <li
+      className="flex items-center justify-between text-xs text-muted-foreground"
+      data-testid={`row-recent-scheduled-run-${run.id}`}
+    >
+      <span
+        title={completed.toLocaleString()}
+        data-testid={`text-recent-scheduled-run-when-${run.id}`}
+      >
+        {relative}
+      </span>
+      <span
+        className="tabular-nums"
+        data-testid={`tally-recent-scheduled-run-${run.id}`}
+      >
+        {run.ok}/{run.total}
+        {run.failed > 0 ? ` · ${run.failed} failed` : ""}
+      </span>
+    </li>
   );
 }
 

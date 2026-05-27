@@ -1507,6 +1507,13 @@ export async function getRecentBulkRecomputes(
     failedOnly?: boolean;
     /** Offset for paging through filtered results. */
     offset?: number;
+    /**
+     * Task #671 — when true, restrict to rows whose `triggerSource =
+     * 'scheduled'`. Powers the "Recent scheduled runs" sub-section on
+     * /crm/reports so admins can see at a glance whether the nightly
+     * job has been ticking, without manual runs muddying the list.
+     */
+    scheduledOnly?: boolean;
   } = {},
 ): Promise<{ rows: BulkRecomputeRunEntry[]; total: number }> {
   const safeLimit = Math.max(
@@ -1535,6 +1542,9 @@ export async function getRecentBulkRecomputes(
   }
   if (options.failedOnly) {
     filters.push(gt(crmHealthRecomputeRunsTable.failedCount, 0));
+  }
+  if (options.scheduledOnly) {
+    filters.push(eq(crmHealthRecomputeRunsTable.triggerSource, "scheduled"));
   }
   const whereClause = filters.length === 1 ? filters[0] : and(...filters);
 
