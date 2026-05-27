@@ -14,6 +14,7 @@ import {
   useForecast,
   useHealthAlertSettings,
   useLastBulkAccountHealth,
+  useLastHealthRecomputeCleanup,
   useRecentBulkAccountHealthRuns,
   useRecomputeAllAccountHealth,
   useSaveHealthAlertSettings,
@@ -323,6 +324,8 @@ export function HealthRecomputeAdminCard({
           data={lastRun.data}
           lockoutCopy={lockoutCopy}
         />
+        <LastCleanupLine />
+
         <p className="text-xs text-muted-foreground">
           Use after an AI service outage or a pricing change that
           invalidates engagement signals.
@@ -829,6 +832,84 @@ function LastRunLine({
       Last bulk recompute: {relative} ({sourceLabel}) — {lastRun.ok}/{lastRun.total} succeeded
       {failedFragment}.
       {lockoutNode}
+    </p>
+  );
+}
+
+/**
+ * Task #698 — "Last cleanup: …" line on the customer-success admin card.
+ * Surfaces the most recent nightly `crm_health_recompute_runs` cleanup
+ * audit row so admins can see at a glance that the maintenance job is
+ * actually ticking and how much work it did last time, without dropping
+ * into the rbac audit inspector to filter by `cleanup_runs`.
+ *
+ * Three display states:
+ *   - never run → placeholder line (`text-last-recompute-cleanup-never`)
+ *   - error row → red-tinted line with truncated error excerpt
+ *   - success → reconciled / pruned counts + retention window
+ */
+function LastCleanupLine() {
+  const q = useLastHealthRecomputeCleanup();
+  if (q.isLoading) {
+    return (
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="text-last-recompute-cleanup-loading"
+      >
+        Loading last cleanup…
+      </p>
+    );
+  }
+  if (q.isError) {
+    return (
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="text-last-recompute-cleanup-error"
+      >
+        Couldn't load last cleanup status.
+      </p>
+    );
+  }
+  const cleanup = q.data ?? null;
+  if (!cleanup) {
+    return (
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="text-last-recompute-cleanup-never"
+      >
+        Last cleanup: never run yet.
+      </p>
+    );
+  }
+  const when = formatRelativeAgo(new Date(cleanup.checkedAt).getTime());
+  if (!cleanup.ok) {
+    const excerpt = cleanup.errorMessage
+      ? cleanup.errorMessage.length > 120
+        ? `${cleanup.errorMessage.slice(0, 120)}…`
+        : cleanup.errorMessage
+      : "unknown error";
+    return (
+      <p
+        className="text-xs text-rose-600"
+        data-testid="text-last-recompute-cleanup-failed"
+      >
+        Last cleanup: {when} — failed ({excerpt}).
+      </p>
+    );
+  }
+  const reconciled = cleanup.reconciled ?? 0;
+  const pruned = cleanup.pruned ?? 0;
+  const retentionFragment =
+    cleanup.retentionDays !== null
+      ? `, retention ${cleanup.retentionDays}d`
+      : "";
+  return (
+    <p
+      className="text-xs text-muted-foreground"
+      data-testid="text-last-recompute-cleanup"
+    >
+      Last cleanup: {when} — {reconciled} reconciled, {pruned} pruned
+      {retentionFragment}.
     </p>
   );
 }

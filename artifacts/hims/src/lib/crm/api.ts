@@ -586,6 +586,17 @@ export const accountsApi = {
   lastBulkRecompute: () =>
     get<LastBulkRecompute>(`/health/recompute-all/last-run`),
   /**
+   * Task #698 — Most recent `crm_health_recompute_runs` cleanup audit
+   * row. Powers the "Last cleanup" line on the customer-success admin
+   * card so operators can see at a glance that the nightly maintenance
+   * job is actually ticking and how much work it did last time. Returns
+   * `null` body when the cleanup has never run (fresh install).
+   */
+  lastHealthRecomputeCleanup: () =>
+    get<LastHealthRecomputeCleanup | null>(
+      `/health/recompute-all/cleanup/last-run`,
+    ),
+  /**
    * Trailing window of bulk-recompute runs (newest first) for the
    * caller's org. Powers the "Recent recomputes" history list under the
    * customer-success admin card on /crm/reports — admins use it to
@@ -707,6 +718,28 @@ export interface LastBulkRecompute {
  * `LastBulkRecompute["lastRun"]` so the "Recent recomputes" history list
  * on /crm/reports can reuse the same row renderer (Task #617).
  */
+/**
+ * Task #698 — Server-side shape returned by
+ * `GET /api/crm/health/recompute-all/cleanup/last-run`. Represents the
+ * most recent nightly `crm_health_recompute_runs` cleanup audit row,
+ * parsed back into structured fields so the /crm/reports admin card
+ * can render a "Last cleanup" line without re-parsing the compact
+ * summary string on the client.
+ *
+ * `reconciled` / `pruned` / `retentionDays` / `stalePlaceholderHours`
+ * are null on error rows (or for an older summary format that doesn't
+ * parse) — the UI falls back to a timestamp-only display in that case.
+ */
+export interface LastHealthRecomputeCleanup {
+  checkedAt: string;
+  ok: boolean;
+  reconciled: number | null;
+  pruned: number | null;
+  retentionDays: number | null;
+  stalePlaceholderHours: number | null;
+  errorMessage: string | null;
+}
+
 export interface BulkRecomputeRun {
   id: number;
   completedAt: string;

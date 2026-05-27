@@ -32,6 +32,7 @@ import {
   type HealthAlertSettings,
   healthAlertSettingsApi,
   type LastBulkRecompute,
+  type LastHealthRecomputeCleanup,
   type CrmActivity,
   type CrmCampaign,
   type CrmCampaignRecipient,
@@ -89,6 +90,8 @@ const k = {
   customerHealth: (params?: Record<string, unknown>) =>
     ["crm", "customer-health", params ?? {}] as const,
   lastBulkRecompute: () => ["crm", "health", "last-bulk-recompute"] as const,
+  lastHealthRecomputeCleanup: () =>
+    ["crm", "health", "last-recompute-cleanup"] as const,
   recentBulkRecomputes: (params: {
     limit: number;
     offset: number;
@@ -380,6 +383,27 @@ export function useLastBulkAccountHealth(
  * We also poll once a minute so a nightly run that lands while the
  * page is open shows up on its own.
  */
+/**
+ * Task #698 — Most recent nightly `crm_health_recompute_runs` cleanup
+ * audit row for the system. Drives the "Last cleanup" line on the
+ * customer-success admin card on /crm/reports so operators can see at
+ * a glance that the maintenance job is ticking and how much work it
+ * did last time. Polled once a minute so a fresh nightly tick lands
+ * without a manual refresh.
+ */
+export function useLastHealthRecomputeCleanup(
+  opts?: Partial<
+    UseQueryOptions<LastHealthRecomputeCleanup | null, ApiError>
+  >,
+) {
+  return useQuery<LastHealthRecomputeCleanup | null, ApiError>({
+    queryKey: k.lastHealthRecomputeCleanup(),
+    queryFn: () => accountsApi.lastHealthRecomputeCleanup(),
+    refetchInterval: 60_000,
+    ...opts,
+  });
+}
+
 export function useRecentBulkAccountHealthRuns(
   params: {
     limit?: number;

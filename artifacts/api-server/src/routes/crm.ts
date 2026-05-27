@@ -84,6 +84,7 @@ import { logger } from "../lib/logger";
 import {
   recordBulkRecomputeAudit,
   actorFromRequest,
+  getLastHealthRecomputeRunsCleanup,
 } from "../lib/crm-health-audit";
 
 const router: IRouter = Router();
@@ -824,6 +825,44 @@ router.get(
       res
         .status(500)
         .json({ error: "Failed to load last bulk recompute summary" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/health/recompute-all/cleanup/last-run (Task #698)
+ *
+ * Powers the "Last cleanup" line on the customer-success admin card on
+ * /crm/reports. The nightly cleanup job (Task #655) writes one
+ * `rbac_audit_logs` row per tick describing how many stale placeholders
+ * it reconciled and how many retention-aged rows it pruned. Surfacing
+ * the most recent row here gives org admins immediate confidence that
+ * the maintenance job is actually ticking without having to drop into
+ * the rbac audit inspector and filter by `cleanup_runs`.
+ *
+ * Same admin gate as `/last-run` so we don't leak system-scheduler
+ * activity to non-admins. The underlying row is org-less
+ * (`orgId = null`, written by the system actor), so the service does
+ * not filter by org — gating is purely role-based.
+ *
+ * Response: `LastHealthRecomputeRunsCleanup | null` — `null` when no
+ * cleanup row has ever been written.
+ */
+router.get(
+  "/crm/health/recompute-all/cleanup/last-run",
+  requireOrgAdminForBulkRecompute,
+  async (_req: Request, res: Response) => {
+    try {
+      const last = await getLastHealthRecomputeRunsCleanup();
+      res.json(last);
+    } catch (err) {
+      logger.error(
+        { err },
+        "[CRM HealthScore] last cleanup audit fetch failed",
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to load last cleanup audit row" });
     }
   },
 );

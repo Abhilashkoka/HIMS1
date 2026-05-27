@@ -32,6 +32,7 @@
  */
 import type { Request } from "express";
 import { db, rbacAuditLogsTable } from "@workspace/db";
+import { and, desc, eq } from "drizzle-orm";
 import { logger } from "./logger";
 
 export const CRM_HEALTH_AUDIT_MODULE = "crm_health";
@@ -245,4 +246,125 @@ export async function recordHealthRecomputeRunsCleanupAudit(
       "[CRM HealthScore] Cleanup audit log insert failed",
     );
   }
+}
+
+/**
+ * Shape returned by {@link getLastHealthRecomputeRunsCleanup} — the
+ * most recent nightly `crm_health_recompute_runs` cleanup tick, parsed
+ * back into structured fields so the /crm/reports admin card can render
+ * the timestamp + counts + retention window without re-parsing the
+ * compact summary string on the client.
+ *
+ * Both error rows (`ok: false`) and success rows (`ok: true`) are
+ * returned; the UI shows the timestamp either way so admins can spot a
+ * job that's been failing every night. `null` fields on a success row
+ * indicate the summary string did not match the canonical writer format
+ * (e.g. an older row from before the schema was stable) — the UI
+ * handles that by falling back to the timestamp-only display.
+ */
+export interface LastHealthRecomputeRunsCleanup {
+  /** ISO timestamp of when the audit row was written (cleanup completion). */
+  checkedAt: string;
+  /** `true` when the cleanup finished without throwing. */
+  ok: boolean;
+  /** Number of stale placeholder rows reconciled — null on error or unparseable. */
+  reconciled: number | null;
+  /** Number of retention-aged rows pruned — null on error or unparseable. */
+  pruned: number | null;
+  /** Retention window in days used by the cleanup — null on error or unparseable. */
+  retentionDays: number | null;
+  /** Stale placeholder threshold in hours used by the cleanup — null on error or unparseable. */
+  stalePlaceholderHours: number | null;
+  /** Free-form error excerpt when ok=false; null on success. */
+  errorMessage: string | null;
+}
+
+/**
+ * Parse the compact summary written by {@link buildCleanupSummary} back
+ * into structured numbers. Kept tolerant — an unrecognized format
+ * returns `null`s rather than throwing so a stale row from before a
+ * format change can never crash the admin card.
+ *
+ * The success format is:
+ *   `[scheduler] cleanup reconciled=N pruned=N retentionDays=N stalePlaceholderHours=N`
+ * The error format is:
+ *   `[scheduler] cleanup error=<message>`
+ */
+function parseCleanupSummary(summary: string | null): {
+  reconciled: number | null;
+  pruned: number | null;
+  retentionDays: number | null;
+  stalePlaceholderHours: number | null;
+  errorMessage: string | null;
+} {
+  const empty = {
+    reconciled: null,
+    pruned: null,
+    retentionDays: null,
+    stalePlaceholderHours: null,
+    errorMessage: null,
+  };
+  if (!summary) return empty;
+  const errorMatch = summary.match(/\bcleanup error=(.*)$/);
+  if (errorMatch) {
+    return { ...empty, errorMessage: errorMatch[1].trim() || "unknown" };
+  }
+  const num = (key: string): number | null => {
+    const m = summary.match(new RegExp(`\\b${key}=(-?\\d+)\\b`));
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) ? n : null;
+  };
+  return {
+    reconciled: num("reconciled"),
+    pruned: num("pruned"),
+    retentionDays: num("retentionDays"),
+    stalePlaceholderHours: num("stalePlaceholderHours"),
+    errorMessage: null,
+  };
+}
+
+/**
+ * Read the most recent `crm_health_recompute_runs` cleanup audit row.
+ *
+ * Returns `null` when no cleanup row has ever been written (fresh install
+ * or first day the scheduler is enabled) so the /crm/reports admin card
+ * can show a "never run" placeholder rather than blanking the line.
+ *
+ * The cleanup writer always uses the system actor (`orgId = null`), so
+ * the read does NOT scope by org — the row is global. Route-level admin
+ * gating is what keeps this off the wire for non-admins.
+ */
+export async function getLastHealthRecomputeRunsCleanup(): Promise<LastHealthRecomputeRunsCleanup | null> {
+  const rows = await db
+    .select({
+      checkedAt: rbacAuditLogsTable.checkedAt,
+      result: rbacAuditLogsTable.result,
+      denyReason: rbacAuditLogsTable.denyReason,
+    })
+    .from(rbacAuditLogsTable)
+    .where(
+      and(
+        eq(rbacAuditLogsTable.moduleKey, CRM_HEALTH_AUDIT_MODULE),
+        eq(rbacAuditLogsTable.actionKey, CRM_HEALTH_CLEANUP_ACTION),
+      ),
+    )
+    .orderBy(desc(rbacAuditLogsTable.checkedAt))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  const parsed = parseCleanupSummary(row.denyReason ?? null);
+  const checkedAt =
+    row.checkedAt instanceof Date
+      ? row.checkedAt.toISOString()
+      : new Date(row.checkedAt as unknown as string).toISOString();
+  return {
+    checkedAt,
+    ok: row.result === "allowed",
+    reconciled: parsed.reconciled,
+    pruned: parsed.pruned,
+    retentionDays: parsed.retentionDays,
+    stalePlaceholderHours: parsed.stalePlaceholderHours,
+    errorMessage: parsed.errorMessage,
+  };
 }
