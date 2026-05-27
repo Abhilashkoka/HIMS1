@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { rbacFetch } from "./rbac-api";
-import { RefreshCw } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
 
 interface Log {
   id: number;
@@ -151,6 +151,52 @@ export default function RbacAudit() {
     [logs, isRecomputeView],
   );
 
+  const downloadRecomputeCsv = () => {
+    if (!isRecomputeView || parsedRows.length === 0) return;
+    const header = ["Time", "Actor", "Source", "Outcome", "ok", "failed", "total", "Details"];
+    const escape = (v: unknown) => {
+      const s = v === null || v === undefined ? "" : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = parsedRows.map(({ log: l, parsed }) => {
+      const details =
+        parsed.outcome === "error" && parsed.errorMessage
+          ? parsed.errorMessage
+          : parsed.outcome === "rate_limited"
+            ? "Bounced by the per-org cooldown"
+            : "";
+      return [
+        new Date(l.checkedAt).toISOString(),
+        l.userName || (l.userId ?? ""),
+        parsed.source,
+        parsed.outcome,
+        parsed.ok ?? "",
+        parsed.failed ?? "",
+        parsed.total ?? "",
+        details,
+      ]
+        .map(escape)
+        .join(",");
+    });
+    const csv = [header.join(","), ...rows].join("\n");
+    const times = parsedRows.map(r => new Date(r.log.checkedAt).getTime()).filter(t => !Number.isNaN(t));
+    const toDateStr = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const rangeLabel =
+      times.length > 0
+        ? `${toDateStr(Math.min(...times))}_to_${toDateStr(Math.max(...times))}`
+        : toDateStr(Date.now());
+    const filename = `recompute-history_${rangeLabel}.csv`;
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="container mx-auto p-6 space-y-4">
       <div className="flex items-center justify-between">
@@ -158,9 +204,21 @@ export default function RbacAudit() {
           <h1 className="text-2xl font-bold">RBAC — Audit Log</h1>
           <p className="text-sm text-muted-foreground">{preset.description}</p>
         </div>
-        <Button onClick={() => load(preset)} variant="outline" data-testid="button-refresh-audit">
-          <RefreshCw className="h-4 w-4 mr-2" />Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          {isRecomputeView && (
+            <Button
+              onClick={downloadRecomputeCsv}
+              variant="outline"
+              disabled={loading || parsedRows.length === 0}
+              data-testid="button-download-recompute-csv"
+            >
+              <Download className="h-4 w-4 mr-2" />Download CSV
+            </Button>
+          )}
+          <Button onClick={() => load(preset)} variant="outline" data-testid="button-refresh-audit">
+            <RefreshCw className="h-4 w-4 mr-2" />Refresh
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Audit log filter presets">
