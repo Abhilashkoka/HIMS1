@@ -12496,6 +12496,129 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #599 — table-backed settings for the weekly filter dead-end
+  // digest (enabled, day-of-week, hour, minute, timezone, extras).
+  // Replaces the env-var-only configuration so org admins can self-
+  // serve cadence + extras without an operator. Mirrors the
+  // webhook-purger-digest settings panel pattern.
+  type FilterRescueDigestSettingsDTO = {
+    enabled: boolean;
+    frequency: "weekly";
+    dayOfWeek: number;
+    hourOfDay: number;
+    minuteOfHour: number;
+    timezone: string;
+    extraRecipients: string[];
+    lastSentAt: string | null;
+    lastPeriodId: string | null;
+    updatedAt: string | null;
+    smtpConfigured: boolean;
+  };
+  const filterRescueDigestSettingsQuery = useQuery<FilterRescueDigestSettingsDTO>({
+    queryKey: ["admin-webhook-filter-rescue-digest-settings"],
+    queryFn: () => jsonFetch("/admin/webhook-filter-rescue-digest-settings"),
+    enabled: isOrgAdmin,
+  });
+  const [filterRescueDigestForm, setFilterRescueDigestForm] = useState<
+    Partial<Pick<
+      FilterRescueDigestSettingsDTO,
+      "enabled" | "dayOfWeek" | "hourOfDay" | "minuteOfHour" | "timezone"
+    >>
+  >({});
+  const [filterRescueDigestExtrasText, setFilterRescueDigestExtrasText] =
+    useState<string>("");
+  const [filterRescueDigestExtrasTouched, setFilterRescueDigestExtrasTouched] =
+    useState(false);
+  useEffect(() => {
+    const d = filterRescueDigestSettingsQuery.data;
+    if (d) {
+      setFilterRescueDigestForm({});
+      setFilterRescueDigestExtrasText((d.extraRecipients ?? []).join(", "));
+      setFilterRescueDigestExtrasTouched(false);
+    }
+  }, [filterRescueDigestSettingsQuery.data]);
+  const mergedFilterRescueDigest = useMemo(() => {
+    const d = filterRescueDigestSettingsQuery.data;
+    if (!d) return null;
+    return { ...d, ...filterRescueDigestForm };
+  }, [filterRescueDigestSettingsQuery.data, filterRescueDigestForm]);
+  const saveFilterRescueDigestSettingsMutation = useMutation({
+    mutationFn: (patch: Record<string, unknown>) =>
+      jsonFetch<FilterRescueDigestSettingsDTO>(
+        "/admin/webhook-filter-rescue-digest-settings",
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({
+        queryKey: ["admin-webhook-filter-rescue-digest-settings"],
+      });
+      setFilterRescueDigestForm({});
+      setFilterRescueDigestExtrasTouched(false);
+      toast({
+        title: "Saved",
+        description: "Filter dead-end digest settings updated.",
+      });
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Save failed",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+  const sendFilterRescueDigestNowMutation = useMutation({
+    mutationFn: () =>
+      jsonFetch<{
+        results: Array<{
+          orgId: number;
+          orgName: string;
+          status: string;
+          recipientCount: number;
+        }>;
+      }>("/admin/webhook-filter-rescue-digest-settings/send-now", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({
+        queryKey: ["admin-webhook-filter-rescue-digest-log"],
+      });
+      const results = r.results ?? [];
+      const sent = results.filter((x) => x.status === "sent");
+      const sentRecipients = sent.reduce(
+        (a, x) => a + (Number(x.recipientCount) || 0),
+        0,
+      );
+      if (sent.length > 0) {
+        toast({
+          title: "Test digest sent",
+          description: `Delivered ${sent.length} org digest${sent.length === 1 ? "" : "s"} to ${sentRecipients} recipient${sentRecipients === 1 ? "" : "s"}.`,
+        });
+      } else if (results.length === 0) {
+        toast({
+          title: "Nothing to send",
+          description: "No orgs have filter dead-end events in the last 7 days.",
+        });
+      } else {
+        toast({
+          title: "Digest not sent",
+          description: `All ${results.length} candidate org${results.length === 1 ? "" : "s"} were skipped (${results.map((x) => x.status).join(", ")}).`,
+        });
+      }
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Send failed",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+
   const [resendConfirm, setResendConfirm] = useState<{
     orgId: number;
     orgName: string | null;
@@ -16301,6 +16424,224 @@ export default function WebhookSubscriptions() {
               >
                 No filter dead-ends recorded in the last 30 days.
               </p>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/*
+        Task #599 — table-backed settings for the weekly filter
+        dead-end digest. Replaces the env-var-only configuration so
+        org admins can toggle the digest, change cadence, and add
+        extra recipients (e.g. ops@company.com) without an operator.
+        Sits directly above the digest history card so admins
+        configure → confirm in one scroll.
+      */}
+      {isOrgAdmin ? (
+        <Card data-testid="card-webhook-filter-rescue-digest-settings">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5" /> Filter dead-end digest
+            </CardTitle>
+            <CardDescription>
+              Sends a once-a-week email summary of the saved-filter
+              combos that hid every row from your admins on the
+              Webhooks page (the same data the "Filter dead-ends (last
+              30 days)" card above renders, but emailed once a week).
+              Changes take effect within a minute without an API
+              restart. Recipients are your org's admin accounts plus
+              any extras you list below.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            {filterRescueDigestSettingsQuery.isLoading ? (
+              <div
+                className="h-32 bg-muted animate-pulse rounded-lg"
+                data-testid="text-filter-rescue-digest-settings-loading"
+              />
+            ) : filterRescueDigestSettingsQuery.isError || !mergedFilterRescueDigest ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-filter-rescue-digest-settings-error"
+              >
+                Failed to load digest settings.
+              </p>
+            ) : (
+              <>
+                {mergedFilterRescueDigest.smtpConfigured === false ? (
+                  <div
+                    className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 dark:text-amber-100 dark:bg-amber-950/30 dark:border-amber-700/50"
+                    data-testid="banner-filter-rescue-digest-no-smtp"
+                  >
+                    <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <div className="font-medium">SMTP is not configured.</div>
+                      <div className="text-xs mt-0.5">
+                        The digest will only be delivered once <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, and <code>SMTP_FROM</code> are set on the server.
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div
+                  className="flex items-center justify-between"
+                  data-testid="toggle-filter-rescue-digest-enabled"
+                >
+                  <div>
+                    <p className="font-medium">Enable weekly digest</p>
+                    <p className="text-sm text-muted-foreground">
+                      When off, no scheduled digests are sent. You can still send a test below.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={mergedFilterRescueDigest.enabled}
+                    onCheckedChange={(v) =>
+                      setFilterRescueDigestForm((p) => ({ ...p, enabled: v }))
+                    }
+                    data-testid="switch-filter-rescue-digest-enabled"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label>Day of week</Label>
+                    <Select
+                      value={String(mergedFilterRescueDigest.dayOfWeek)}
+                      onValueChange={(v) =>
+                        setFilterRescueDigestForm((p) => ({
+                          ...p,
+                          dayOfWeek: parseInt(v, 10),
+                        }))
+                      }
+                    >
+                      <SelectTrigger data-testid="select-filter-rescue-digest-day">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="0">Sunday</SelectItem>
+                        <SelectItem value="1">Monday</SelectItem>
+                        <SelectItem value="2">Tuesday</SelectItem>
+                        <SelectItem value="3">Wednesday</SelectItem>
+                        <SelectItem value="4">Thursday</SelectItem>
+                        <SelectItem value="5">Friday</SelectItem>
+                        <SelectItem value="6">Saturday</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Hour (0–23)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={mergedFilterRescueDigest.hourOfDay}
+                      onChange={(e) =>
+                        setFilterRescueDigestForm((p) => ({
+                          ...p,
+                          hourOfDay: parseInt(e.target.value || "0", 10),
+                        }))
+                      }
+                      data-testid="input-filter-rescue-digest-hour"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Minute (0–59)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={mergedFilterRescueDigest.minuteOfHour}
+                      onChange={(e) =>
+                        setFilterRescueDigestForm((p) => ({
+                          ...p,
+                          minuteOfHour: parseInt(e.target.value || "0", 10),
+                        }))
+                      }
+                      data-testid="input-filter-rescue-digest-minute"
+                    />
+                  </div>
+                  <div className="space-y-2 md:col-span-3">
+                    <Label>Timezone (IANA name)</Label>
+                    <Input
+                      type="text"
+                      value={mergedFilterRescueDigest.timezone}
+                      onChange={(e) =>
+                        setFilterRescueDigestForm((p) => ({
+                          ...p,
+                          timezone: e.target.value,
+                        }))
+                      }
+                      placeholder="UTC"
+                      data-testid="input-filter-rescue-digest-timezone"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      e.g. <code>UTC</code>, <code>America/New_York</code>, <code>Asia/Kolkata</code>. The hour/minute above are interpreted in this timezone.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Extra recipients</Label>
+                  <Textarea
+                    value={filterRescueDigestExtrasText}
+                    onChange={(e) => {
+                      setFilterRescueDigestExtrasText(e.target.value);
+                      setFilterRescueDigestExtrasTouched(true);
+                    }}
+                    placeholder="ops@company.com, reliability@company.com"
+                    rows={3}
+                    data-testid="textarea-filter-rescue-digest-extras"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Comma-, semicolon- or newline-separated email addresses. Added to every org's digest in addition to the role-derived admin recipients.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <Button
+                    onClick={() => {
+                      const patch: Record<string, unknown> = {
+                        ...filterRescueDigestForm,
+                      };
+                      if (filterRescueDigestExtrasTouched) {
+                        patch.extraRecipients = filterRescueDigestExtrasText
+                          .split(/[\n,;]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                      }
+                      if (Object.keys(patch).length === 0) {
+                        toast({
+                          title: "No changes",
+                          description: "Nothing to save.",
+                        });
+                        return;
+                      }
+                      saveFilterRescueDigestSettingsMutation.mutate(patch);
+                    }}
+                    disabled={
+                      saveFilterRescueDigestSettingsMutation.isPending ||
+                      (Object.keys(filterRescueDigestForm).length === 0 &&
+                        !filterRescueDigestExtrasTouched)
+                    }
+                    data-testid="button-save-filter-rescue-digest"
+                  >
+                    {saveFilterRescueDigestSettingsMutation.isPending
+                      ? "Saving…"
+                      : "Save settings"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => sendFilterRescueDigestNowMutation.mutate()}
+                    disabled={sendFilterRescueDigestNowMutation.isPending}
+                    data-testid="button-send-filter-rescue-digest-now"
+                  >
+                    <Send className="h-3.5 w-3.5 mr-1.5" />
+                    {sendFilterRescueDigestNowMutation.isPending
+                      ? "Sending…"
+                      : "Send test now"}
+                  </Button>
+                </div>
+              </>
             )}
           </CardContent>
         </Card>

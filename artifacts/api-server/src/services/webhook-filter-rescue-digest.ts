@@ -71,6 +71,7 @@ const WINDOW_DAYS = 7;
 const TOP_LIMIT = 3;
 
 let logTableReady: Promise<void> | null = null;
+let settingsTableReady: Promise<void> | null = null;
 
 export interface FilterRescueDigestSettings extends DigestSettingsLike {
   enabled: boolean;
@@ -79,7 +80,14 @@ export interface FilterRescueDigestSettings extends DigestSettingsLike {
   minuteOfHour: number;
   dayOfWeek: number;
   timezone: string;
-  lastPeriodId: null;
+  /** Operator-configured email addresses that always receive the digest
+   *  in addition to the per-org admin role recipients. Useful for an
+   *  `ops@company.com` mailing list that wants visibility across every
+   *  tenant's weekly summary. */
+  extraRecipients: string[];
+  lastSentAt: string | null;
+  lastPeriodId: string | null;
+  updatedAt: string | null;
 }
 
 /**
@@ -112,16 +120,221 @@ function intEnv(name: string, def: number, min: number, max: number): number {
   return i;
 }
 
-export function loadDigestSettings(): FilterRescueDigestSettings {
+/**
+ * Seed values for a fresh install. The env vars
+ * (`WEBHOOK_FILTER_RESCUE_DIGEST_*`) are read once when the singleton
+ * settings row is first created in `ensureSettingsTable`; after that,
+ * admins manage cadence/enabled/extras from the Webhooks page. This
+ * preserves the existing operator-set defaults from before Task #599
+ * while letting org admins self-serve afterwards.
+ */
+function envSeedSettings(): {
+  enabled: boolean;
+  hourOfDay: number;
+  minuteOfHour: number;
+  dayOfWeek: number;
+  timezone: string;
+} {
   const tz = process.env["WEBHOOK_FILTER_RESCUE_DIGEST_TZ"] || "UTC";
   return {
     enabled: process.env["WEBHOOK_FILTER_RESCUE_DIGEST_ENABLED"] !== "false",
-    frequency: "weekly",
     hourOfDay: intEnv("WEBHOOK_FILTER_RESCUE_DIGEST_HOUR_UTC", 8, 0, 23),
     minuteOfHour: intEnv("WEBHOOK_FILTER_RESCUE_DIGEST_MINUTE", 0, 0, 59),
     dayOfWeek: intEnv("WEBHOOK_FILTER_RESCUE_DIGEST_DAY", 1, 0, 6),
     timezone: isValidTimezone(tz) ? tz : "UTC",
+  };
+}
+
+function ensureSettingsTable(): Promise<void> {
+  if (!settingsTableReady) {
+    settingsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS webhook_filter_rescue_digest_settings (
+          id               INTEGER PRIMARY KEY DEFAULT 1,
+          enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+          day_of_week      INTEGER NOT NULL DEFAULT 1,
+          hour_of_day      INTEGER NOT NULL DEFAULT 8,
+          minute_of_hour   INTEGER NOT NULL DEFAULT 0,
+          timezone         TEXT NOT NULL DEFAULT 'UTC',
+          extra_recipients TEXT[] NOT NULL DEFAULT '{}',
+          last_sent_at     TIMESTAMPTZ,
+          last_period_id   TEXT,
+          updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT webhook_filter_rescue_digest_settings_singleton CHECK (id = 1)
+        )
+      `);
+      const seed = envSeedSettings();
+      await db.execute(sql`
+        INSERT INTO webhook_filter_rescue_digest_settings
+          (id, enabled, day_of_week, hour_of_day, minute_of_hour, timezone)
+        VALUES (1, ${seed.enabled}, ${seed.dayOfWeek}, ${seed.hourOfDay},
+                ${seed.minuteOfHour}, ${seed.timezone})
+        ON CONFLICT (id) DO NOTHING
+      `);
+    })().catch(err => {
+      settingsTableReady = null;
+      throw err;
+    });
+  }
+  return settingsTableReady;
+}
+
+interface SettingsRow {
+  enabled: boolean;
+  day_of_week: number;
+  hour_of_day: number;
+  minute_of_hour: number;
+  timezone: string;
+  extra_recipients: string[] | null;
+  last_sent_at: string | Date | null;
+  last_period_id: string | null;
+  updated_at: string | Date | null;
+}
+
+function normalizeRecipients(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const out = new Set<string>();
+  for (const v of input) {
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim().toLowerCase();
+    if (trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      out.add(trimmed);
+    }
+  }
+  return [...out].sort();
+}
+
+function rowToSettings(row: SettingsRow): FilterRescueDigestSettings {
+  return {
+    enabled: !!row.enabled,
+    frequency: "weekly",
+    hourOfDay: Math.max(0, Math.min(23, Number(row.hour_of_day) || 0)),
+    minuteOfHour: Math.max(0, Math.min(59, Number(row.minute_of_hour) || 0)),
+    dayOfWeek: Math.max(0, Math.min(6, Number(row.day_of_week) || 0)),
+    timezone: row.timezone || "UTC",
+    extraRecipients: normalizeRecipients(row.extra_recipients),
+    lastSentAt: row.last_sent_at
+      ? new Date(row.last_sent_at as string).toISOString()
+      : null,
+    lastPeriodId: row.last_period_id,
+    updatedAt: row.updated_at
+      ? new Date(row.updated_at as string).toISOString()
+      : null,
+  };
+}
+
+export async function getFilterRescueDigestSettings(): Promise<FilterRescueDigestSettings> {
+  await ensureSettingsTable();
+  const r = await db.execute(sql`
+    SELECT enabled, day_of_week, hour_of_day, minute_of_hour, timezone,
+           extra_recipients, last_sent_at, last_period_id, updated_at
+      FROM webhook_filter_rescue_digest_settings WHERE id = 1
+  `);
+  const row = r.rows[0] as unknown as SettingsRow | undefined;
+  if (!row) {
+    const seed = envSeedSettings();
+    return {
+      ...seed,
+      frequency: "weekly",
+      extraRecipients: [],
+      lastSentAt: null,
+      lastPeriodId: null,
+      updatedAt: null,
+    };
+  }
+  return rowToSettings(row);
+}
+
+export interface FilterRescueDigestSettingsUpdate {
+  enabled?: boolean;
+  dayOfWeek?: number;
+  hourOfDay?: number;
+  minuteOfHour?: number;
+  timezone?: string;
+  extraRecipients?: string[];
+}
+
+export async function updateFilterRescueDigestSettings(
+  patch: FilterRescueDigestSettingsUpdate,
+): Promise<FilterRescueDigestSettings> {
+  await ensureSettingsTable();
+  const current = await getFilterRescueDigestSettings();
+  const next: FilterRescueDigestSettings = {
+    ...current,
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.dayOfWeek !== undefined ? { dayOfWeek: patch.dayOfWeek } : {}),
+    ...(patch.hourOfDay !== undefined ? { hourOfDay: patch.hourOfDay } : {}),
+    ...(patch.minuteOfHour !== undefined
+      ? { minuteOfHour: patch.minuteOfHour }
+      : {}),
+    ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+    ...(patch.extraRecipients !== undefined
+      ? { extraRecipients: normalizeRecipients(patch.extraRecipients) }
+      : {}),
+  };
+
+  if (
+    !Number.isInteger(next.dayOfWeek) ||
+    next.dayOfWeek < 0 ||
+    next.dayOfWeek > 6
+  ) {
+    throw new Error("dayOfWeek must be an integer between 0 (Sun) and 6 (Sat)");
+  }
+  if (
+    !Number.isInteger(next.hourOfDay) ||
+    next.hourOfDay < 0 ||
+    next.hourOfDay > 23
+  ) {
+    throw new Error("hourOfDay must be an integer between 0 and 23");
+  }
+  if (
+    !Number.isInteger(next.minuteOfHour) ||
+    next.minuteOfHour < 0 ||
+    next.minuteOfHour > 59
+  ) {
+    throw new Error("minuteOfHour must be an integer between 0 and 59");
+  }
+  if (!isValidTimezone(next.timezone)) {
+    throw new Error(`Unknown timezone: ${next.timezone}`);
+  }
+
+  await pool.query(
+    `UPDATE webhook_filter_rescue_digest_settings
+        SET enabled = $1,
+            day_of_week = $2,
+            hour_of_day = $3,
+            minute_of_hour = $4,
+            timezone = $5,
+            extra_recipients = $6::text[],
+            updated_at = NOW()
+      WHERE id = 1`,
+    [
+      next.enabled,
+      next.dayOfWeek,
+      next.hourOfDay,
+      next.minuteOfHour,
+      next.timezone,
+      next.extraRecipients,
+    ],
+  );
+  return await getFilterRescueDigestSettings();
+}
+
+/**
+ * Back-compat shim: the rest of this module previously called
+ * `loadDigestSettings()` synchronously to pull env-var defaults. It is
+ * kept exported for any test/script imports that haven't been migrated
+ * yet — new code should call the async `getFilterRescueDigestSettings()`.
+ */
+export function loadDigestSettings(): FilterRescueDigestSettings {
+  const seed = envSeedSettings();
+  return {
+    ...seed,
+    frequency: "weekly",
+    extraRecipients: [],
+    lastSentAt: null,
     lastPeriodId: null,
+    updatedAt: null,
   };
 }
 
@@ -512,7 +725,23 @@ async function runForOrg(
   // from — admins manage one list and it silences every digest for
   // that recipient.
   const excluded = await getDigestExcludedRecipients();
-  const recipients = applyDigestOptOuts(roleRecipients, excluded);
+  const filteredRoleRecipients = applyDigestOptOuts(roleRecipients, excluded);
+  // Union the operator-configured extras (set once globally on the
+  // singleton settings row, e.g. `ops@company.com`) into every org's
+  // recipient list. Extras are NOT subject to the cross-digest opt-out
+  // list — they are explicit opt-ins set by an admin and intended to
+  // ride along regardless of personal preferences (same posture as the
+  // purger digest's extras).
+  const settings = await getFilterRescueDigestSettings().catch(() => null);
+  const extras = settings?.extraRecipients ?? [];
+  const dedup = new Set<string>(
+    filteredRoleRecipients.map(e => e.trim().toLowerCase()),
+  );
+  for (const e of extras) {
+    const lc = e.trim().toLowerCase();
+    if (lc) dedup.add(lc);
+  }
+  const recipients = [...dedup].sort();
   if (recipients.length === 0) {
     if (periodId) {
       await recordLog(org.id, periodId, "skipped_no_recipients", data, 0);
@@ -726,7 +955,7 @@ export async function runFilterRescueDigest(opts?: {
   force?: boolean;
 }): Promise<OrgDigestResult[]> {
   const now = opts?.now ?? new Date();
-  const settings = loadDigestSettings();
+  const settings = await getFilterRescueDigestSettings();
   const { periodId } = computeDigestDueState(settings, now);
   const windowTo = now;
   const windowFrom = new Date(windowTo.getTime() - WINDOW_DAYS * 24 * 60 * 60 * 1000);
@@ -853,7 +1082,7 @@ const TICK_INTERVAL_MS = 60 * 1000;
 export async function tickFilterRescueDigest(
   now: Date = new Date(),
 ): Promise<OrgDigestResult[] | null> {
-  const settings = loadDigestSettings();
+  const settings = await getFilterRescueDigestSettings();
   if (!settings.enabled) return null;
   const { due, periodId } = computeDigestDueState(settings, now);
   if (!due || !periodId) return null;
@@ -885,6 +1114,30 @@ export async function tickFilterRescueDigest(
     } catch (e) {
       console.error(
         `[Webhook Filter Rescue Digest] Org ${o.id} (${o.name}) failed:`,
+        e,
+      );
+    }
+  }
+
+  // Stamp the singleton settings row whenever the scheduler actually
+  // delivered a digest for this period — gives the admin UI a
+  // "last sent" timestamp that mirrors the purger digest panel and
+  // lets future consumers (alerting, support tooling) trust those
+  // columns instead of having to JOIN the log table. Skips on
+  // schedule with no real sends (all skipped_no_*), so the field
+  // tracks successful runs rather than every tick.
+  if (results.some(r => r.status === "sent")) {
+    try {
+      await pool.query(
+        `UPDATE webhook_filter_rescue_digest_settings
+            SET last_sent_at = NOW(),
+                last_period_id = $1
+          WHERE id = 1`,
+        [periodId],
+      );
+    } catch (e) {
+      console.warn(
+        "[Webhook Filter Rescue Digest] Failed to persist last_sent_at:",
         e,
       );
     }

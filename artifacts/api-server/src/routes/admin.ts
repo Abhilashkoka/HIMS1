@@ -50,7 +50,10 @@ import {
   updateStallCountAlertSettings,
 } from "../services/webhook-purger-stall-count-alert";
 import {
+  getFilterRescueDigestSettings,
+  updateFilterRescueDigestSettings,
   listFilterRescueDigestLog,
+  runFilterRescueDigest,
   runFilterRescueDigestForOrg,
 } from "../services/webhook-filter-rescue-digest";
 import {
@@ -1130,6 +1133,66 @@ router.get("/admin/webhook-purger-digest-log", ...adminOnly, async (req, res) =>
     res.json({ smtpConfigured: isEmailConfigured(), entries });
   } catch (err) { dbError(res, err); }
 });
+
+// ── Webhook Filter Dead-End Digest Settings (Task #599) ──
+// Replaces the env-var-only configuration of the weekly filter dead-end
+// digest with a singleton table-backed settings panel: enabled,
+// dayOfWeek, hourOfDay, minuteOfHour, timezone, extra_recipients. The
+// env vars (`WEBHOOK_FILTER_RESCUE_DIGEST_*`) are still honoured as the
+// seed values when the row is first created so existing deploys keep
+// the same defaults. Mirrors the webhook-purger-digest endpoints.
+
+router.get(
+  "/admin/webhook-filter-rescue-digest-settings",
+  ...adminOnly,
+  async (_req, res) => {
+    try {
+      const s = await getFilterRescueDigestSettings();
+      res.json({ ...s, smtpConfigured: isEmailConfigured() });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+const filterRescueDigestUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  dayOfWeek: z.number().int().min(0).max(6).optional(),
+  hourOfDay: z.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.number().int().min(0).max(59).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  // Capped to discourage misuse as a distribution list — for large
+  // groups, route through a mailing list alias.
+  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+}).strict();
+
+router.patch(
+  "/admin/webhook-filter-rescue-digest-settings",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = filterRescueDigestUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    try {
+      const updated = await updateFilterRescueDigestSettings(parsed.data);
+      res.json({ ...updated, smtpConfigured: isEmailConfigured() });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      res.status(400).json({ error: msg });
+    }
+  },
+);
+
+router.post(
+  "/admin/webhook-filter-rescue-digest-settings/send-now",
+  ...adminOnly,
+  async (_req, res) => {
+    try {
+      const results = await runFilterRescueDigest({ force: true });
+      res.json({ results });
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 // Task #600: surface the per-send rows from
 // `webhook_filter_rescue_digest_log` so admins can confirm "yes, the
