@@ -379,13 +379,21 @@ function safeKey(v: unknown): string | undefined {
   return SAFE_KEY.test(t) ? t : undefined;
 }
 
+function parseIsoTs(v: unknown): Date | undefined {
+  if (typeof v !== "string" || !v.trim()) return undefined;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
 router.get("/admin/rbac/audit-logs", requireAuth, requireAdmin, async (req, res) => {
   try {
     const orgId = readOrgId(req);
     const limit = Math.min(Number(req.query.limit) || 200, 500);
     const moduleKey = safeKey(req.query.moduleKey);
     const actionKey = safeKey(req.query.actionKey);
-    const logs = await getRecentAuditLogs(orgId, limit, { moduleKey, actionKey });
+    const from = parseIsoTs(req.query.from);
+    const to = parseIsoTs(req.query.to);
+    const logs = await getRecentAuditLogs(orgId, limit, { moduleKey, actionKey, from, to });
     res.json({ logs });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

@@ -3,7 +3,7 @@ import {
   rbacModulesTable, rbacScreensTable, rbacTabsTable, rbacActionsTable,
   rbacRolesTable, rbacPermissionsTable, rbacUserRolesTable, rbacAuditLogsTable,
 } from "@workspace/db";
-import { and, eq, gte, isNull, or, inArray, desc } from "drizzle-orm";
+import { and, eq, gte, isNull, lte, or, inArray, desc } from "drizzle-orm";
 import { getCacheAdapter } from "../../lib/cache";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -270,7 +270,7 @@ const GLOBAL_SCHEDULER_FILTERS: ReadonlySet<string> = new Set([
 export async function getRecentAuditLogs(
   orgId: number,
   limit = 200,
-  filter?: { moduleKey?: string; actionKey?: string },
+  filter?: { moduleKey?: string; actionKey?: string; from?: Date; to?: Date },
 ) {
   const allowGlobal =
     !!filter?.moduleKey &&
@@ -282,6 +282,8 @@ export async function getRecentAuditLogs(
   const clauses = [tenantWhere];
   if (filter?.moduleKey) clauses.push(eq(rbacAuditLogsTable.moduleKey, filter.moduleKey));
   if (filter?.actionKey) clauses.push(eq(rbacAuditLogsTable.actionKey, filter.actionKey));
+  if (filter?.from) clauses.push(gte(rbacAuditLogsTable.checkedAt, filter.from));
+  if (filter?.to) clauses.push(lte(rbacAuditLogsTable.checkedAt, filter.to));
   return db.select().from(rbacAuditLogsTable)
     .where(clauses.length === 1 ? clauses[0] : and(...clauses))
     .orderBy(desc(rbacAuditLogsTable.checkedAt)).limit(limit);

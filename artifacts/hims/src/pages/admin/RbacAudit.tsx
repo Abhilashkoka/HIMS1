@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useSearch } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { rbacFetch } from "./rbac-api";
@@ -119,20 +122,56 @@ function OutcomeBadge({ outcome }: { outcome: RecomputeOutcome }) {
   return <Badge variant="outline">—</Badge>;
 }
 
+// Convert a `datetime-local` input value ("YYYY-MM-DDTHH:mm") to an ISO
+// string in the user's local timezone, or "" if blank.
+function localInputToIso(v: string): string {
+  if (!v) return "";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+// Convert an ISO timestamp back to the "YYYY-MM-DDTHH:mm" shape that
+// the <input type="datetime-local"> control expects.
+function isoToLocalInput(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export default function RbacAudit() {
   const { toast } = useToast();
+  const search = useSearch();
+  const [, setLocation] = useLocation();
   const [logs, setLogs] = useState<Log[]>([]);
   const [loading, setLoading] = useState(true);
-  const [presetId, setPresetId] = useState<string>("all");
+
+  const initial = useMemo(() => {
+    const sp = new URLSearchParams(search);
+    return {
+      presetId: sp.get("preset") || "all",
+      from: sp.get("from") || "",
+      to: sp.get("to") || "",
+    };
+  }, []); // read once on mount; subsequent changes flow from local state
+
+  const [presetId, setPresetId] = useState<string>(initial.presetId);
+  // Date inputs hold values in the user's local timezone; the ISO form is
+  // computed only when we hit the server or write the URL.
+  const [fromLocal, setFromLocal] = useState<string>(isoToLocalInput(initial.from));
+  const [toLocal, setToLocal] = useState<string>(isoToLocalInput(initial.to));
 
   const preset = PRESETS.find(p => p.id === presetId) ?? PRESETS[0];
 
-  const load = async (p: Preset) => {
+  const load = useCallback(async (p: Preset, fromIso: string, toIso: string) => {
     setLoading(true);
     try {
       const qs = new URLSearchParams({ limit: "300" });
       if (p.moduleKey) qs.set("moduleKey", p.moduleKey);
       if (p.actionKey) qs.set("actionKey", p.actionKey);
+      if (fromIso) qs.set("from", fromIso);
+      if (toIso) qs.set("to", toIso);
       const r = await rbacFetch<{ logs: Log[] }>(`/admin/rbac/audit-logs?${qs.toString()}`);
       setLogs(r.logs);
     } catch (e: any) {
@@ -140,9 +179,33 @@ export default function RbacAudit() {
     } finally {
       setLoading(false);
     }
+  }, [toast]);
+
+  // Sync the URL whenever the filter (preset + date range) changes so the
+  // view is shareable. Uses replaceState to avoid polluting browser history.
+  useEffect(() => {
+    const fromIso = localInputToIso(fromLocal);
+    const toIso = localInputToIso(toLocal);
+    const sp = new URLSearchParams();
+    if (presetId && presetId !== "all") sp.set("preset", presetId);
+    if (fromIso) sp.set("from", fromIso);
+    if (toIso) sp.set("to", toIso);
+    const qs = sp.toString();
+    const next = qs ? `?${qs}` : "";
+    if (next !== (search ? `?${search}` : "")) {
+      setLocation(next, { replace: true });
+    }
+    load(preset, fromIso, toIso);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetId, fromLocal, toLocal]);
+
+  const clearDates = () => {
+    setFromLocal("");
+    setToLocal("");
   };
 
-  useEffect(() => { load(preset); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [presetId]);
+  const refresh = () =>
+    load(preset, localInputToIso(fromLocal), localInputToIso(toLocal));
 
   const isRecomputeView = preset.id === "crm-health-recompute";
 
@@ -215,10 +278,45 @@ export default function RbacAudit() {
               <Download className="h-4 w-4 mr-2" />Download CSV
             </Button>
           )}
-          <Button onClick={() => load(preset)} variant="outline" data-testid="button-refresh-audit">
+          <Button onClick={refresh} variant="outline" data-testid="button-refresh-audit">
             <RefreshCw className="h-4 w-4 mr-2" />Refresh
           </Button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3" aria-label="Date range filter">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="audit-from" className="text-xs">From</Label>
+          <Input
+            id="audit-from"
+            type="datetime-local"
+            value={fromLocal}
+            onChange={e => setFromLocal(e.target.value)}
+            className="h-9 w-[14rem]"
+            data-testid="input-audit-from"
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="audit-to" className="text-xs">To</Label>
+          <Input
+            id="audit-to"
+            type="datetime-local"
+            value={toLocal}
+            onChange={e => setToLocal(e.target.value)}
+            className="h-9 w-[14rem]"
+            data-testid="input-audit-to"
+          />
+        </div>
+        {(fromLocal || toLocal) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={clearDates}
+            data-testid="button-clear-dates"
+          >
+            Clear dates
+          </Button>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Audit log filter presets">
