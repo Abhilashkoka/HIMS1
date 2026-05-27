@@ -47,7 +47,11 @@ import {
   SCHEDULER_ACTOR,
   schedulerActorForOrg,
 } from "../../lib/crm-health-audit";
-import { sweepHealthRecomputeAlerts } from "./healthRecomputeAlerts";
+import {
+  sweepHealthRecomputeAlerts,
+  notifyHealthRecomputeCleanupResult,
+  getCleanupReconcileThreshold,
+} from "./healthRecomputeAlerts";
 
 const TICK_INTERVAL_MS = 60 * 1000; // every minute
 const HEALTH_HOUR_UTC = Number(process.env.CRM_HEALTH_HOUR_UTC ?? "2");
@@ -176,6 +180,32 @@ async function runHealthRecomputeRunsCleanup(): Promise<void> {
       retentionDays: r.retentionDays,
       stalePlaceholderHours: r.stalePlaceholderHours,
     });
+
+    // Task #699 — page admins when the cleanup keeps reconciling lots
+    // of stuck runs night after night. A small trickle is normal; a
+    // sustained spike means the bulk recompute itself is failing
+    // silently. The notify call is wrapped in its own try/catch so an
+    // alerting subsystem hiccup never masks the cleanup audit row.
+    try {
+      const threshold = getCleanupReconcileThreshold();
+      const n = await notifyHealthRecomputeCleanupResult({
+        reconciledStale: r.reconciledStale,
+        prunedOld: r.prunedOld,
+        retentionDays: r.retentionDays,
+        stalePlaceholderHours: r.stalePlaceholderHours,
+        threshold,
+      });
+      // eslint-disable-next-line no-console
+      console.log(
+        `[CRM Scheduler] Health-recompute-runs cleanup alert: status=${n.evaluation.status} reconciled=${n.evaluation.reconciledStale} threshold=${n.evaluation.threshold} raised=${n.alertRaised} resolved=${n.alertResolved} email=${n.emailSent} recovery=${n.recoveryEmailSent}`,
+      );
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(
+        "[CRM Scheduler] Health-recompute-runs cleanup alert error:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   } catch (err) {
     // Never crash the scheduler tick — log, write a "denied" audit
     // row so operators can grep for the failure, and let the next

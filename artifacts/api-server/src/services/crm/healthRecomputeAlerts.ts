@@ -948,3 +948,338 @@ export async function sweepHealthRecomputeAlerts(
     recoveryEmailsSent,
   };
 }
+
+/* -------------------------------------------------------------------------
+ * Cleanup-reconcile alert (Task #699)
+ *
+ * The nightly `cleanupHealthRecomputeRuns` pass reconciles "in-progress"
+ * placeholder rows that never completed (a recompute that crashed mid-way,
+ * a host that was killed, an unhandled exception in `recomputeAll`, etc.)
+ * by stamping them as unambiguously failed. A small trickle of reconciles
+ * (1–2 per night across all tenants) is normal — manual recomputes that
+ * the user navigated away from, the occasional restart. Dozens night
+ * after night, however, is a signal that the bulk recompute itself is
+ * silently failing and producing fresh stale placeholders every run.
+ *
+ * Today the cleanup just stamps them and moves on; nobody is told. This
+ * alert surfaces that case via the same admin-alert + email plumbing the
+ * per-org sweep already uses:
+ *   - upserts a single GLOBAL admin_alerts row (org_id IS NULL) keyed on
+ *     a stable code so repeat firings reuse the row;
+ *   - dispatches one transition email per healthy→alerting flip and one
+ *     recovery email per alerting→healthy flip, reusing the digest
+ *     recipient / opt-out plumbing;
+ *   - auto-resolves on the next night that comes in under the threshold.
+ *
+ * Likely root causes when this fires:
+ *   - `recomputeAll` is crashing — check the scheduler log for a
+ *     `[CRM Scheduler] Health job error:` line on the same night.
+ *   - The AI / HMIS provider is timing out for the whole pass so every
+ *     per-account write throws, leaving the claim-row placeholder
+ *     stranded with `completedAt = startedAt`.
+ *   - The host is being killed mid-recompute (OOM, deploy roll) — the
+ *     claim row outlives the process.
+ *   - A spike of MANUAL recomputes that the operator navigated away
+ *     from before they finished. Rare, but possible during incident
+ *     drills — re-check the next morning's cleanup count before
+ *     digging deeper.
+ *
+ * Threshold: configurable via `CRM_HEALTH_CLEANUP_RECONCILE_THRESHOLD`
+ * (positive integer; default 5). Reconciles >= threshold raises the
+ * alert; reconciles < threshold (including the next clean night)
+ * resolves it. We deliberately do NOT add a separate per-org override
+ * for this one — it is a single global cleanup pass that operates
+ * across all tenants in one statement.
+ * ----------------------------------------------------------------------- */
+
+export const DEFAULT_CLEANUP_RECONCILE_THRESHOLD = 5;
+export const CLEANUP_RECONCILE_ALERT_CODE =
+  "crm.health_recompute.cleanup_reconcile_high";
+
+/** Env-tunable threshold; positive integer, falls back to default on
+ *  unset/malformed/<=0 values (matches the other CRM thresholds). */
+export function getCleanupReconcileThreshold(): number {
+  const raw = process.env.CRM_HEALTH_CLEANUP_RECONCILE_THRESHOLD;
+  if (raw === undefined || raw === "") return DEFAULT_CLEANUP_RECONCILE_THRESHOLD;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_CLEANUP_RECONCILE_THRESHOLD;
+  // Round down so "5.9" never silently lowers the threshold to 5 in one
+  // env and 6 in another — operators expressing "5" should get 5.
+  // Re-check positivity AFTER flooring: a fractional value in (0, 1)
+  // would otherwise floor to 0 and effectively disable the alert by
+  // making every cleanup (reconciledStale >= 0) page on every night.
+  const floored = Math.floor(n);
+  if (floored <= 0) return DEFAULT_CLEANUP_RECONCILE_THRESHOLD;
+  return floored;
+}
+
+export interface CleanupAlertInput {
+  reconciledStale: number;
+  prunedOld: number;
+  retentionDays: number;
+  stalePlaceholderHours: number;
+  threshold: number;
+}
+
+export type CleanupAlertStatus = "healthy" | "alerting";
+
+export interface CleanupAlertEvaluation {
+  status: CleanupAlertStatus;
+  reconciledStale: number;
+  threshold: number;
+  message: string;
+}
+
+/**
+ * Pure decision function — fires when reconciledStale meets or exceeds
+ * the threshold. We use `>=` (not `>`) so an operator setting the
+ * threshold to `5` gets paged on exactly 5 reconciles, matching the
+ * task's "e.g. 5 rows in a single nightly pass" phrasing.
+ */
+export function evaluateCleanupReconcileAlert(
+  input: CleanupAlertInput,
+): CleanupAlertEvaluation {
+  if (input.reconciledStale >= input.threshold) {
+    return {
+      status: "alerting",
+      reconciledStale: input.reconciledStale,
+      threshold: input.threshold,
+      message:
+        `Nightly CRM recompute cleanup reconciled ${input.reconciledStale} ` +
+        `stuck in-progress rows (>= threshold ${input.threshold}). The bulk ` +
+        `recompute is likely failing silently — check scheduler logs for the ` +
+        `same night.`,
+    };
+  }
+  return {
+    status: "healthy",
+    reconciledStale: input.reconciledStale,
+    threshold: input.threshold,
+    message:
+      `Nightly CRM recompute cleanup reconciled ${input.reconciledStale} ` +
+      `row(s) (under threshold ${input.threshold}).`,
+  };
+}
+
+function renderCleanupAlertEmail(
+  evalResult: CleanupAlertEvaluation,
+  input: CleanupAlertInput,
+): HealthAlertEmailRender {
+  const subject = `[HIMS] CRM recompute cleanup reconciled ${evalResult.reconciledStale} stuck runs`;
+  const text = [
+    `CRM nightly recompute cleanup alert.`,
+    ``,
+    evalResult.message,
+    ``,
+    `Reconciled stale placeholders: ${input.reconciledStale}`,
+    `Pruned old rows:               ${input.prunedOld}`,
+    `Retention window:              ${input.retentionDays} days`,
+    `Stale-placeholder threshold:   ${input.stalePlaceholderHours}h`,
+    `Reconcile alert threshold:     >= ${input.threshold}`,
+    ``,
+    `Open the CRM reports page to investigate: /crm/reports`,
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
+    <h2 style="margin:0 0 8px 0;font-size:18px;color:#B91C1C">CRM recompute cleanup alert</h2>
+    <p style="margin:0 0 12px 0">${escapeHtml(evalResult.message)}</p>
+    <table style="border-collapse:collapse;width:100%;max-width:520px">
+      <tr><td style="padding:4px 8px;color:#6B7280">Reconciled stale placeholders</td><td style="padding:4px 8px;font-weight:600">${input.reconciledStale}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Pruned old rows</td><td style="padding:4px 8px">${input.prunedOld}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Retention window</td><td style="padding:4px 8px">${input.retentionDays} days</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Stale-placeholder threshold</td><td style="padding:4px 8px">${input.stalePlaceholderHours}h</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Reconcile alert threshold</td><td style="padding:4px 8px">&ge; ${input.threshold}</td></tr>
+    </table>
+    <p style="margin-top:16px"><a href="/crm/reports" style="color:#2563EB">Open the CRM reports page &rarr;</a></p>
+    <p style="color:#9CA3AF;font-size:11px;margin-top:24px">
+      Likely root causes: the bulk recompute is crashing mid-run, the AI/HMIS provider is timing out across the whole pass, or the host is being killed (OOM/deploy roll) before recomputes finish. Check the scheduler log for a "[CRM Scheduler] Health job error:" line on the same night.
+    </p>
+  </div>`;
+  return { subject, text, html };
+}
+
+function renderCleanupRecoveryEmail(
+  evalResult: CleanupAlertEvaluation,
+  input: CleanupAlertInput,
+  recoveredAt: Date,
+): HealthAlertEmailRender {
+  const subject = `[HIMS] CRM recompute cleanup recovered (${evalResult.reconciledStale} reconciles)`;
+  const ts = recoveredAt.toISOString();
+  const text = [
+    `CRM nightly recompute cleanup has recovered.`,
+    ``,
+    `A healthy night was observed at ${ts}: only ${input.reconciledStale} stale ` +
+      `placeholder(s) needed reconciling (threshold ${input.threshold}).`,
+    ``,
+    `Open the CRM reports page: /crm/reports`,
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
+    <h2 style="margin:0 0 8px 0;font-size:18px;color:#047857">CRM recompute cleanup recovered</h2>
+    <p style="margin:0 0 12px 0">A healthy night was observed at ${escapeHtml(ts)}: only ${input.reconciledStale} stale placeholder(s) needed reconciling (threshold ${input.threshold}).</p>
+    <p style="margin-top:16px"><a href="/crm/reports" style="color:#2563EB">Open the CRM reports page &rarr;</a></p>
+  </div>`;
+  return { subject, text, html };
+}
+
+/** Was the cleanup alert active prior to this evaluation? Read directly
+ *  from `admin_alerts` so we don't need a separate state table — the
+ *  alert row itself is the source of truth for "have we already paged
+ *  on this incident?". Best-effort: a read error is treated as "no
+ *  prior alert" so a transient DB hiccup doesn't suppress a fresh page. */
+async function loadCleanupPriorState(): Promise<CleanupAlertStatus> {
+  try {
+    const r = await db.execute(sql`
+      SELECT 1
+        FROM admin_alerts
+       WHERE code = ${CLEANUP_RECONCILE_ALERT_CODE}
+         AND status = 'active'
+       LIMIT 1
+    `);
+    const rows = (r as unknown as { rows: unknown[] }).rows ?? [];
+    return rows.length > 0 ? "alerting" : "healthy";
+  } catch (err) {
+    console.error(
+      "[CRM HealthAlerts] failed to read cleanup alert prior state:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return "healthy";
+  }
+}
+
+export interface NotifyCleanupResult {
+  evaluation: CleanupAlertEvaluation;
+  /** healthy→alerting flip happened on this call. */
+  alertRaised: boolean;
+  /** alerting→healthy flip happened on this call. */
+  alertResolved: boolean;
+  /** Transition email actually sent (true) or short-circuited (false). */
+  emailSent: boolean;
+  /** Recovery email actually sent. */
+  recoveryEmailSent: boolean;
+}
+
+/**
+ * Drive the global cleanup alert. Safe to call after every nightly
+ * cleanup tick — the admin_alerts row + transition-gated email both
+ * de-duplicate naturally so a sustained incident pages once, not
+ * every night until it clears.
+ *
+ * Never throws into the scheduler tick — failures are logged and the
+ * function returns a best-effort result. The scheduler is the only
+ * caller and must not crash on an alerting subsystem hiccup.
+ */
+export async function notifyHealthRecomputeCleanupResult(
+  input: CleanupAlertInput,
+  now: Date = new Date(),
+): Promise<NotifyCleanupResult> {
+  const evaluation = evaluateCleanupReconcileAlert(input);
+  const prior = await loadCleanupPriorState();
+
+  let alertRaised = false;
+  let alertResolved = false;
+  let emailSent = false;
+  let recoveryEmailSent = false;
+
+  const payload: Record<string, unknown> = {
+    reconciledStale: input.reconciledStale,
+    prunedOld: input.prunedOld,
+    retentionDays: input.retentionDays,
+    stalePlaceholderHours: input.stalePlaceholderHours,
+    threshold: input.threshold,
+    message: evaluation.message,
+    actionUrl: "/crm/reports",
+  };
+
+  if (evaluation.status === "alerting") {
+    try {
+      await upsertAdminAlert({
+        code: CLEANUP_RECONCILE_ALERT_CODE,
+        title: "Nightly CRM recompute cleanup reconciled many stuck runs",
+        severity: "warning",
+        // Global alert: this is a single cross-tenant cleanup pass, so
+        // the row is intentionally untagged (org_id IS NULL) and surfaces
+        // to every admin's inbox.
+        orgId: null,
+        payload,
+      });
+      if (prior === "healthy") alertRaised = true;
+    } catch (err) {
+      console.error(
+        "[CRM HealthAlerts] failed to upsert cleanup alert:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  } else {
+    try {
+      const flipped = await resolveAdminAlert(CLEANUP_RECONCILE_ALERT_CODE);
+      if (flipped) alertResolved = true;
+    } catch (err) {
+      console.error(
+        "[CRM HealthAlerts] failed to resolve cleanup alert:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  // Transition-gated email. Mirrors the per-org dispatcher's gates:
+  //   prior=healthy + now=alerting → send_alert
+  //   prior=alerting + now=healthy → send_recovery
+  //   otherwise                    → noop (cooldown / nothing to say)
+  if (!isEmailConfigured()) {
+    return { evaluation, alertRaised, alertResolved, emailSent, recoveryEmailSent };
+  }
+  const action: "send_alert" | "send_recovery" | "noop" =
+    prior === "healthy" && evaluation.status === "alerting"
+      ? "send_alert"
+      : prior === "alerting" && evaluation.status === "healthy"
+        ? "send_recovery"
+        : "noop";
+  if (action === "noop") {
+    return { evaluation, alertRaised, alertResolved, emailSent, recoveryEmailSent };
+  }
+
+  let recipients: string[] = [];
+  try {
+    // Global alert → null orgId means "every super_admin/admin in
+    // auth_users.role" + the digest extra-recipient list, minus the
+    // platform-wide opt-out list. Same recipient resolution rules as
+    // the per-org dispatcher above, just at the global scope.
+    const [admins, extras, excluded] = await Promise.all([
+      getAdminEmailsForOrg(null),
+      getDigestExtraRecipients(),
+      getDigestExcludedRecipients(),
+    ]);
+    const excludedLower = new Set(excluded.map((e) => e.toLowerCase()));
+    recipients = [...new Set([...admins, ...extras])]
+      .filter((r) => !excludedLower.has(r.toLowerCase()))
+      .sort();
+  } catch (err) {
+    console.error(
+      "[CRM HealthAlerts] failed to resolve cleanup-alert recipients:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return { evaluation, alertRaised, alertResolved, emailSent, recoveryEmailSent };
+  }
+  if (recipients.length === 0) {
+    return { evaluation, alertRaised, alertResolved, emailSent, recoveryEmailSent };
+  }
+
+  const { subject, text, html } =
+    action === "send_alert"
+      ? renderCleanupAlertEmail(evaluation, input)
+      : renderCleanupRecoveryEmail(evaluation, input, now);
+
+  try {
+    const ok = await sendMail({ to: recipients, subject, text, html });
+    if (ok) {
+      if (action === "send_alert") emailSent = true;
+      else recoveryEmailSent = true;
+    }
+  } catch (err) {
+    console.error(
+      "[CRM HealthAlerts] cleanup-alert sendMail threw:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
+  return { evaluation, alertRaised, alertResolved, emailSent, recoveryEmailSent };
+}
