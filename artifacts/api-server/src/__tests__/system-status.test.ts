@@ -502,6 +502,128 @@ describe("Task #541: GET /public-api/system/health", () => {
     }
   });
 
+  it("Task #659: AI service info exposes a versionMismatch warning when EXPECTED_AI_SERVICE_VERSION disagrees with the live version", async () => {
+    const prevUrl = process.env["AI_SERVICE_URL"];
+    const prevExpected = process.env["EXPECTED_AI_SERVICE_VERSION"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ service: "ai-service", version: "2.0.0" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      process.env["EXPECTED_AI_SERVICE_VERSION"] = "2.1.0";
+      const out = await checkSystemHealth();
+      expect(out.aiService.ok).toBe(true);
+      // Warning is informational — must NOT flip the per-row
+      // reachability verdict. (The aggregate `ok` depends on the DB
+      // and cache probes too, which are environment-dependent here.)
+      expect(out.aiService.info?.version).toBe("2.0.0");
+      expect(out.aiService.info?.expectedVersion).toBe("2.1.0");
+      expect(out.aiService.info?.versionMismatch).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prevUrl;
+      if (prevExpected === undefined) delete process.env["EXPECTED_AI_SERVICE_VERSION"];
+      else process.env["EXPECTED_AI_SERVICE_VERSION"] = prevExpected;
+    }
+  });
+
+  it("Task #659: AI service info stays clean (no mismatch fields) when EXPECTED_AI_SERVICE_VERSION matches the live version", async () => {
+    const prevUrl = process.env["AI_SERVICE_URL"];
+    const prevExpected = process.env["EXPECTED_AI_SERVICE_VERSION"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ service: "ai-service", version: "2.1.0" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      process.env["EXPECTED_AI_SERVICE_VERSION"] = "2.1.0";
+      const out = await checkSystemHealth();
+      // On a match we still echo the expected version so the page
+      // can render a tooltip; but versionMismatch is explicitly false.
+      expect(out.aiService.info?.versionMismatch).toBe(false);
+      expect(out.aiService.info?.expectedVersion).toBe("2.1.0");
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prevUrl;
+      if (prevExpected === undefined) delete process.env["EXPECTED_AI_SERVICE_VERSION"];
+      else process.env["EXPECTED_AI_SERVICE_VERSION"] = prevExpected;
+    }
+  });
+
+  it("Task #659: AI service info omits the mismatch fields entirely when no expectation is configured", async () => {
+    const prevUrl = process.env["AI_SERVICE_URL"];
+    const prevExpected = process.env["EXPECTED_AI_SERVICE_VERSION"];
+    delete process.env["EXPECTED_AI_SERVICE_VERSION"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ service: "ai-service", version: "2.0.0" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      const out = await checkSystemHealth();
+      expect(out.aiService.info?.version).toBe("2.0.0");
+      expect(out.aiService.info?.expectedVersion).toBeUndefined();
+      expect(out.aiService.info?.versionMismatch).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prevUrl;
+      if (prevExpected !== undefined) process.env["EXPECTED_AI_SERVICE_VERSION"] = prevExpected;
+    }
+  });
+
+  it("Task #659: AI service info omits the mismatch fields when expected is set but the AI service didn't report a version", async () => {
+    const prevUrl = process.env["AI_SERVICE_URL"];
+    const prevExpected = process.env["EXPECTED_AI_SERVICE_VERSION"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      // /info responds but without a version field — we shouldn't
+      // claim a mismatch we can't actually prove.
+      return new Response(
+        JSON.stringify({ service: "ai-service", models: { chat: "gpt-4o" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      process.env["EXPECTED_AI_SERVICE_VERSION"] = "2.1.0";
+      const out = await checkSystemHealth();
+      expect(out.aiService.info?.version).toBeUndefined();
+      expect(out.aiService.info?.expectedVersion).toBeUndefined();
+      expect(out.aiService.info?.versionMismatch).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prevUrl;
+      if (prevExpected === undefined) delete process.env["EXPECTED_AI_SERVICE_VERSION"];
+      else process.env["EXPECTED_AI_SERVICE_VERSION"] = prevExpected;
+    }
+  });
+
   it("cache.configured reflects whether REDIS_URL is set, regardless of which adapter was instantiated at boot", async () => {
     const prev = process.env["REDIS_URL"];
     try {

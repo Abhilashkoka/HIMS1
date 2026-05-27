@@ -70,6 +70,12 @@ interface AiServiceInfo {
   // (env-driven, opt-in via AI_REPLICA_ID upstream). Omitted when the
   // AI service didn't set it, so the badge hides entirely.
   replicaId?: string;
+  // Task #659 — surfaced by the API server when EXPECTED_AI_SERVICE_VERSION
+  // is configured and the live AI service /info version doesn't match it.
+  // Both fields omitted (not false) when no comparison could be made, so
+  // the absence reads as "no opinion" rather than as a quiet pass.
+  expectedVersion?: string;
+  versionMismatch?: boolean;
 }
 interface AiServiceCheck extends DependencyCheck {
   configured: boolean;
@@ -208,6 +214,23 @@ function AiServiceInfoMeta({ info }: { info: AiServiceInfo }) {
               data-testid="badge-ai-service-replica-id"
             >
               {info.replicaId}
+            </Badge>
+          )}
+          {/* Task #659 — informational warning chip when the API
+              server's EXPECTED_AI_SERVICE_VERSION doesn't match the
+              live version. Sits inline next to the version so admins
+              triaging a stale rollout see the expected target without
+              having to remember it. Does NOT affect the aggregate
+              "All systems normal" badge — this is a heads-up, not a
+              hard failure. */}
+          {info.versionMismatch && info.expectedVersion && (
+            <Badge
+              variant="outline"
+              className="text-[10px] py-0 px-1.5 h-4 inline-flex items-center gap-1 border-amber-300 text-amber-800 bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:bg-amber-900/30"
+              title={`API server expects AI service v${info.expectedVersion}; live build is ${info.version ?? "unknown"}. The AI service may be running a stale rollout.`}
+              data-testid="chip-ai-service-version-mismatch"
+            >
+              ⚠ expected v{info.expectedVersion}
             </Badge>
           )}
         </div>

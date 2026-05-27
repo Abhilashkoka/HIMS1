@@ -287,6 +287,18 @@ export interface SystemAiServiceInfo {
   // the affordance entirely. Useful during partial roll-outs to spot
   // a laggard replica still serving an older build.
   replicaId?: string;
+  // Task #659 — true when EXPECTED_AI_SERVICE_VERSION is configured
+  // on the API server AND the live `version` reported by the AI
+  // service's /info endpoint doesn't match it (after the same trim
+  // we apply to other env values). Only set when a comparison was
+  // actually possible — omitted entirely when no expectation is
+  // configured or when the AI service didn't report a version, so
+  // the absence of the field reads as "no opinion" in the UI rather
+  // than as a quiet pass. Informational only: this does NOT flip
+  // `aiService.ok` or the aggregate `SystemHealth.ok` — a stale
+  // rollout is a warning to admins, not a hard failure.
+  expectedVersion?: string;
+  versionMismatch?: boolean;
 }
 
 export interface SystemAiServiceCheck extends SystemDependencyCheck {
@@ -433,6 +445,19 @@ function parseAiServiceInfo(raw: unknown): SystemAiServiceInfo | undefined {
       }
     }
     if (Object.keys(features).length > 0) out.features = features;
+  }
+
+  // Task #659 — fold in the expected-vs-actual version comparison so
+  // an old rollout shows up as a chip on the row. Reading the env on
+  // every call (rather than caching at module load) keeps tests
+  // deterministic — they can flip EXPECTED_AI_SERVICE_VERSION between
+  // assertions without a process restart. The expectation is
+  // independent of the rest of the /info payload, so it's surfaced
+  // even when only a `version` came back.
+  const expected = readEnvString("EXPECTED_AI_SERVICE_VERSION", 40);
+  if (expected && out.version) {
+    out.expectedVersion = expected;
+    out.versionMismatch = expected !== out.version;
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
