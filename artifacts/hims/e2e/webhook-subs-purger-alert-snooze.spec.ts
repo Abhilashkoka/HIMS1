@@ -361,10 +361,13 @@ test("admin Webhooks page snoozes the filter-rescue on-call alert, mutes out-of-
         ) && r.request().method() === "GET",
     { timeout: 20_000 },
   );
-  const purgerAlertsResp = waitForPurgerAlertsRefetch(page);
+  const purgerAlertsRespP = waitForPurgerAlertsRefetch(page);
 
   await page.goto("/admin/webhooks");
-  await Promise.all([retentionResp, purgerAlertsResp]);
+  const [, purgerAlertsResp] = await Promise.all([
+    retentionResp,
+    purgerAlertsRespP,
+  ]);
 
   // ── 1. The snooze control + warning banner render under the card ──
   // The PurgerAlertSnoozeControl is mounted only when `isOrgAdmin &&
@@ -374,6 +377,49 @@ test("admin Webhooks page snoozes the filter-rescue on-call alert, mutes out-of-
   // `filterRescueAlertState` is non-null even when no row exists.
   const snoozeBlock = page.getByTestId("block-purger-alert-snooze-filter_rescue");
   await expect(snoozeBlock).toBeVisible({ timeout: 15_000 });
+
+  // Task #653 — the channel-readiness chips in the snooze block are
+  // the at-a-glance "would an on-call paging actually have reached
+  // anyone before they snoozed?" hint. Each chip's `data-on`
+  // attribute is the boolean source-of-truth (the text decoration is
+  // just styling), so the contract we lock here is: chip data-on MUST
+  // match what `/public-api/webhooks/purger-alerts` reports for the
+  // same purger. A regression that always flips chips on (or off)
+  // regardless of `emailConfigured`/`slackConfigured`/`webhookConfigured`
+  // would silently lie to on-call admins about which channels were
+  // wired when they muted the alert — and this assertion would catch
+  // it because we read the same DTO the chips were rendered from.
+  const purgerAlertsJson = (await purgerAlertsResp.json()) as Array<{
+    purgerKey: string;
+    emailConfigured: boolean;
+    slackConfigured: boolean;
+    webhookConfigured: boolean;
+  }>;
+  const filterRescueState = purgerAlertsJson.find(
+    (s) => s.purgerKey === "filter_rescue",
+  );
+  expect(filterRescueState).toBeTruthy();
+  const channelExpectations: Array<{
+    label: "email" | "slack" | "webhook";
+    on: boolean;
+  }> = [
+    { label: "email", on: filterRescueState!.emailConfigured },
+    { label: "slack", on: filterRescueState!.slackConfigured },
+    { label: "webhook", on: filterRescueState!.webhookConfigured },
+  ];
+  for (const { label, on } of channelExpectations) {
+    const chip = snoozeBlock.getByTestId(
+      `badge-purger-channel-filter_rescue-${label}`,
+    );
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveAttribute("data-on", on ? "1" : "0");
+    await expect(chip).toHaveAttribute(
+      "title",
+      on
+        ? `${label} channel configured`
+        : `${label} channel not configured`,
+    );
+  }
 
   // The "errored on its most recent tick" banner is the in-app surface
   // we want to confirm survives the snooze. Pinned by the unique TAG
@@ -586,6 +632,24 @@ test("admin Webhooks page snoozes the filter-rescue on-call alert, mutes out-of-
     [ERROR_MESSAGE_3],
   );
 
+  // Task #653 — simulate a prior on-call page on this purger so the
+  // "Last paged ... (streak of N)" hint has data to render. The hint
+  // is gated on `lastAlertAt && !isSnoozed` in the React component, so
+  // we set it here (post-unsnooze) to anchor both branches of that
+  // gate: the field is populated AND the purger is not currently
+  // snoozed, so the hint MUST be visible after the reload below.
+  const lastPagedStreak = 7;
+  const lastPagedAt = await q<{ ts: Date }>(
+    `UPDATE purger_failure_alert_state
+        SET last_alert_at     = NOW() - INTERVAL '2 hours',
+            last_alert_streak = $1,
+            updated_at        = NOW()
+      WHERE purger_key = 'filter_rescue'
+      RETURNING last_alert_at AS ts`,
+    [lastPagedStreak],
+  );
+  expect(lastPagedAt[0]?.ts).toBeTruthy();
+
   const retentionAfterUnsnoozeTick = page.waitForResponse(
     (r) =>
       r
@@ -613,5 +677,72 @@ test("admin Webhooks page snoozes the filter-rescue on-call alert, mutes out-of-
   ).toBeVisible();
   await expect(
     page.getByTestId("btn-purger-alert-unsnooze-filter_rescue"),
+  ).toHaveCount(0);
+
+  // ── 10. The "Last paged ... (streak of N)" hint surfaces ──────────
+  // Task #653 — once `last_alert_at` is populated AND the purger is
+  // not currently snoozed, the snooze block must render the hint so
+  // on-call admins can see when they were last paged (and how long
+  // the failure streak ran) before deciding to snooze again. The
+  // structural contract: the dedicated testid is present and visible,
+  // contains "Last paged", surfaces the streak count we just wrote
+  // into the DB, and wraps the timestamp in a <time datetime="..">
+  // pinned to the exact ISO value the API returned (the same value
+  // the React component renders from). Catching all three together
+  // would fail any regression that drops the hint, shows a stale
+  // streak, or breaks the timestamp formatting.
+  const lastPagedHint = page.getByTestId(
+    "text-purger-alert-last-filter_rescue",
+  );
+  await expect(lastPagedHint).toBeVisible({ timeout: 10_000 });
+  await expect(lastPagedHint).toContainText(/Last paged/i);
+  await expect(lastPagedHint).toContainText(
+    new RegExp(`streak of ${lastPagedStreak}\\b`),
+  );
+  // Pull the same DTO the React component is reading from so we can
+  // pin the timestamp exactly. Going through the page session shares
+  // cookies, so the public-api role gate resolves identically.
+  const purgerAlertsAfterPaged = await page.evaluate(async () => {
+    const r = await fetch("/public-api/webhooks/purger-alerts", {
+      credentials: "include",
+    });
+    return r.json() as Promise<
+      Array<{ purgerKey: string; lastAlertAt: string | null }>
+    >;
+  });
+  const frAfterPaged = purgerAlertsAfterPaged.find(
+    (s) => s.purgerKey === "filter_rescue",
+  );
+  expect(frAfterPaged?.lastAlertAt).toBeTruthy();
+  const timeEl = lastPagedHint.locator("time");
+  await expect(timeEl).toHaveAttribute("datetime", frAfterPaged!.lastAlertAt!);
+
+  // Negative branch: re-snooze and confirm the hint disappears even
+  // though `last_alert_at` is still populated — the component's
+  // `lastAlertAt && !isSnoozed` gate must hide the "Last paged" row
+  // while the alert is muted (the snooze chip takes its place).
+  const snoozePost2 = page.waitForResponse(
+    (r) =>
+      r
+        .url()
+        .includes(
+          "/public-api/webhooks/purger-alerts/filter_rescue/snooze",
+        ) && r.request().method() === "POST",
+    { timeout: 15_000 },
+  );
+  const refetchAfterSnooze2 = waitForPurgerAlertsRefetch(page);
+  await page
+    .getByTestId("btn-purger-alert-snooze-filter_rescue")
+    .click();
+  await page
+    .getByTestId("btn-purger-alert-snooze-filter_rescue-1h")
+    .click();
+  await snoozePost2;
+  await refetchAfterSnooze2;
+  await expect(
+    page.getByTestId("text-purger-alert-snoozed-filter_rescue"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("text-purger-alert-last-filter_rescue"),
   ).toHaveCount(0);
 });
