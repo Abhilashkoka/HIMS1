@@ -589,10 +589,25 @@ export async function bootstrapWebhooks(): Promise<void> {
       filter_signature TEXT   NOT NULL,
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    -- Task #596: capture which admin tripped the banner so the
+    -- drill-down panel can show a distinct-actor count ("one admin
+    -- hit this 50 times" vs "50 admins hit it once") without ever
+    -- surfacing names. Nullable to keep ingest best-effort and to
+    -- cover legacy rows written before this column existed.
+    ALTER TABLE webhook_filter_rescue_events
+      ADD COLUMN IF NOT EXISTS actor_user_id INTEGER;
     CREATE INDEX IF NOT EXISTS webhook_filter_rescue_org_idx
       ON webhook_filter_rescue_events (org_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS webhook_filter_rescue_surface_idx
       ON webhook_filter_rescue_events (org_id, surface, created_at DESC);
+    -- Task #596: supports the drill-down panel's per-combo lookups
+    -- (daily counts, distinct actors, recent timestamps). The
+    -- existing org/surface/created_at indexes don't carry the
+    -- signature, so the panel's GROUP BY filter_signature would
+    -- otherwise scan the full org window.
+    CREATE INDEX IF NOT EXISTS webhook_filter_rescue_combo_idx
+      ON webhook_filter_rescue_events
+        (org_id, surface, filter_signature, created_at DESC);
 
     -- Task #538: singleton state row written by the filter-rescue
     -- events purger after each tick. The summary panel only ever
@@ -4176,17 +4191,26 @@ export async function recordFilterRescueEvent(opts: {
   action: FilterRescueAction;
   filterShape: Record<string, unknown>;
   filterSignature: string;
+  // Task #596 — captured so the drill-down panel can render a
+  // distinct-actor count alongside the daily sparkline. Nullable
+  // because the unauthenticated edge of the ingest path may not
+  // resolve a user id (very rare; the route requires auth). Names
+  // are never exposed in the drill-down response.
+  actorUserId?: number | null;
 }): Promise<void> {
   await bootstrapWebhooks();
   // Cap signature length defensively so a tampered client can't push
   // unbounded strings into the index.
   const sig = String(opts.filterSignature ?? "").slice(0, 200);
+  const actorUserId = opts.actorUserId != null && Number.isFinite(opts.actorUserId)
+    ? Math.floor(opts.actorUserId)
+    : null;
   await db.execute(sql`
     INSERT INTO webhook_filter_rescue_events
-      (org_id, surface, action, filter_shape, filter_signature)
+      (org_id, surface, action, filter_shape, filter_signature, actor_user_id)
     VALUES
       (${opts.orgId}, ${opts.surface}, ${opts.action},
-       ${JSON.stringify(opts.filterShape ?? {})}::jsonb, ${sig})
+       ${JSON.stringify(opts.filterShape ?? {})}::jsonb, ${sig}, ${actorUserId})
   `);
 }
 
@@ -4303,6 +4327,195 @@ export async function getTopFilterRescueCombos(
   });
 
   return { windowDays: days, totals, combos };
+}
+
+// Task #596 — drill-down for a single (surface, filter_signature)
+// combo from the "Filter dead-ends" panel. The Top-N card answers
+// "which combos fire most"; this answers the natural follow-up
+// questions support hits while triaging a row:
+//
+//   * "is this trend rising or already cooling off?" — `dailyCounts`
+//     returns one bucket per day across the configured window so the
+//     drawer can render a sparkline.
+//   * "is one admin tripping it 50 times or 50 admins tripping it
+//     once?" — `distinctActorCount` is the count of distinct
+//     `actor_user_id` values that hit this combo, surfaced as a
+//     number only (no names, no ids).
+//   * "what just happened?" — `recentTimestamps` is the most recent
+//     N created_at timestamps for the combo (default 10, capped 50).
+//
+// PII guarantee: same as `getTopFilterRescueCombos`. We only ever
+// return counts and timestamps; the actor_user_id captured at write
+// time is collapsed into a COUNT(DISTINCT …) and never echoed back.
+// Org-scoped so a tampered query can't peek at another tenant's
+// instrumentation. Returns `null` when no events match the
+// (surface, signature) combo so the route can surface a 404 rather
+// than render an empty drawer.
+export interface FilterRescueComboTimeseries {
+  surface: FilterRescueSurface;
+  filterSignature: string;
+  windowDays: number;
+  shownCount: number;
+  resetCount: number;
+  totalCount: number;
+  distinctActorCount: number;
+  dailyCounts: Array<{
+    // ISO calendar date in UTC (YYYY-MM-DD). Each row in
+    // webhook_filter_rescue_events is bucketed by its UTC date so
+    // the sparkline is consistent regardless of the admin's
+    // browser timezone.
+    date: string;
+    shownCount: number;
+    resetCount: number;
+    totalCount: number;
+  }>;
+  recentTimestamps: string[];
+  lastSeenAt: string | null;
+}
+
+export async function getFilterRescueComboTimeseries(
+  orgId: number,
+  opts: {
+    surface: FilterRescueSurface;
+    filterSignature: string;
+    days?: number;
+    recentLimit?: number;
+  },
+): Promise<FilterRescueComboTimeseries | null> {
+  await bootstrapWebhooks();
+  // Same clamps as getTopFilterRescueCombos for the window so the
+  // sparkline always matches the parent card's "last 30 days"
+  // headline. recentLimit defaults to 10 with a hard ceiling of 50
+  // — large enough to spot a burst, small enough that the JSON
+  // payload stays compact and the drawer doesn't paginate.
+  const days = Math.max(1, Math.min(Math.floor(opts.days ?? 30), 365));
+  const recentLimit = Math.max(1, Math.min(Math.floor(opts.recentLimit ?? 10), 50));
+  // Defensive clamp matching recordFilterRescueEvent's signature
+  // truncation so a tampered query string can't probe with a 4 KB
+  // value.
+  const sig = String(opts.filterSignature ?? "").slice(0, 200);
+  if (!sig) return null;
+
+  // Aggregate stats + per-day bucket + recent timestamps in a single
+  // round-trip via three queries — they all filter on the same
+  // (org_id, surface, filter_signature, created_at) prefix which the
+  // new combo_idx (added above) covers.
+  const totalsRes = await db.execute(sql`
+    SELECT
+      COUNT(*) FILTER (WHERE action = 'shown')::bigint   AS shown_count,
+      COUNT(*) FILTER (WHERE action = 'reset')::bigint   AS reset_count,
+      COUNT(*)::bigint                                    AS total_count,
+      COUNT(DISTINCT actor_user_id)::bigint              AS distinct_actors,
+      MAX(created_at)                                     AS last_seen_at
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+      AND surface = ${opts.surface}
+      AND filter_signature = ${sig}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+  `);
+  const totalsRow = (totalsRes as unknown as {
+    rows: Array<{
+      shown_count: string | number;
+      reset_count: string | number;
+      total_count: string | number;
+      distinct_actors: string | number;
+      last_seen_at: string | Date | null;
+    }>;
+  }).rows[0];
+  const totalCount = Number(totalsRow?.total_count ?? 0);
+  if (totalCount === 0) return null;
+
+  const dailyRes = await db.execute(sql`
+    SELECT
+      to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+      COUNT(*) FILTER (WHERE action = 'shown')::bigint AS shown_count,
+      COUNT(*) FILTER (WHERE action = 'reset')::bigint AS reset_count,
+      COUNT(*)::bigint                                  AS total_count
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+      AND surface = ${opts.surface}
+      AND filter_signature = ${sig}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+    GROUP BY day
+    ORDER BY day ASC
+  `);
+  const dailyRows = (dailyRes as unknown as {
+    rows: Array<{
+      day: string;
+      shown_count: string | number;
+      reset_count: string | number;
+      total_count: string | number;
+    }>;
+  }).rows;
+  // Densify: emit one bucket per UTC day across the window so the
+  // sparkline shows zero-gaps instead of compressing time on quiet
+  // days. The window is [today - (days-1), today] in UTC.
+  const byDay = new Map<string, { shown: number; reset: number; total: number }>();
+  for (const r of dailyRows) {
+    byDay.set(r.day, {
+      shown: Number(r.shown_count ?? 0),
+      reset: Number(r.reset_count ?? 0),
+      total: Number(r.total_count ?? 0),
+    });
+  }
+  const dailyCounts: FilterRescueComboTimeseries["dailyCounts"] = [];
+  const today = new Date();
+  // Anchor at UTC midnight so the bucket key matches Postgres' UTC
+  // truncation.
+  const anchor = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(anchor - i * 24 * 3600 * 1000);
+    const key =
+      `${d.getUTCFullYear()}-` +
+      `${String(d.getUTCMonth() + 1).padStart(2, "0")}-` +
+      `${String(d.getUTCDate()).padStart(2, "0")}`;
+    const bucket = byDay.get(key);
+    dailyCounts.push({
+      date: key,
+      shownCount: bucket?.shown ?? 0,
+      resetCount: bucket?.reset ?? 0,
+      totalCount: bucket?.total ?? 0,
+    });
+  }
+
+  const recentRes = await db.execute(sql`
+    SELECT created_at
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+      AND surface = ${opts.surface}
+      AND filter_signature = ${sig}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+    ORDER BY created_at DESC, id DESC
+    LIMIT ${recentLimit}
+  `);
+  const recentRows = (recentRes as unknown as {
+    rows: Array<{ created_at: string | Date }>;
+  }).rows;
+  const recentTimestamps = recentRows.map((r) =>
+    r.created_at instanceof Date
+      ? r.created_at.toISOString()
+      : new Date(r.created_at).toISOString(),
+  );
+
+  const lastSeen = totalsRow?.last_seen_at ?? null;
+  const lastSeenAt = lastSeen == null
+    ? null
+    : lastSeen instanceof Date
+      ? lastSeen.toISOString()
+      : new Date(lastSeen).toISOString();
+
+  return {
+    surface: opts.surface,
+    filterSignature: sig,
+    windowDays: days,
+    shownCount: Number(totalsRow?.shown_count ?? 0),
+    resetCount: Number(totalsRow?.reset_count ?? 0),
+    totalCount,
+    distinctActorCount: Number(totalsRow?.distinct_actors ?? 0),
+    dailyCounts,
+    recentTimestamps,
+    lastSeenAt,
+  };
 }
 
 // ─── Filter-rescue events retention ─────────────────────────────────

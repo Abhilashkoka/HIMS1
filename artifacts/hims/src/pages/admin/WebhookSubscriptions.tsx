@@ -12476,6 +12476,51 @@ export default function WebhookSubscriptions() {
     enabled: isOrgAdmin,
   });
 
+  // Task #596 — drill-down for a single row in the filter dead-ends
+  // panel. Clicking a row opens a dialog with a sparkline of daily
+  // counts, a distinct-actor count, and the most recent N
+  // timestamps. State is the combo currently being inspected (or
+  // null when the dialog is closed). The associated query is keyed
+  // on the (surface, filterSignature) pair so reopening a
+  // previously-inspected row uses the cached payload.
+  const [filterRescueDrilldown, setFilterRescueDrilldown] = useState<{
+    surface: RescueSurface;
+    filterSignature: string;
+    filterShape: Record<string, unknown>;
+  } | null>(null);
+  type FilterRescueComboTimeseries = {
+    surface: RescueSurface;
+    filterSignature: string;
+    windowDays: number;
+    shownCount: number;
+    resetCount: number;
+    totalCount: number;
+    distinctActorCount: number;
+    dailyCounts: Array<{
+      date: string;
+      shownCount: number;
+      resetCount: number;
+      totalCount: number;
+    }>;
+    recentTimestamps: string[];
+    lastSeenAt: string | null;
+  };
+  const filterRescueComboQuery = useQuery<FilterRescueComboTimeseries>({
+    queryKey: [
+      "public-api-webhook-filter-rescue-combo",
+      filterRescueDrilldown?.surface,
+      filterRescueDrilldown?.filterSignature,
+    ],
+    queryFn: () => jsonFetch(
+      `/public-api/webhooks/filter-rescue-events/combo` +
+        `?surface=${encodeURIComponent(filterRescueDrilldown!.surface)}` +
+        `&filterSignature=${encodeURIComponent(filterRescueDrilldown!.filterSignature)}` +
+        `&days=30&recentLimit=10`,
+    ),
+    enabled: filterRescueDrilldown !== null,
+    refetchOnWindowFocus: false,
+  });
+
   // Task #600 — recent send rows from `webhook_filter_rescue_digest_log`,
   // populated every time the weekly filter dead-end digest scheduler
   // ticks (see `tickFilterRescueDigest`). One row per (org, weekly
@@ -16449,9 +16494,25 @@ export default function WebhookSubscriptions() {
                     return (
                     <li
                       key={`${combo.surface}:${combo.filterSignature}`}
-                      className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2"
                       data-testid={`row-filter-rescue-top-${idx}`}
                     >
+                      {/* Task #596 — the whole row is a button so an
+                          admin can click anywhere on it to open the
+                          drill-down dialog (sparkline of daily counts,
+                          distinct-actor count, recent timestamps).
+                          Keyboard accessible via Enter/Space because
+                          it's a native <button>. */}
+                      <button
+                        type="button"
+                        onClick={() => setFilterRescueDrilldown({
+                          surface: combo.surface,
+                          filterSignature: combo.filterSignature,
+                          filterShape: combo.filterShape,
+                        })}
+                        className="flex w-full items-start justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-left transition-colors hover:bg-muted/60 focus:outline-none focus:ring-2 focus:ring-ring"
+                        data-testid={`button-filter-rescue-drilldown-${idx}`}
+                        aria-label={`Open drill-down for combo ${idx + 1}`}
+                      >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                           <Badge variant="outline" data-testid={`badge-filter-rescue-surface-${idx}`}>
@@ -16479,6 +16540,7 @@ export default function WebhookSubscriptions() {
                           {combo.resetCount.toLocaleString()} reset
                         </div>
                       </div>
+                      </button>
                     </li>
                     );
                   })}
@@ -23929,6 +23991,193 @@ export default function WebhookSubscriptions() {
                 {sendTest.isPending ? "Sending..." : "Send test event"}
               </Button>
             </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Task #596 — drill-down dialog for a single row in the
+          "Filter dead-ends" panel. Opened by clicking any row in
+          card-webhook-filter-rescue-top. Shows a sparkline of daily
+          counts, the distinct-actor count, and the most recent N
+          timestamps for the selected (surface, signature) combo so
+          support can decide whether the trend is rising, who's
+          tripping it, and what just happened. PII guarantee from
+          Task #484 still holds: no actor names or ids are surfaced,
+          only counts and timestamps. */}
+      <Dialog
+        open={filterRescueDrilldown !== null}
+        onOpenChange={(open) => { if (!open) setFilterRescueDrilldown(null); }}
+      >
+        <DialogContent
+          className="max-w-2xl"
+          data-testid="dialog-filter-rescue-drilldown"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <LineChartIcon className="h-5 w-5" /> Filter dead-end drill-down
+            </DialogTitle>
+            <DialogDescription>
+              Daily activity for this filter combo over the same
+              30-day window as the parent panel. No admin names are
+              shown — only counts and timestamps.
+            </DialogDescription>
+          </DialogHeader>
+          {filterRescueDrilldown ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Badge variant="outline" data-testid="badge-filter-rescue-drilldown-surface">
+                  {filterRescueDrilldown.surface === "deliveries" ? "Deliveries" : "Subscriptions"}
+                </Badge>
+                {buildRescueShapeChips(
+                  filterRescueDrilldown.surface,
+                  filterRescueDrilldown.filterShape,
+                ).map((chip) => (
+                  <Badge
+                    key={chip.key}
+                    variant="secondary"
+                    className="font-normal"
+                    data-testid={`chip-filter-rescue-drilldown-${chip.key}`}
+                  >
+                    {chip.label}
+                  </Badge>
+                ))}
+              </div>
+
+              {filterRescueComboQuery.isLoading ? (
+                <p
+                  className="text-sm text-muted-foreground"
+                  data-testid="text-filter-rescue-drilldown-loading"
+                >
+                  Loading…
+                </p>
+              ) : filterRescueComboQuery.error ? (
+                <p
+                  className="text-sm text-destructive"
+                  data-testid="text-filter-rescue-drilldown-error"
+                >
+                  Couldn't load drill-down details. Try refreshing.
+                </p>
+              ) : filterRescueComboQuery.data ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-md border border-border bg-muted/30 p-3">
+                      <div className="text-xs text-muted-foreground">Total events</div>
+                      <div
+                        className="text-lg font-semibold"
+                        data-testid="text-filter-rescue-drilldown-total"
+                      >
+                        {filterRescueComboQuery.data.totalCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 p-3">
+                      <div className="text-xs text-muted-foreground">Shown / Reset</div>
+                      <div
+                        className="text-lg font-semibold"
+                        data-testid="text-filter-rescue-drilldown-split"
+                      >
+                        {filterRescueComboQuery.data.shownCount.toLocaleString()} /{" "}
+                        {filterRescueComboQuery.data.resetCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 p-3">
+                      <div className="text-xs text-muted-foreground">Distinct admins</div>
+                      <div
+                        className="text-lg font-semibold"
+                        data-testid="text-filter-rescue-drilldown-distinct-actors"
+                      >
+                        {filterRescueComboQuery.data.distinctActorCount.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 p-3">
+                      <div className="text-xs text-muted-foreground">Window</div>
+                      <div className="text-lg font-semibold">
+                        {filterRescueComboQuery.data.windowDays}d
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 text-xs text-muted-foreground">
+                      Daily counts (UTC)
+                    </div>
+                    <div
+                      className="h-32 w-full"
+                      data-testid="chart-filter-rescue-drilldown-daily"
+                      aria-label={
+                        `Daily counts sparkline over the last ${filterRescueComboQuery.data.windowDays} days. ` +
+                        `Total ${filterRescueComboQuery.data.totalCount.toLocaleString()} events.`
+                      }
+                      role="img"
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart
+                          data={filterRescueComboQuery.data.dailyCounts}
+                          margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+                        >
+                          <CartesianGrid stroke="hsl(var(--border))" vertical={false} />
+                          <XAxis
+                            dataKey="date"
+                            tick={{ fontSize: 10 }}
+                            tickFormatter={(d: string) => d.slice(5)}
+                            interval="preserveStartEnd"
+                            minTickGap={24}
+                          />
+                          <YAxis
+                            allowDecimals={false}
+                            tick={{ fontSize: 10 }}
+                            width={28}
+                          />
+                          <Tooltip
+                            cursor={{ fill: "hsl(var(--muted))" }}
+                            formatter={(value: number, name: string) => [value, name]}
+                            labelFormatter={(label: string) => `Day: ${label}`}
+                          />
+                          <Bar dataKey="totalCount" name="Total" fill="hsl(var(--primary))" />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 text-xs text-muted-foreground">
+                      Most recent {filterRescueComboQuery.data.recentTimestamps.length} timestamps
+                    </div>
+                    {filterRescueComboQuery.data.recentTimestamps.length > 0 ? (
+                      <ol
+                        className="space-y-1 text-sm"
+                        data-testid="list-filter-rescue-drilldown-recent"
+                      >
+                        {filterRescueComboQuery.data.recentTimestamps.map((ts, i) => (
+                          <li
+                            key={`${ts}-${i}`}
+                            className="rounded-md border border-border bg-muted/20 px-2 py-1 font-mono text-xs"
+                            data-testid={`row-filter-rescue-drilldown-recent-${i}`}
+                          >
+                            {new Date(ts).toLocaleString()}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p
+                        className="text-sm text-muted-foreground"
+                        data-testid="text-filter-rescue-drilldown-recent-empty"
+                      >
+                        No recent timestamps recorded.
+                      </p>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setFilterRescueDrilldown(null)}
+              data-testid="button-close-filter-rescue-drilldown"
+            >
+              Close
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

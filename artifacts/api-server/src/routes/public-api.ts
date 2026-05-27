@@ -62,6 +62,7 @@ import {
   listSubscriptionAudit,
   recordFilterRescueEvent,
   getTopFilterRescueCombos,
+  getFilterRescueComboTimeseries,
   getFilterRescueRetentionStats,
   getFilterRescuePurgeHistory,
   UnknownWebhookEventError,
@@ -3187,6 +3188,7 @@ router.post(
         action,
         filterShape: filterShape as Record<string, unknown>,
         filterSignature,
+        actorUserId: userIdOf(req),
       });
       return res.status(204).end();
     } catch (e) {
@@ -3222,6 +3224,46 @@ router.get(
       surface,
     });
     res.json(stats);
+  }
+);
+
+// Task #596 — drill-down for a single (surface, filter_signature)
+// combo. Returns daily counts across the window, distinct-actor
+// count, and the most recent N timestamps so the panel row's
+// detail dialog can answer "is this trend rising or cooling off",
+// "is one admin tripping it 50 times or 50 admins tripping it
+// once", and "what just happened". Same role gate as the Top-N
+// endpoint above (org-admin) — branch admins don't see the panel
+// at all. 404s when no events match the (surface, signature) pair
+// so the drawer can render a clean empty state instead of a chart
+// with all zeros.
+router.get(
+  "/public-api/webhooks/filter-rescue-events/combo",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const surfaceRaw = req.query["surface"];
+    if (surfaceRaw !== "deliveries" && surfaceRaw !== "subscriptions") {
+      return res.status(400).json({ error: "surface must be deliveries or subscriptions" });
+    }
+    const filterSignature = String(req.query["filterSignature"] ?? "");
+    if (!filterSignature) {
+      return res.status(400).json({ error: "filterSignature required" });
+    }
+    const daysRaw = Number(req.query["days"]);
+    const recentLimitRaw = Number(req.query["recentLimit"]);
+    const stats = await getFilterRescueComboTimeseries(orgIdOf(req), {
+      surface: surfaceRaw,
+      filterSignature,
+      days: Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : undefined,
+      recentLimit: Number.isFinite(recentLimitRaw) && recentLimitRaw > 0
+        ? recentLimitRaw
+        : undefined,
+    });
+    if (stats == null) {
+      return res.status(404).json({ error: "combo_not_found" });
+    }
+    return res.json(stats);
   }
 );
 
