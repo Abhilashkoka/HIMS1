@@ -91,6 +91,43 @@ let filterRescueTopResponse: {
   }>;
 } = { windowDays: 30, totals: { deliveries: 0, subscriptions: 0 }, combos: [] };
 
+// Task #652 — per-test fixture for the filter-rescue retention-stats
+// endpoint so the new disarm-indicator tests (and any future ones)
+// can drive `purgerDisarmed`, `lastTickStatus`, etc. without
+// re-implementing the mock router. Defaults match the original
+// hardcoded payload (purger armed, no tick on record) so unrelated
+// tests render exactly as before. Reset in afterEach.
+type FilterRescueRetentionStatsFixture = {
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  totalEvents: number;
+  oldestEventAt: string | null;
+  processUptimeMs: number;
+  lastTickStatus: "ok" | "error" | null;
+  lastTickAt: string | null;
+  lastTickError: string | null;
+  consecutiveFailures: number;
+  purgerDisarmed: boolean;
+};
+const defaultFilterRescueRetentionStats = (): FilterRescueRetentionStatsFixture => ({
+  retentionDays: 90,
+  purgeIntervalMs: 24 * 60 * 60_000,
+  lastPurgeAt: null,
+  lastPurgeCleared: 0,
+  totalEvents: 0,
+  oldestEventAt: null,
+  processUptimeMs: 0,
+  lastTickStatus: null,
+  lastTickAt: null,
+  lastTickError: null,
+  consecutiveFailures: 0,
+  purgerDisarmed: false,
+});
+let filterRescueRetentionStatsResponse: FilterRescueRetentionStatsFixture =
+  defaultFilterRescueRetentionStats();
+
 // Task #708: per-test fixture for the filter-rescue digest log table.
 let filterRescueDigestLogEntries: Array<{
   orgId: number;
@@ -742,20 +779,7 @@ vi.mock("@/lib/authFetch", () => ({
         "/public-api/webhooks/filter-rescue-events/retention-stats",
       )
     ) {
-      return json({
-        retentionDays: 90,
-        purgeIntervalMs: 24 * 60 * 60_000,
-        lastPurgeAt: null,
-        lastPurgeCleared: 0,
-        totalEvents: 0,
-        oldestEventAt: null,
-        processUptimeMs: 0,
-        lastTickStatus: null,
-        lastTickAt: null,
-        lastTickError: null,
-        consecutiveFailures: 0,
-        purgerDisarmed: false,
-      });
+      return json(filterRescueRetentionStatsResponse);
     }
     if (url.includes("/admin/webhook-filter-rescue-digest-log")) {
       return json({ entries: filterRescueDigestLogEntries });
@@ -1327,6 +1351,10 @@ describe("WebhookSubscriptions retention staleness", () => {
       combos: [],
     };
     filterRescueDigestLogEntries = [];
+    // Task #652: reset the filter-rescue retention-stats fixture so
+    // a test that pinned `purgerDisarmed: true` (or a non-default
+    // last-tick shape) doesn't leak into the next render.
+    filterRescueRetentionStatsResponse = defaultFilterRescueRetentionStats();
     mockedRoles.length = 0;
     // Task #364: clear the saved-views GET override and DELETE failure
     // quota so the tombstone tests don't bleed into anything else.
@@ -15413,5 +15441,89 @@ describe("Task #1328: purger activity card 'Digest overdue' chip", () => {
     expect(tooltip).toContain("Last send was");
     expect(tooltip).toContain("more than the daily cadence + 2h grace");
     expect(tooltip).not.toContain("Next send was expected");
+  });
+});
+
+// Task #652 — pin the dedicated "purger disarmed" indicator added in
+// Task #632 to the filter-rescue retention sub-card on the admin
+// Webhooks page. The indicator renders only when the server reports
+// `purgerDisarmed: true` (set by WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0
+// on the replica) and the staleness memo was tightened in the same
+// task to suppress the amber stall + red error banners alongside it
+// so on-call doesn't see two competing signals for the same root
+// cause. The backend payload contract is already covered by
+// `webhook-filter-rescue-events-prune.test.ts`; this test locks the
+// frontend contract so a future refactor of either the indicator JSX
+// or the staleness memo's disarm short-circuit fails loudly here.
+describe("WebhookSubscriptions — filter-rescue purger disarmed indicator (Task #652)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("renders the disarmed indicator and suppresses the stall/error banner when purgerDisarmed is true", async () => {
+    filterRescueRetentionStatsResponse = {
+      ...defaultFilterRescueRetentionStats(),
+      purgerDisarmed: true,
+      // A `lastPurgeAt` that's well past 2× the interval would normally
+      // fire the amber stall banner — and a non-null `lastTickStatus:
+      // "error"` would normally escalate to the red error banner.
+      // Both should be suppressed by the disarm short-circuit so the
+      // disarm signal stands alone.
+      purgeIntervalMs: 60 * 60_000,
+      lastPurgeAt: new Date(NOW - 24 * 3600_000).toISOString(),
+      processUptimeMs: 48 * 3600_000,
+      lastTickStatus: "error",
+      lastTickAt: new Date(NOW - 24 * 3600_000).toISOString(),
+      lastTickError: "connection refused",
+      consecutiveFailures: 5,
+    };
+
+    renderPage();
+
+    const indicator = await screen.findByTestId("text-filter-rescue-disarmed");
+    expect(indicator).toBeInTheDocument();
+    expect(indicator.textContent).toMatch(/disarmed/i);
+    expect(indicator).toHaveAttribute("role", "status");
+    // The staleness memo must short-circuit on disarm so neither the
+    // amber stall banner nor the red errored-tick banner renders —
+    // both share the same testid and would otherwise overlap with
+    // the disarm signal that already explains the silence.
+    expect(
+      screen.queryByTestId("text-filter-rescue-stale-warning"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the disarmed indicator for an armed purger and lets the existing stall banner render normally", async () => {
+    // Default fixture is `purgerDisarmed: false`. Drive a stalled
+    // last tick so the existing amber banner DOES fire — that
+    // proves the staleness memo still works on the no-disarm path
+    // and that the indicator's absence isn't a side-effect of the
+    // whole sub-card failing to mount.
+    filterRescueRetentionStatsResponse = {
+      ...defaultFilterRescueRetentionStats(),
+      purgerDisarmed: false,
+      purgeIntervalMs: 60 * 60_000,
+      lastPurgeAt: new Date(NOW - 24 * 3600_000).toISOString(),
+      processUptimeMs: 48 * 3600_000,
+    };
+
+    renderPage();
+
+    // Wait for the staleness banner to confirm the sub-card mounted
+    // and resolved against the mocked payload before asserting that
+    // the disarm indicator is absent.
+    const stall = await screen.findByTestId("text-filter-rescue-stale-warning");
+    expect(stall).toBeInTheDocument();
+    expect(stall.getAttribute("data-severity")).toBe("warning");
+    expect(
+      screen.queryByTestId("text-filter-rescue-disarmed"),
+    ).not.toBeInTheDocument();
   });
 });
