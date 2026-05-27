@@ -66,6 +66,10 @@ interface AiServiceInfo {
     embeddingDim?: number;
   };
   features?: Record<string, boolean>;
+  // Task #658 — optional id for which AI replica handled this probe
+  // (env-driven, opt-in via AI_REPLICA_ID upstream). Omitted when the
+  // AI service didn't set it, so the badge hides entirely.
+  replicaId?: string;
 }
 interface AiServiceCheck extends DependencyCheck {
   configured: boolean;
@@ -187,8 +191,25 @@ function AiServiceInfoMeta({ info }: { info: AiServiceInfo }) {
   return (
     <div className="space-y-1" data-testid="ai-service-info-meta">
       {versionLabel && (
-        <div className="font-mono text-xs" data-testid="text-ai-service-version">
-          {versionLabel}
+        <div
+          className="font-mono text-xs flex flex-wrap items-center gap-1.5"
+          data-testid="text-ai-service-version"
+        >
+          <span>{versionLabel}</span>
+          {info.replicaId && (
+            // Task #658 — surface which AI replica handled this probe so
+            // admins can spot a laggard during partial roll-outs (e.g.
+            // 4/5 on v2.1, 1 still on v2.0). Only renders when the AI
+            // service has AI_REPLICA_ID set.
+            <Badge
+              variant="outline"
+              className="text-[10px] py-0 px-1.5 h-4 font-mono"
+              title={`AI replica: ${info.replicaId}`}
+              data-testid="badge-ai-service-replica-id"
+            >
+              {info.replicaId}
+            </Badge>
+          )}
         </div>
       )}
       {info.models && (info.models.chat || info.models.embedding) && (

@@ -49,13 +49,31 @@ app.include_router(crm_score_router)
 app.include_router(vc_router)
 
 
+def _read_replica_id():
+    # Optional, opt-in via env. Mirrors the API server's API_REPLICA_ID
+    # contract: we intentionally don't auto-fall back to the container
+    # hostname because random per-restart hostnames would just be noise
+    # on the admin badge. Operators running multiple AI replicas behind
+    # a load balancer can set AI_REPLICA_ID explicitly (typically to the
+    # platform's deploy/replica name) so admins can tell which replica
+    # served a given probe during a partial roll-out.
+    raw = os.environ.get("AI_REPLICA_ID")
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    # Cap the length so a runaway env value can't blow up the badge UI.
+    return trimmed[:64] if len(trimmed) > 64 else trimmed
+
+
 def _build_service_info():
     # Stable shape consumed by the API server's /public-api/system/health
     # probe and rendered on /admin/system. Keep this lightweight (no DB
     # hits, no upstream calls) so admins can poll it cheaply during an
     # incident. Feature flags reflect "is this surface configured?",
     # not "is it currently working" — health is what /health reports.
-    return {
+    info = {
         "service": SERVICE_NAME,
         "version": SERVICE_VERSION,
         "status": "healthy",
@@ -70,6 +88,12 @@ def _build_service_info():
             "rag": bool(DATABASE_URL),
         },
     }
+    replica_id = _read_replica_id()
+    if replica_id:
+        # Only include the field when set so older clients see the same
+        # shape they did before AI_REPLICA_ID existed.
+        info["replicaId"] = replica_id
+    return info
 
 
 @app.get("/health")

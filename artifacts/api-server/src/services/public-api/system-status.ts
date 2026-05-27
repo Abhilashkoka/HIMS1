@@ -280,6 +280,13 @@ export interface SystemAiServiceInfo {
   // Boolean feature flags — never secrets, only "is this surface
   // configured" indicators (e.g. llm has a key, rag has a DB).
   features?: Record<string, boolean>;
+  // Optional human-readable identifier for which AI service replica
+  // handled this /info probe, sourced from the AI service's
+  // `AI_REPLICA_ID` env var (mirrors the API server's
+  // `API_REPLICA_ID`). Omitted when unset upstream so callers can hide
+  // the affordance entirely. Useful during partial roll-outs to spot
+  // a laggard replica still serving an older build.
+  replicaId?: string;
 }
 
 export interface SystemAiServiceCheck extends SystemDependencyCheck {
@@ -396,6 +403,10 @@ function parseAiServiceInfo(raw: unknown): SystemAiServiceInfo | undefined {
   if (service) out.service = service;
   const version = clampUpstreamString(obj["version"], 40);
   if (version) out.version = version;
+  // Same 64-char cap the AI service applies to AI_REPLICA_ID upstream;
+  // we re-clamp defensively in case the body was hand-crafted.
+  const replicaId = clampUpstreamString(obj["replicaId"], 64);
+  if (replicaId) out.replicaId = replicaId;
 
   const modelsRaw = obj["models"];
   if (modelsRaw && typeof modelsRaw === "object" && !Array.isArray(modelsRaw)) {
