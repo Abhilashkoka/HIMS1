@@ -157,6 +157,7 @@ import {
   undoClearDefaultViewHistory,
   StaleDefaultViewError,
   getDefaultViewUndoSweepStats,
+  getDefaultViewUndoSweepHistory,
 } from "../services/public-api/default-view";
 import {
   bootstrapAuditHistoryFilters,
@@ -3271,6 +3272,26 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDefaultViewUndoSweepStats(orgIdOf(req)));
+  }
+);
+
+// Task #634: rolling per-tick history for the undo-staging sweeper.
+// Mirrors `/public-api/webhooks/shared-view-events/purge-history` so
+// the admin Webhooks page can render the same multi-tick trend chart
+// on the undo-staging sub-card. Same role gate (org/super only —
+// branch admins don't see the chart) and same `?limit=` query
+// handling. Global, not org-scoped: the sweeper itself is a
+// process-wide background job so every replica's ticks appear in
+// the same history table.
+router.get(
+  "/public-api/webhooks/default-view-undo/sweep-history",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const limit = Number(req.query["limit"]);
+    res.json(await getDefaultViewUndoSweepHistory(
+      Number.isFinite(limit) && limit > 0 ? { limit } : {},
+    ));
   }
 );
 

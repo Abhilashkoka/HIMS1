@@ -12253,6 +12253,61 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #634 — rolling per-tick history for the undo-staging sweeper.
+  // The state row above only exposes the most recent tick, so admins
+  // can't spot a slow-burn trend (clear counts creeping up week over
+  // week, or duration spikes). This query feeds a Recharts trend
+  // chart that mirrors the shared-view-events sub-card's chart —
+  // failed ticks render as red bars so a recurring stall is visible
+  // at a glance. Org/super admins only (matches the route role gate).
+  const defaultViewUndoSweepHistoryQuery = useQuery<{
+    runs: Array<{
+      ranAt: string;
+      cleared: number;
+      durationMs: number;
+      status: "ok" | "error";
+      error: string | null;
+    }>;
+    cap: number;
+    batchCap: number;
+  }>({
+    queryKey: ["public-api-webhook-default-view-undo-sweep-history"],
+    queryFn: () =>
+      jsonFetch("/public-api/webhooks/default-view-undo/sweep-history?limit=60"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Same shape as `sharedViewEventsPurgeChartData` so the same chart
+  // JSX pattern renders the undo-staging trend without duplicating
+  // the structure. The undo-staging DELETE has no per-tick batch cap
+  // so `batchCap` is always 0 → `nearCapThreshold` collapses to
+  // Infinity and no bar ever lights up amber (kept for shape parity).
+  const defaultViewUndoSweepChartData = useMemo(() => {
+    const runs = defaultViewUndoSweepHistoryQuery.data?.runs ?? [];
+    return runs
+      .slice()
+      .reverse()
+      .map((r) => ({
+        ranAt: r.ranAt,
+        label: new Date(r.ranAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        cleared: r.cleared,
+        durationMs: r.durationMs,
+        status: r.status,
+        error: r.error,
+      }));
+  }, [defaultViewUndoSweepHistoryQuery.data]);
+
+  const defaultViewUndoSweepErrorCount = useMemo(
+    () => defaultViewUndoSweepChartData.filter((d) => d.status === "error").length,
+    [defaultViewUndoSweepChartData],
+  );
+
   // "X ago" relative-time formatting for the undo-staging sweeper's
   // most recent tick. Uses `lastRanAt` (which advances on success OR
   // failure) so the freshness indicator stays accurate even when the
@@ -15956,6 +16011,160 @@ export default function WebhookSubscriptions() {
                 snoozed — snoozing only mutes the page on
                 email/Slack/webhook so on-call isn't paged while the
                 operator investigates. */}
+            {/* Task #634 — multi-tick trend chart for the undo-staging
+                sweeper. Mirrors the shared-view-events sub-card so
+                admins can spot a slow-burn trend (clear counts
+                creeping up, duration spikes, or repeated failures)
+                instead of relying on the single "last tick" snapshot
+                above. Failed ticks render as red bars. Org/super
+                admins only — matches the route role gate. */}
+            {isOrgAdmin ? (
+              <div
+                className="space-y-3 pt-2"
+                data-testid="block-undo-sweep-history"
+              >
+                <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  <LineChartIcon className="h-3.5 w-3.5" /> Recent sweep ticks
+                </div>
+                {defaultViewUndoSweepHistoryQuery.isLoading ? (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-testid="text-undo-sweep-history-loading"
+                  >
+                    Loading sweep history...
+                  </p>
+                ) : defaultViewUndoSweepHistoryQuery.isError ? (
+                  <p
+                    className="text-sm text-destructive"
+                    data-testid="text-undo-sweep-history-error"
+                  >
+                    Failed to load undo-staging sweep history.
+                  </p>
+                ) : defaultViewUndoSweepChartData.length === 0 ? (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-testid="text-undo-sweep-history-empty"
+                  >
+                    No sweep ticks have run yet — the chart will populate once the background sweep runs at least once.
+                  </p>
+                ) : (
+                  <>
+                    {defaultViewUndoSweepErrorCount > 0 ? (
+                      <div
+                        className="text-xs rounded-md border border-red-300 bg-red-50 text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200 px-3 py-2 flex items-start gap-2"
+                        data-testid="alert-undo-sweep-history-errors"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                        <span>
+                          <strong>{defaultViewUndoSweepErrorCount}</strong> of the last{" "}
+                          {defaultViewUndoSweepChartData.length} ticks failed. Red bars below mark the failed runs; hover for the captured error.
+                        </span>
+                      </div>
+                    ) : null}
+                    <div
+                      className="h-56 w-full"
+                      data-testid="chart-undo-sweep-history"
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart
+                          data={defaultViewUndoSweepChartData}
+                          margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fontSize: 10 }}
+                            interval="preserveStartEnd"
+                            minTickGap={32}
+                          />
+                          <YAxis
+                            yAxisId="left"
+                            tick={{ fontSize: 10 }}
+                            allowDecimals={false}
+                            label={{
+                              value: "Cleared",
+                              angle: -90,
+                              position: "insideLeft",
+                              style: { fontSize: 10 },
+                            }}
+                          />
+                          <YAxis
+                            yAxisId="right"
+                            orientation="right"
+                            tick={{ fontSize: 10 }}
+                            label={{
+                              value: "ms",
+                              angle: 90,
+                              position: "insideRight",
+                              style: { fontSize: 10 },
+                            }}
+                          />
+                          <Tooltip
+                            formatter={(value: number, name: string) => {
+                              if (name === "Duration (ms)") return [`${value.toLocaleString()} ms`, name];
+                              return [value.toLocaleString(), name];
+                            }}
+                            content={({ active, payload, label }) => {
+                              if (!active || !payload || payload.length === 0) return null;
+                              const row = payload[0]?.payload as
+                                | (typeof defaultViewUndoSweepChartData)[number]
+                                | undefined;
+                              if (!row) return null;
+                              return (
+                                <div className="rounded-md border bg-popover text-popover-foreground px-3 py-2 text-xs shadow-md">
+                                  <div className="font-medium">{label}</div>
+                                  <div>Rows cleared: {row.cleared.toLocaleString()}</div>
+                                  <div>Duration: {row.durationMs.toLocaleString()} ms</div>
+                                  {row.status === "error" ? (
+                                    <div className="mt-1 text-red-600 dark:text-red-300">
+                                      Failed{row.error ? `: ${row.error}` : ""}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Bar
+                            yAxisId="left"
+                            dataKey="cleared"
+                            name="Rows cleared"
+                            fill="#3b82f6"
+                            // Failed ticks where cleared=0 (the DELETE
+                            // threw before any rows were affected) would
+                            // otherwise render as empty space. Force a
+                            // 4px floor on error rows only so the red
+                            // bar is still visible.
+                            minPointSize={(_value, index) => {
+                              const entry = defaultViewUndoSweepChartData[index];
+                              return entry?.status === "error" ? 4 : 0;
+                            }}
+                          >
+                            {defaultViewUndoSweepChartData.map((entry, idx) => (
+                              <Cell
+                                key={idx}
+                                fill={entry.status === "error" ? "#ef4444" : "#3b82f6"}
+                                data-testid={`bar-undo-sweep-tick-${idx}`}
+                                data-status={entry.status}
+                              />
+                            ))}
+                          </Bar>
+                          <Line
+                            yAxisId="right"
+                            type="monotone"
+                            dataKey="durationMs"
+                            name="Duration (ms)"
+                            stroke="#10b981"
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : null}
             {isOrgAdmin && undoStagingAlertState ? (
               <PurgerAlertSnoozeControl
                 state={undoStagingAlertState}

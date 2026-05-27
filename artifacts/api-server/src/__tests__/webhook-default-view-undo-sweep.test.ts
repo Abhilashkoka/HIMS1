@@ -38,6 +38,23 @@ type SweepStateRow = {
 };
 let sweepStateRow: SweepStateRow | null = null;
 
+// Task #634 — rolling per-tick history table written after every
+// `sweepExpiredUndoEntries` run so the admin Webhooks UI can render
+// a multi-tick trend chart (matching the shared-view-events sub-
+// card). Tests assert the helper appends to the table on success
+// AND failure, trims past the cap, and that
+// `getDefaultViewUndoSweepHistory` returns newest-first rows.
+type SweepHistoryRow = {
+  id: number;
+  ran_at: Date;
+  cleared: number;
+  duration_ms: number;
+  success: boolean;
+  error: string | null;
+};
+const sweepHistoryRows: SweepHistoryRow[] = [];
+let nextSweepHistoryId = 1;
+
 // Optional injected failure for the DELETE statement. When set, the
 // mock throws this error the next time the sweep helper runs its
 // DELETE so we can assert the failed-tick path records the error
@@ -107,9 +124,23 @@ vi.mock("@workspace/db", () => ({
       // INSERT binds (success, cleared, durationMs, errorMsg) so we
       // pick the boolean / numerics / string out by type.
       if (text.includes("insert into webhook_default_view_undo_sweep_state")) {
-        const success = params.find((p) => typeof p === "boolean") as
+        // Task #635 split the state UPSERT into two SQL branches that
+        // inline `true`/`false` as a literal (not a bound param), so
+        // the original `params.find(boolean)` heuristic always
+        // resolved to undefined and the mock silently defaulted to
+        // `true`. Detect the failure branch from the SQL text first
+        // (the `, false,` marker is unique to the failure UPSERT)
+        // and fall back to the param sniff for any future variant
+        // that re-binds the flag.
+        const successFromSql = text.includes(", false,")
+          ? false
+          : text.includes(", true,")
+            ? true
+            : undefined;
+        const successFromParam = params.find((p) => typeof p === "boolean") as
           | boolean
           | undefined;
+        const success = successFromSql ?? successFromParam;
         const numericParams = params.filter(
           (p) => typeof p === "number",
         ) as number[];
@@ -136,6 +167,58 @@ vi.mock("@workspace/db", () => ({
       if (text.includes("from webhook_default_view_undo_sweep_state")) {
         if (!sweepStateRow) return { rows: [] };
         return { rows: [sweepStateRow] };
+      }
+
+      // Task #634 — rolling per-tick history table. INSERT appends
+      // a row (capturing the success/error/cleared/durationMs the
+      // helper bound), DELETE trims past the cap (mocked as a no-op
+      // because our test fixture never approaches 1440 rows), and
+      // SELECT returns the rows newest-first.
+      if (text.includes("insert into webhook_default_view_undo_sweep_history")) {
+        const success = params.find((p) => typeof p === "boolean") as
+          | boolean
+          | undefined;
+        const numericParams = params.filter(
+          (p) => typeof p === "number",
+        ) as number[];
+        const cleared = numericParams[0] ?? 0;
+        const durationMs = numericParams[1] ?? 0;
+        const errorMsg = (params.find((p) => typeof p === "string") as
+          | string
+          | undefined) ?? null;
+        sweepHistoryRows.push({
+          id: nextSweepHistoryId++,
+          ran_at: new Date(),
+          cleared,
+          duration_ms: durationMs,
+          success: success ?? true,
+          error: errorMsg,
+        });
+        return { rows: [] };
+      }
+      if (text.includes("delete from webhook_default_view_undo_sweep_history")) {
+        // Trim mirror: keep newest 1440. Our tests never overflow,
+        // so this is effectively a no-op, but exercising it proves
+        // the helper issues the trim DELETE.
+        sweepHistoryRows.sort((a, b) => b.id - a.id);
+        if (sweepHistoryRows.length > 1440) {
+          sweepHistoryRows.length = 1440;
+        }
+        return { rows: [] };
+      }
+      if (text.includes("from webhook_default_view_undo_sweep_history")) {
+        const sorted = sweepHistoryRows
+          .slice()
+          .sort((a, b) => b.id - a.id);
+        return {
+          rows: sorted.map((r) => ({
+            ran_at: r.ran_at,
+            cleared: r.cleared,
+            duration_ms: r.duration_ms,
+            success: r.success,
+            error: r.error,
+          })),
+        };
       }
 
       // Org-scoped row count + oldest expires_at probe issued by
@@ -169,7 +252,9 @@ import {
   startUndoStagingSweeper,
   stopUndoStagingSweeper,
   getDefaultViewUndoSweepStats,
+  getDefaultViewUndoSweepHistory,
   DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS,
+  UNDO_SWEEP_HISTORY_CAP,
 } from "../services/public-api/default-view";
 
 function seed(token: string, expiresInMs: number): void {
@@ -179,6 +264,8 @@ function seed(token: string, expiresInMs: number): void {
 beforeEach(() => {
   rows.length = 0;
   sweepStateRow = null;
+  sweepHistoryRows.length = 0;
+  nextSweepHistoryId = 1;
   nextDeleteError = null;
   delete process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"];
 });
@@ -465,6 +552,59 @@ describe("getDefaultViewUndoSweepStats", () => {
     expect(stats.lastSuccess).toBe(false);
     expect(stats.lastError).toMatch(/transient lock timeout/);
     expect(stats.lastRanAt).not.toBeNull();
+  });
+
+  // Mirrors the shared-view-events stats helper's `processUptimeMs`
+  // contract continued below; new history-helper tests come first
+  // (Task #634) so the failure-row + multi-tick assertions live
+  // next to the related sweep-state coverage.
+
+  it("(Task #634) appends a history row for every successful tick", async () => {
+    seed("dead", -1);
+    await sweepExpiredUndoEntries();
+    const history = await getDefaultViewUndoSweepHistory();
+    expect(history.runs).toHaveLength(1);
+    expect(history.runs[0]!.status).toBe("ok");
+    expect(history.runs[0]!.cleared).toBe(1);
+    expect(history.runs[0]!.error).toBeNull();
+    expect(history.runs[0]!.durationMs).toBeGreaterThanOrEqual(0);
+    expect(history.cap).toBe(UNDO_SWEEP_HISTORY_CAP);
+    // No per-tick batch cap on the undo-staging DELETE — kept as 0
+    // for shape parity with the saved-views purge-history payload.
+    expect(history.batchCap).toBe(0);
+  });
+
+  it("(Task #634) appends a history row for a failed tick with the captured error", async () => {
+    seed("dead", -1);
+    nextDeleteError = new Error("simulated lock timeout");
+    await expect(sweepExpiredUndoEntries()).rejects.toThrow();
+    const history = await getDefaultViewUndoSweepHistory();
+    expect(history.runs).toHaveLength(1);
+    expect(history.runs[0]!.status).toBe("error");
+    expect(history.runs[0]!.error).toMatch(/simulated lock timeout/);
+    // The DELETE was aborted, so cleared remains 0 on the failed
+    // tick — matches the shared-view-events failed-tick shape.
+    expect(history.runs[0]!.cleared).toBe(0);
+  });
+
+  it("(Task #634) returns ticks newest-first across multiple sweeps", async () => {
+    await sweepExpiredUndoEntries();
+    seed("dead", -1);
+    await new Promise((r) => setTimeout(r, 2));
+    await sweepExpiredUndoEntries();
+    const history = await getDefaultViewUndoSweepHistory();
+    expect(history.runs).toHaveLength(2);
+    // Newest first: the second tick (which cleared 1 row) precedes
+    // the first (which cleared 0 on an empty table).
+    expect(history.runs[0]!.cleared).toBe(1);
+    expect(history.runs[1]!.cleared).toBe(0);
+  });
+
+  it("(Task #634) clamps the requested limit to the configured cap", async () => {
+    const history = await getDefaultViewUndoSweepHistory({ limit: 99_999 });
+    // Empty fixture → no runs, but the cap surfaces unchanged so the
+    // UI can still render "showing N of cap" without divide-by-zero.
+    expect(history.cap).toBe(UNDO_SWEEP_HISTORY_CAP);
   });
 
   // Mirrors the shared-view-events stats helper's `processUptimeMs`

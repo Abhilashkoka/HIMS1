@@ -179,6 +179,30 @@ export async function bootstrapDefaultView(): Promise<void> {
     ALTER TABLE webhook_default_view_undo_sweep_state
       ADD COLUMN IF NOT EXISTS streak_started_at TIMESTAMPTZ
   `);
+  // Task #634: rolling per-tick history for the undo-staging sweeper.
+  // Mirrors `webhook_shared_view_events_purge_history` on the saved-
+  // views side (Task #365) so the admin Webhooks UI can render the
+  // same multi-tick trend chart on the undo-staging sub-card instead
+  // of relying on the singleton state row's most-recent snapshot. Each
+  // tick appends a row (success OR failure) so failed ticks render as
+  // red bars instead of silent gaps. Capped at UNDO_SWEEP_HISTORY_CAP
+  // (1440 rows = ~24h at the default 60s cadence) so the table stays
+  // tiny while still covering a useful trend window. `error` is the
+  // truncated message, NULL on successful ticks.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_default_view_undo_sweep_history (
+      id           BIGSERIAL PRIMARY KEY,
+      ran_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      cleared      INTEGER NOT NULL DEFAULT 0,
+      duration_ms  INTEGER NOT NULL DEFAULT 0,
+      success      BOOLEAN NOT NULL DEFAULT true,
+      error        TEXT
+    );
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS webhook_default_view_undo_sweep_history_ran_at_idx
+      ON webhook_default_view_undo_sweep_history (ran_at DESC)
+  `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
 }
@@ -603,6 +627,14 @@ const UNDO_WINDOW_MS = 15_000;
 // existing `expires_at` index and is a no-op when no rows match.
 export const DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS = 60_000;
 
+// Task #634: cap on `webhook_default_view_undo_sweep_history`. 1440
+// rows at the default 60s sweep cadence ≈ 24h of trend data per
+// replica — enough to spot a slow-burn pattern (creeping clear counts,
+// recurring duration spikes, an early-morning failure cluster) without
+// letting the table grow unbounded. Bounded by the ran_at index so
+// the per-tick trim is a cheap OFFSET DELETE.
+export const UNDO_SWEEP_HISTORY_CAP = 1440;
+
 interface ArchiveRowSnapshot {
   sub_sort: string | null;
   min_mb: string;
@@ -955,6 +987,35 @@ export async function sweepExpiredUndoEntries(): Promise<number> {
       e,
     );
   }
+  // Task #634: append this tick to the rolling history table so the
+  // admin Webhooks UI can render a multi-tick trend chart (matching
+  // the shared-view-events sub-card). Recorded for both successful
+  // and failed ticks — the chart colours failed bars red so admins
+  // can spot a recurring stall instead of seeing a silent gap.
+  // Wrapped in its own try/catch so a history insert failure can't
+  // shadow the underlying DELETE outcome (re-thrown below). After
+  // insert we trim anything past UNDO_SWEEP_HISTORY_CAP so the table
+  // stays bounded across long-running deployments.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_default_view_undo_sweep_history
+        (ran_at, cleared, duration_ms, success, error)
+      VALUES (NOW(), ${deleted}, ${durationMs}, ${success}, ${errorMsg})
+    `);
+    await db.execute(sql`
+      DELETE FROM webhook_default_view_undo_sweep_history
+      WHERE id IN (
+        SELECT id FROM webhook_default_view_undo_sweep_history
+        ORDER BY id DESC
+        OFFSET ${UNDO_SWEEP_HISTORY_CAP}
+      )
+    `);
+  } catch (e) {
+    console.error(
+      "[PublicAPI] failed to record default-view undo sweep tick history:",
+      e,
+    );
+  }
   // Task #635: wire the undo-staging sweeper into the same on-call
   // alert pipeline used by shared-view-events and delivery-body. The
   // first call raises/clears the in-app `tick_failed` admin alert
@@ -1090,6 +1151,68 @@ export async function getDefaultViewUndoSweepStats(orgId: number): Promise<{
     totalStagingRows,
     oldestExpiresAt,
     processUptimeMs: Math.round(process.uptime() * 1000),
+  };
+}
+
+/**
+ * Task #634: recent undo-staging sweeper ticks for the admin
+ * Webhooks UI. Ordered newest-first; the React side reverses so the
+ * time axis flows left→right. Not org-scoped — the sweeper is a
+ * process-wide background job, so the history reflects platform
+ * behaviour. Mirrors `getSharedViewEventsPurgeHistory` on the saved-
+ * views side so the trend chart on the undo-staging sub-card consumes
+ * the same shape. `cap` is the configured retention ceiling for this
+ * history table so the UI can show "showing N of cap" if it ever
+ * wants to. There is no batch cap to surface (the undo-staging
+ * DELETE is unbounded), so `batchCap` is always 0 — kept for shape
+ * symmetry with the other purge-history endpoints so the chart
+ * component doesn't fork.
+ */
+export async function getDefaultViewUndoSweepHistory(
+  opts: { limit?: number } = {},
+): Promise<{
+  runs: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    status: "ok" | "error";
+    error: string | null;
+  }>;
+  cap: number;
+  batchCap: number;
+}> {
+  await bootstrapDefaultView();
+  const lim = Math.min(
+    Math.max(Number(opts.limit) || UNDO_SWEEP_HISTORY_CAP, 1),
+    UNDO_SWEEP_HISTORY_CAP,
+  );
+  const r = await db.execute(sql`
+    SELECT ran_at, cleared, duration_ms, success, error
+    FROM webhook_default_view_undo_sweep_history
+    ORDER BY id DESC
+    LIMIT ${lim}
+  `);
+  const rows = (r as unknown as {
+    rows: Array<{
+      ran_at: string | Date;
+      cleared: number | string;
+      duration_ms: number | string;
+      success: boolean | null;
+      error: string | null;
+    }>;
+  }).rows;
+  return {
+    runs: rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+      status: (row.success === false ? "error" : "ok") as "ok" | "error",
+      error: row.error ?? null,
+    })),
+    cap: UNDO_SWEEP_HISTORY_CAP,
+    batchCap: 0,
   };
 }
 
