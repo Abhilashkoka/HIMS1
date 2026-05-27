@@ -332,12 +332,20 @@ describe("Task #628: Customer Health pagination", () => {
     expect(screen.queryByTestId("health-row-1")).not.toBeInTheDocument();
     expect(screen.queryByTestId("health-row-60")).not.toBeInTheDocument();
 
-    // Every search-bearing request must carry offset=0. The user
-    // moved to page 2 before searching, so a regression where the
-    // offset wasn't reset would surface here as offset=50.
+    // Every search-bearing request must carry offset=0 — not just
+    // the final "Account 003" request, but every intermediate keystroke
+    // too. The user moved to page 2 before searching, so a regression
+    // where any keystroke fired with the stale offset would surface
+    // here as offset=50.
     const searchCalls = healthCalls.filter((c) => c.search === "Account 003");
     expect(searchCalls.length).toBeGreaterThan(0);
     for (const call of searchCalls) {
+      expect(call.offset).toBe(0);
+    }
+    const anySearchCalls = healthCalls.filter(
+      (c) => c.search !== null && c.search !== "",
+    );
+    for (const call of anySearchCalls) {
       expect(call.offset).toBe(0);
     }
 
@@ -365,14 +373,23 @@ describe("Task #628: Customer Health pagination", () => {
     const criticalOption = await screen.findByRole("option", { name: "Critical" });
     await user.click(criticalOption);
 
-    // Wait for the offset-reset effect + refetch to settle. We allow
-    // the page to transit through a stale (offset=50) request while
-    // React batches the offset reset, but the final stable state must
-    // be a request with offset=0 carrying the new risk filter.
+    // Wait for the filter-change request to land. The page must NOT
+    // fire a stale (offset=50) request first — both the new risk
+    // filter and the offset reset must hit the API in a single
+    // request, otherwise we waste an API call (and an entry in any
+    // per-user rate limit) every time a CSM changes a filter from
+    // a non-first page.
     await waitFor(() => {
       const riskCalls = healthCalls.filter((c) => c.risk === "critical");
       expect(riskCalls.some((c) => c.offset === 0)).toBe(true);
     });
+    const riskCalls = healthCalls.filter((c) => c.risk === "critical");
+    for (const call of riskCalls) {
+      expect(call.offset).toBe(0);
+    }
+    // Exactly one request — the filter change should batch with the
+    // offset reset into a single fetch, not a stale+fresh pair.
+    expect(riskCalls).toHaveLength(1);
     // After the offset reset, the pager — which only renders when
     // total > page size — disappears because no rows match the
     // critical filter, confirming the user landed back on page 1.
@@ -401,6 +418,13 @@ describe("Task #628: Customer Health pagination", () => {
       const gradeCalls = healthCalls.filter((c) => c.grade === "A");
       expect(gradeCalls.some((c) => c.offset === 0)).toBe(true);
     });
+    // No grade=A request must carry the stale offset=50 — the offset
+    // reset must hit the API in the same request as the new filter,
+    // not a follow-up one.
+    const gradeCalls = healthCalls.filter((c) => c.grade === "A");
+    for (const call of gradeCalls) {
+      expect(call.offset).toBe(0);
+    }
     await waitFor(() => {
       expect(screen.queryByTestId("health-pagination")).not.toBeInTheDocument();
     });
