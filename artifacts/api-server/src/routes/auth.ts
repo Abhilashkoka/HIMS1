@@ -326,7 +326,8 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
     const r = await db.execute(sql`
       SELECT followup_digest_email,
              health_drop_digest_email,
-             health_drop_threshold
+             health_drop_threshold,
+             updated_at
         FROM user_notification_prefs
        WHERE user_id = ${req.user.userId}
        LIMIT 1
@@ -335,14 +336,22 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       followup_digest_email?: boolean;
       health_drop_digest_email?: boolean;
       health_drop_threshold?: number | null;
+      updated_at?: string | Date | null;
     } | undefined;
     const rawThreshold = row?.health_drop_threshold;
+    const rawUpdatedAt = row?.updated_at;
     res.json({
       followupDigestEmail: row ? row.followup_digest_email !== false : true,
       healthDropDigestEmail: row ? row.health_drop_digest_email !== false : true,
       healthDropThreshold:
         rawThreshold == null ? null : Number(rawThreshold),
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      updatedAt:
+        rawUpdatedAt == null
+          ? null
+          : rawUpdatedAt instanceof Date
+            ? rawUpdatedAt.toISOString()
+            : new Date(rawUpdatedAt).toISOString(),
     });
   } catch (err) {
     console.error(err);
@@ -413,7 +422,7 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
           ? Number(cur.health_drop_threshold)
           : null;
 
-    await db.execute(sql`
+    const upserted = await db.execute(sql`
       INSERT INTO user_notification_prefs
         (user_id, followup_digest_email, health_drop_digest_email,
          health_drop_threshold, updated_at)
@@ -424,12 +433,23 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
              health_drop_digest_email = EXCLUDED.health_drop_digest_email,
              health_drop_threshold = EXCLUDED.health_drop_threshold,
              updated_at = NOW()
+      RETURNING updated_at
     `);
+    const upsertedRow = upserted.rows[0] as
+      | { updated_at?: string | Date | null }
+      | undefined;
+    const rawUpdatedAt = upsertedRow?.updated_at;
     res.json({
       followupDigestEmail: followupEnabled,
       healthDropDigestEmail: healthDropEnabled,
       healthDropThreshold,
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      updatedAt:
+        rawUpdatedAt == null
+          ? null
+          : rawUpdatedAt instanceof Date
+            ? rawUpdatedAt.toISOString()
+            : new Date(rawUpdatedAt).toISOString(),
     });
   } catch (err) {
     console.error(err);

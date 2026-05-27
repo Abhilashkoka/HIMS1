@@ -50,6 +50,7 @@ interface NotificationPrefs {
   healthDropDigestEmail: boolean;
   healthDropThreshold: number | null;
   healthDropThresholdDefault: number;
+  updatedAt: string | null;
 }
 
 function MyNotificationPreferences() {
@@ -74,6 +75,7 @@ function MyNotificationPreferences() {
               healthDropDigestEmail: true,
               healthDropThreshold: null,
               healthDropThresholdDefault: 5,
+              updatedAt: null,
             });
           }
           return;
@@ -89,6 +91,7 @@ function MyNotificationPreferences() {
                 : Number(data.healthDropThreshold),
             healthDropThresholdDefault:
               data.healthDropThresholdDefault ?? 5,
+            updatedAt: data.updatedAt ?? null,
           };
           setPrefs(next);
           setThresholdInput(
@@ -130,6 +133,7 @@ function MyNotificationPreferences() {
           ? null
           : Number(data.healthDropThreshold),
       healthDropThresholdDefault: data.healthDropThresholdDefault ?? 5,
+      updatedAt: data.updatedAt ?? null,
     };
   };
 
@@ -239,24 +243,35 @@ function MyNotificationPreferences() {
 
   return (
     <div className="space-y-5">
-      <div
-        className="flex items-center justify-between"
-        data-testid="toggle-followup-digest-email"
-      >
-        <div>
-          <p className="font-medium">Daily Follow-up Email Digest</p>
-          <p className="text-sm text-muted-foreground">
-            Send me the daily follow-up email digest summarising my overdue
-            and upcoming CRM tasks. Turning this off does not affect the in-app
-            "My Follow-ups" widget.
-          </p>
+      <div data-testid="toggle-followup-digest-email">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="font-medium">Daily Follow-up Email Digest</p>
+            <p className="text-sm text-muted-foreground">
+              Send me the daily follow-up email digest summarising my overdue
+              and upcoming CRM tasks. Turning this off does not affect the in-app
+              "My Follow-ups" widget.
+            </p>
+          </div>
+          <Switch
+            checked={prefs?.followupDigestEmail ?? true}
+            disabled={loading || savingFollowup}
+            onCheckedChange={onFollowupChange}
+            data-testid="switch-followup-digest-email"
+          />
         </div>
-        <Switch
-          checked={prefs?.followupDigestEmail ?? true}
-          disabled={loading || savingFollowup}
-          onCheckedChange={onFollowupChange}
-          data-testid="switch-followup-digest-email"
-        />
+        {prefs?.updatedAt && (
+          <p
+            className="text-xs text-muted-foreground mt-1.5"
+            data-testid="text-followup-digest-last-changed"
+          >
+            Last changed:{" "}
+            {new Date(prefs.updatedAt).toLocaleString(undefined, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}
+          </p>
+        )}
       </div>
 
       <div
