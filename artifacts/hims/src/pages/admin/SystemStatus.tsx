@@ -95,6 +95,15 @@ interface SystemHealthPayload {
   ok: boolean;
 }
 
+// Task #662 — one entry in the per-route 5xx offender breakdown.
+// `route` is the sanitized Express route pattern (e.g. "/v1/bills/:id"),
+// `count` is the number of 5xx samples for that pattern inside the
+// long (15m) window.
+interface RecentErrorRouteBucket {
+  route: string;
+  count: number;
+}
+
 interface RecentErrorsPayload {
   last5mCount: number;
   last15mCount: number;
@@ -108,6 +117,14 @@ interface RecentErrorsPayload {
   observedSinceMs: number;
   capacityReached: boolean;
   replicaId: string | null;
+  // Task #662 — top offending routes inside the long window. Empty
+  // when no 5xx have been bucketised (e.g. only errors thrown before
+  // a route matched, or the replica just started).
+  topRoutesLong: RecentErrorRouteBucket[];
+  // Sticky lower-bound flag for the route map — true once the cap
+  // on unique routes was hit and at least one new route was dropped
+  // entirely from the breakdown (the count itself is still accurate).
+  routeCapacityReached: boolean;
 }
 
 async function jsonFetch<T>(url: string): Promise<T> {
@@ -835,6 +852,51 @@ export default function SystemStatus() {
                   In-memory buffer reached capacity — the count is a
                   lower bound. A sustained burst of errors has
                   pushed older samples out.
+                </div>
+              )}
+              {/* Task #662 — per-route breakdown so the first triage
+                  question ("which routes?") is answered without an
+                  extra log dive. Only renders when at least one
+                  bucketised 5xx exists; the small "0" cases that
+                  come from errors thrown before a route matched
+                  simply show no breakdown. */}
+              {recentErrors.topRoutesLong.length > 0 && (
+                <div
+                  className="space-y-1 pt-2 border-t border-border"
+                  data-testid="recent-errors-top-routes"
+                >
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Top offending routes (last {formatWindowLabel(recentErrors.windowLongMs)})
+                  </div>
+                  <ul className="space-y-1" data-testid="list-top-routes">
+                    {recentErrors.topRoutesLong.map((bucket) => (
+                      <li
+                        key={bucket.route}
+                        className="flex items-center justify-between gap-3 text-sm"
+                        data-testid={`top-route-${bucket.route}`}
+                      >
+                        <span className="font-mono text-xs truncate" title={bucket.route}>
+                          {bucket.route}
+                        </span>
+                        <span
+                          className="tabular-nums text-xs font-medium text-foreground shrink-0"
+                          data-testid={`top-route-count-${bucket.route}`}
+                        >
+                          {bucket.count}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {recentErrors.routeCapacityReached && (
+                    <div
+                      className="text-xs text-muted-foreground"
+                      data-testid="text-route-capacity-reached"
+                    >
+                      Per-route map hit its size cap — some offending
+                      routes may be missing from this list. The total
+                      counts above are unaffected.
+                    </div>
+                  )}
                 </div>
               )}
             </div>

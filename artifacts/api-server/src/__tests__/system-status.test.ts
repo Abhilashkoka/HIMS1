@@ -657,6 +657,8 @@ describe("Task #608: in-memory recent 5xx tracker", () => {
       "observedSinceMs",
       "perMinuteBuckets",
       "replicaId",
+      "routeCapacityReached",
+      "topRoutesLong",
       "windowLongMs",
       "windowShortMs",
     ]);
@@ -668,6 +670,9 @@ describe("Task #608: in-memory recent 5xx tracker", () => {
     expect(out.last5mCount).toBe(0);
     expect(out.last15mCount).toBe(0);
     expect(out.capacityReached).toBe(false);
+    expect(out.routeCapacityReached).toBe(false);
+    expect(Array.isArray(out.topRoutesLong)).toBe(true);
+    expect(out.topRoutesLong).toHaveLength(0);
     expect(out.observedSinceMs).toBeGreaterThanOrEqual(0);
     expect(typeof out.alertThreshold).toBe("number");
     expect(out.alertThreshold).toBeGreaterThanOrEqual(0);
@@ -764,6 +769,113 @@ describe("Task #608: in-memory recent 5xx tracker", () => {
     expect(getRecentErrorCounts().capacityReached).toBe(true);
   });
 
+  // Task #662 — per-route bucketisation tests.
+  it("bucketises 5xx samples by sanitized req.route.path, collapsing dynamic segments", async () => {
+    const app = express();
+    app.use(recordResponseOutcomes());
+    app.get("/v1/bills/:id", (_req, res) => { res.status(500).end(); });
+    app.get("/v1/patients/:id", (_req, res) => { res.status(500).end(); });
+
+    await request(app).get("/v1/bills/123").expect(500);
+    await request(app).get("/v1/bills/456").expect(500);
+    await request(app).get("/v1/bills/789").expect(500);
+    await request(app).get("/v1/patients/42").expect(500);
+    await new Promise((r) => setImmediate(r));
+
+    const out = getRecentErrorCounts();
+    expect(out.last15mCount).toBe(4);
+    // Both dynamic ids collapse into the one ":id" bucket.
+    expect(out.topRoutesLong).toEqual([
+      { route: "/v1/bills/:id", count: 3 },
+      { route: "/v1/patients/:id", count: 1 },
+    ]);
+  });
+
+  it("returns at most 5 routes in topRoutesLong, sorted desc by count then alphabetical", () => {
+    const now = 1_700_000_000_000;
+    // Six distinct routes with varying counts — only the top 5 should
+    // come back, and within equal counts the order must be stable.
+    const samples: Array<[string, number]> = [
+      ["/v1/a", 3],
+      ["/v1/b", 5],
+      ["/v1/c", 5],
+      ["/v1/d", 2],
+      ["/v1/e", 2],
+      ["/v1/f", 1],
+    ];
+    // We don't have a public "record with route" helper, so wire
+    // through the middleware with stub req objects via a tiny express
+    // app under different routes.
+    const app = express();
+    app.use(recordResponseOutcomes());
+    for (const [route, n] of samples) {
+      app.get(route, (_req, res) => { res.status(500).end(); });
+    }
+    return (async () => {
+      for (const [route, n] of samples) {
+        for (let i = 0; i < n; i++) await request(app).get(route).expect(500);
+      }
+      await new Promise((r) => setImmediate(r));
+      const out = getRecentErrorCounts(now + 1);
+      expect(out.topRoutesLong).toHaveLength(5);
+      // Counts in non-increasing order.
+      const counts = out.topRoutesLong.map((b) => b.count);
+      expect(counts).toEqual([...counts].sort((a, b) => b - a));
+      // /v1/b and /v1/c tied at 5 must come back in alphabetical order.
+      expect(out.topRoutesLong[0]).toEqual({ route: "/v1/b", count: 5 });
+      expect(out.topRoutesLong[1]).toEqual({ route: "/v1/c", count: 5 });
+      // /v1/f (count 1) is the odd one out and must be excluded.
+      expect(out.topRoutesLong.map((b) => b.route)).not.toContain("/v1/f");
+    })();
+  });
+
+  it("caps the unique route map and sets routeCapacityReached when a new route is dropped", async () => {
+    __resetRecentErrorsTrackerForTests(undefined, 2);
+    const app = express();
+    app.use(recordResponseOutcomes());
+    app.get("/v1/a", (_req, res) => { res.status(500).end(); });
+    app.get("/v1/b", (_req, res) => { res.status(500).end(); });
+    app.get("/v1/c", (_req, res) => { res.status(500).end(); });
+
+    await request(app).get("/v1/a").expect(500);
+    await request(app).get("/v1/b").expect(500);
+    // Third distinct route should be dropped from the bucket map but
+    // still increment the global ring buffer.
+    await request(app).get("/v1/c").expect(500);
+    await new Promise((r) => setImmediate(r));
+
+    const out = getRecentErrorCounts();
+    expect(out.last15mCount).toBe(3);
+    expect(out.routeCapacityReached).toBe(true);
+    const routes = out.topRoutesLong.map((b) => b.route);
+    expect(routes).toContain("/v1/a");
+    expect(routes).toContain("/v1/b");
+    expect(routes).not.toContain("/v1/c");
+  });
+
+  it("drops route buckets whose samples have all aged past the 15m window", () => {
+    const now = 1_700_000_000_000;
+    // Stand in for the middleware: directly invoke the recorder via
+    // a fake express app so we control req.route.path *and* the
+    // timestamp on the global ring (so we can roll the clock forward
+    // by reading the snapshot at `now + 20m`).
+    const app = express();
+    app.use(recordResponseOutcomes());
+    app.get("/v1/old", (_req, res) => { res.status(500).end(); });
+
+    return (async () => {
+      await request(app).get("/v1/old").expect(500);
+      await new Promise((r) => setImmediate(r));
+      const fresh = getRecentErrorCounts();
+      expect(fresh.topRoutesLong.map((b) => b.route)).toContain("/v1/old");
+
+      // Snapshot 20 minutes later — bucket should age out and be
+      // pruned from the route map entirely.
+      const out = getRecentErrorCounts(Date.now() + 20 * 60 * 1000);
+      expect(out.topRoutesLong).toHaveLength(0);
+    })();
+  });
+
   it("snapshot is fast — under 50ms even with a near-full buffer", () => {
     __resetRecentErrorsTrackerForTests(5_000);
     const now = Date.now();
@@ -808,6 +920,8 @@ describe("Task #608: GET /public-api/system/recent-errors", () => {
       "observedSinceMs",
       "perMinuteBuckets",
       "replicaId",
+      "routeCapacityReached",
+      "topRoutesLong",
       "windowLongMs",
       "windowShortMs",
     ]);
@@ -819,6 +933,8 @@ describe("Task #608: GET /public-api/system/recent-errors", () => {
     expect(typeof res.body.bucketSizeMs).toBe("number");
     expect(Array.isArray(res.body.perMinuteBuckets)).toBe(true);
     expect(res.body.perMinuteBuckets).toHaveLength(15);
+    expect(Array.isArray(res.body.topRoutesLong)).toBe(true);
+    expect(typeof res.body.routeCapacityReached).toBe("boolean");
   });
 
   it("reflects directly recorded 5xx samples in the response counts", async () => {
