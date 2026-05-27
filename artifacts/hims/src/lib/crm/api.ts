@@ -622,6 +622,19 @@ export const accountsApi = {
     );
   },
   /**
+   * Per-account outcomes for one bulk recompute run (Task #650). Used by
+   * the drill-down panel under the /crm/reports "Recent recomputes" list
+   * so admins can see *which* accounts failed in a given run without
+   * digging through application logs. Pass `failedOnly: true` (the
+   * default for the UI) so a clean run with thousands of accounts
+   * doesn't ship the whole tally back just to render an empty list.
+   */
+  bulkRecomputeRunOutcomes: (runId: number, failedOnly = true) =>
+    get<{ outcomes: BulkRecomputeRunAccountOutcome[] }>(
+      `/health/recompute-all/runs/${runId}/accounts`,
+      failedOnly ? { failedOnly: 1 } : undefined,
+    ),
+  /**
    * Chronological audit log of recent health-score recomputes for one
    * account, newest first. Returns `null` body when the account is out of
    * scope (mirrors the snapshot endpoint) so the UI can hide the panel
@@ -698,6 +711,23 @@ export interface BulkRecomputeRun {
   ok: number;
   failed: number;
   total: number;
+}
+
+/**
+ * Task #650 — Per-account outcome for one bulk recompute run. Returned
+ * by `GET /api/crm/health/recompute-all/runs/:runId/accounts` and
+ * rendered by the drill-down panel under the "Recent recomputes" list
+ * on /crm/reports so admins can name *which* accounts failed in a run
+ * without leaving the page. `errorMessage` is server-truncated to 500
+ * chars and is null for `status: "ok"` rows.
+ */
+export interface BulkRecomputeRunAccountOutcome {
+  accountId: number;
+  accountName: string | null;
+  accountNumber: string | null;
+  status: "ok" | "failed";
+  errorMessage: string | null;
+  recordedAt: string;
 }
 
 export const contactsApi = {

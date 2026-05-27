@@ -76,6 +76,9 @@ export function crmWorkspaceDbTables(): Record<string, unknown> {
     crmContractsTable: fakeTable("crm_contracts"),
     crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
     crmHealthRecomputeRunsTable: fakeTable("crm_health_recompute_runs"),
+    crmHealthRecomputeRunAccountsTable: fakeTable(
+      "crm_health_recompute_run_accounts",
+    ),
 
     // Auth / shared
     authBranchesTable: fakeTable("auth_branches"),

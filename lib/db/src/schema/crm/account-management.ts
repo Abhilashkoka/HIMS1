@@ -161,6 +161,62 @@ export const crmHealthRecomputeRunsTable = pgTable(
 );
 
 /**
+ * Task #650 — Per-account outcome of one row in
+ * `crm_health_recompute_runs`. The "Recent recomputes" history list on
+ * /crm/reports surfaces `ok/total · N failed` per run, but until this
+ * table existed admins still had to dig through application logs to
+ * find out *which* accounts failed in a given run. Recording one row
+ * per (run, account) lets the UI drill down into a run and list the
+ * failed accounts with the truncated error excerpt, so a "three nights
+ * in a row" failure pattern can be triaged in-product.
+ *
+ * Schema notes:
+ *   - `runId` cascades on delete so the daily cleanup job that prunes
+ *     aged `crm_health_recompute_runs` rows (Task #655) doesn't leave
+ *     orphan outcome rows behind.
+ *   - `status` is "ok" | "failed" mirroring the per-run tally; we keep
+ *     both outcomes (not just failures) so a future "see which accounts
+ *     this run actually touched" view doesn't need a schema change.
+ *   - `errorMessage` is capped at 500 chars by the writer so a runaway
+ *     stack trace can't bloat the table; a NULL means the row succeeded.
+ *   - `(runId, accountId)` is unique — `recomputeAll` only attempts each
+ *     account once per run, and we want a second insert from a buggy
+ *     caller to fail loudly rather than silently double-count.
+ */
+export const crmHealthRecomputeRunAccountsTable = pgTable(
+  "crm_health_recompute_run_accounts",
+  {
+    id: serial("id").primaryKey(),
+    runId: integer("run_id")
+      .notNull()
+      .references(() => crmHealthRecomputeRunsTable.id, {
+        onDelete: "cascade",
+      }),
+    accountId: integer("account_id")
+      .notNull()
+      .references(() => crmAccountsTable.id),
+    status: varchar("status", { length: 10 }).notNull(),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    // Dominant access pattern: "show me the per-account outcomes for
+    // this run" (admin clicks a row in /crm/reports). The drill-down
+    // panel filters to status='failed', so leading with runId keeps
+    // both the unfiltered and filtered reads on the same index.
+    runStatusIdx: index("idx_crm_health_recompute_run_accounts_run_status").on(
+      t.runId,
+      t.status,
+    ),
+    runAccountUniq: uniqueIndex(
+      "crm_health_recompute_run_accounts_run_account_uniq",
+    ).on(t.runId, t.accountId),
+  }),
+);
+
+/**
  * Task #640 — Per-org overrides for the nightly health-score alert
  * thresholds. The sweep in `healthRecomputeAlerts.ts` resolves each
  * threshold with the precedence: per-org override (this table) → env

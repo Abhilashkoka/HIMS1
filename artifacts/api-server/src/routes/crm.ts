@@ -69,6 +69,7 @@ import {
   getLastBulkRecompute,
   getManualRefreshCooldownSeconds,
   getRecentBulkRecomputes,
+  getRecomputeRunAccountOutcomes,
   getSecondsSinceLastManualRefresh,
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
@@ -897,6 +898,73 @@ router.get(
       res
         .status(500)
         .json({ error: "Failed to load recent bulk recomputes" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/health/recompute-all/runs/:runId/accounts (Task #650)
+ *
+ * Per-account outcomes for a single bulk recompute run. The "Recent
+ * recomputes" list under the customer-success admin card on
+ * /crm/reports shows `ok/total · N failed` per run; clicking a row
+ * opens a drill-down panel that calls this endpoint to list which
+ * accounts failed in that run and the truncated error excerpt for
+ * each one — so admins can tell "same three accounts every night"
+ * (tenant misconfig) apart from "broad outage" without dropping to
+ * application logs.
+ *
+ * Same admin gate as the other recompute-all endpoints so we don't
+ * leak who failed (or who triggered the run) to non-admins in the
+ * same org. The service re-checks the run's `orgId` against the
+ * caller's so an admin in tenant A can't probe run ids from tenant B.
+ *
+ * Query params:
+ *   - failedOnly: "1" | "true" → only return rows where status='failed'.
+ *     The drill-down panel uses this so a run with thousands of OK
+ *     accounts doesn't ship the whole tally back just to render
+ *     a short failure list.
+ *
+ * Response:
+ *   - 200 `{ outcomes: BulkRecomputeRunAccountOutcome[] }` when the
+ *     run id belongs to the caller's org (`outcomes` may be empty
+ *     when nothing matches the filter — e.g. a clean run with
+ *     `failedOnly=1`).
+ *   - 404 when the run id doesn't exist or belongs to another org.
+ *     We conflate the two on purpose so the endpoint cannot be used
+ *     to probe run ids across tenants.
+ *   - 400 when `runId` is not a positive integer.
+ */
+router.get(
+  "/crm/health/recompute-all/runs/:runId/accounts",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+    const runId = Number(req.params.runId);
+    if (!Number.isInteger(runId) || runId <= 0) {
+      res.status(400).json({ error: "Invalid run id" });
+      return;
+    }
+    const failedOnly =
+      req.query.failedOnly === "1" || req.query.failedOnly === "true";
+    try {
+      const outcomes = await getRecomputeRunAccountOutcomes(orgId, runId, {
+        failedOnly,
+      });
+      if (outcomes === null) {
+        res.status(404).json({ error: "Recompute run not found" });
+        return;
+      }
+      res.json({ outcomes });
+    } catch (err) {
+      logger.error(
+        { err, orgId, runId },
+        "[CRM HealthScore] recompute run account outcomes fetch failed",
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to load recompute run account outcomes" });
     }
   },
 );

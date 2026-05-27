@@ -13,6 +13,7 @@ import {
   crmAccountHealthScoresTable,
   crmContractsTable,
   crmHealthRecomputeRunsTable,
+  crmHealthRecomputeRunAccountsTable,
   authUsersTable,
 } from "@workspace/db";
 import {
@@ -1043,17 +1044,41 @@ export async function recomputeAll(
 
   let ok = 0;
   let failed = 0;
+  // Per-account outcomes recorded into `crm_health_recompute_run_accounts`
+  // after the run row id is known (Task #650). Collecting them in memory
+  // and bulk-inserting once at the end keeps the per-account loop free
+  // of an extra round-trip and avoids a half-written outcomes table if
+  // the process dies mid-loop.
+  const perAccountOutcomes: Array<{
+    accountId: number;
+    status: "ok" | "failed";
+    errorMessage: string | null;
+  }> = [];
   for (const acc of accounts) {
     try {
       await recomputeAccountHealthScore(acc, trigger);
       ok++;
+      perAccountOutcomes.push({
+        accountId: acc.id,
+        status: "ok",
+        errorMessage: null,
+      });
     } catch (err) {
       failed++;
+      const message = err instanceof Error ? err.message : String(err);
       // eslint-disable-next-line no-console
       console.error(
         `[CRM HealthScore] recompute failed for account ${acc.id}:`,
-        err instanceof Error ? err.message : String(err),
+        message,
       );
+      perAccountOutcomes.push({
+        accountId: acc.id,
+        status: "failed",
+        // Cap the excerpt — the drill-down panel only needs enough to
+        // identify the failure mode, and an uncapped stack trace would
+        // bloat the outcomes table and the JSON response indefinitely.
+        errorMessage: message.length > 500 ? message.slice(0, 500) : message,
+      });
     }
   }
 
@@ -1063,6 +1088,7 @@ export async function recomputeAll(
   // health-score table. Manual runs carry the admin's user id;
   // scheduled runs leave triggeredBy null. Failures here must not
   // mask the real result — log and continue.
+  let runIdForOutcomes: number | null = null;
   try {
     if (typeof options.existingRunId === "number") {
       // Manual path: the route already inserted a placeholder row inside
@@ -1079,18 +1105,23 @@ export async function recomputeAll(
           completedAt,
         })
         .where(eq(crmHealthRecomputeRunsTable.id, options.existingRunId));
+      runIdForOutcomes = options.existingRunId;
     } else {
-      await db.insert(crmHealthRecomputeRunsTable).values({
-        orgId,
-        triggerSource: trigger.source,
-        triggeredBy:
-          trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
-        okCount: ok,
-        failedCount: failed,
-        totalCount: accounts.length,
-        startedAt,
-        completedAt,
-      });
+      const inserted = await db
+        .insert(crmHealthRecomputeRunsTable)
+        .values({
+          orgId,
+          triggerSource: trigger.source,
+          triggeredBy:
+            trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
+          okCount: ok,
+          failedCount: failed,
+          totalCount: accounts.length,
+          startedAt,
+          completedAt,
+        })
+        .returning({ id: crmHealthRecomputeRunsTable.id });
+      runIdForOutcomes = inserted[0]?.id ?? null;
     }
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -1098,6 +1129,31 @@ export async function recomputeAll(
       `[CRM HealthScore] failed to record recompute run for org ${orgId}:`,
       err instanceof Error ? err.message : String(err),
     );
+  }
+
+  // Task #650 — persist per-account outcomes so the /crm/reports
+  // drill-down panel can list which accounts failed in a given run
+  // without admins having to dig through application logs. Failures
+  // here are swallowed because the run-row tally above is the
+  // authoritative summary and we don't want a hiccup on a satellite
+  // audit table to mask the recompute result reaching the admin.
+  if (runIdForOutcomes !== null && perAccountOutcomes.length > 0) {
+    try {
+      await db.insert(crmHealthRecomputeRunAccountsTable).values(
+        perAccountOutcomes.map((o) => ({
+          runId: runIdForOutcomes!,
+          accountId: o.accountId,
+          status: o.status,
+          errorMessage: o.errorMessage,
+        })),
+      );
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(
+        `[CRM HealthScore] failed to record per-account outcomes for run ${runIdForOutcomes}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
 
   return {
@@ -1548,6 +1604,101 @@ export async function getRecentBulkRecomputes(
     })),
     total: Number(total),
   };
+}
+
+/**
+ * Task #650 — One per-account row returned by
+ * `GET /api/crm/health/recompute-all/runs/:runId/accounts`. Surfaces in
+ * the drill-down panel under the /crm/reports "Recent recomputes" list
+ * so admins can see *which* accounts failed in a given run without
+ * digging through application logs. Account name/number are joined
+ * server-side so the UI doesn't have to fan out N account lookups.
+ */
+export interface BulkRecomputeRunAccountOutcome {
+  accountId: number;
+  accountName: string | null;
+  accountNumber: string | null;
+  status: "ok" | "failed";
+  errorMessage: string | null;
+  recordedAt: string;
+}
+
+/**
+ * Read per-account outcomes for one bulk recompute run, optionally
+ * filtered to failures only. Always re-checks the run's `orgId` against
+ * the caller-supplied `orgId` so an admin from one tenant cannot peek
+ * at outcomes from another tenant's run by guessing the run id —
+ * mirrors the org-scoping that the parent run list already enforces.
+ *
+ * Returns `null` when the run id does not belong to the caller's org
+ * (or doesn't exist) so the route can respond with 404 without
+ * distinguishing "missing" from "not yours" — same posture as the
+ * other CRM drill-down endpoints.
+ *
+ * `failedOnly` is honoured server-side because the drill-down panel
+ * only ever cares about failures, and fetching only the failed rows
+ * keeps the payload tiny for runs with thousands of OK accounts.
+ */
+export async function getRecomputeRunAccountOutcomes(
+  orgId: number,
+  runId: number,
+  options: { failedOnly?: boolean } = {},
+): Promise<BulkRecomputeRunAccountOutcome[] | null> {
+  // First confirm the run belongs to the caller's org. Cheap (PK
+  // lookup + equality on org_id) and cleanly separates the 404 path
+  // from the "run exists but is empty" path the join below produces.
+  const runRows = await db
+    .select({ id: crmHealthRecomputeRunsTable.id })
+    .from(crmHealthRecomputeRunsTable)
+    .where(
+      and(
+        eq(crmHealthRecomputeRunsTable.id, runId),
+        eq(crmHealthRecomputeRunsTable.orgId, orgId),
+      ),
+    )
+    .limit(1);
+  if (runRows.length === 0) return null;
+
+  const whereExpr = options.failedOnly
+    ? and(
+        eq(crmHealthRecomputeRunAccountsTable.runId, runId),
+        eq(crmHealthRecomputeRunAccountsTable.status, "failed"),
+      )
+    : eq(crmHealthRecomputeRunAccountsTable.runId, runId);
+
+  const rows = await db
+    .select({
+      accountId: crmHealthRecomputeRunAccountsTable.accountId,
+      status: crmHealthRecomputeRunAccountsTable.status,
+      errorMessage: crmHealthRecomputeRunAccountsTable.errorMessage,
+      createdAt: crmHealthRecomputeRunAccountsTable.createdAt,
+      accountName: crmAccountsTable.accountName,
+      accountNumber: crmAccountsTable.accountCode,
+    })
+    .from(crmHealthRecomputeRunAccountsTable)
+    .leftJoin(
+      crmAccountsTable,
+      eq(crmAccountsTable.id, crmHealthRecomputeRunAccountsTable.accountId),
+    )
+    .where(whereExpr)
+    // Failed first, then by account id for a stable order — admins
+    // scanning a multi-screen list want failures grouped together.
+    .orderBy(
+      desc(crmHealthRecomputeRunAccountsTable.status),
+      crmHealthRecomputeRunAccountsTable.accountId,
+    );
+
+  return rows.map((row) => ({
+    accountId: row.accountId,
+    accountName: row.accountName ?? null,
+    accountNumber: row.accountNumber ?? null,
+    status: row.status === "failed" ? "failed" : "ok",
+    errorMessage: row.errorMessage ?? null,
+    recordedAt:
+      row.createdAt instanceof Date
+        ? row.createdAt.toISOString()
+        : new Date(row.createdAt as unknown as string).toISOString(),
+  }));
 }
 
 /**

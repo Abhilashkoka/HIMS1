@@ -3,7 +3,7 @@
 // also see a small "Customer success admin" panel that can force a
 // fresh AI health-score recompute across every account in the org.
 import { useEffect, useMemo, useState } from "react";
-import { BarChart3, Bell, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
+import { BarChart3, Bell, Brain, ChevronDown, ChevronRight, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -17,6 +17,7 @@ import {
   useRecentBulkAccountHealthRuns,
   useRecomputeAllAccountHealth,
   useSaveHealthAlertSettings,
+  useBulkRecomputeRunOutcomes,
 } from "@/lib/crm/hooks";
 import type { BulkRecomputeRun } from "@/lib/crm/api";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
@@ -547,28 +548,135 @@ function RecentRecomputeRow({ run }: { run: BulkRecomputeRun }) {
         ? `manual · ${run.triggeredByName}`
         : "manual"
       : "scheduled";
+  // Task #650 — clicking a row toggles a drill-down panel listing the
+  // failed accounts in this run (with their error excerpt) so admins
+  // can tell "same three accounts every night" (tenant misconfig)
+  // apart from "broad outage" without leaving the page. We only fire
+  // the underlying request once the row is expanded so a 50-row list
+  // doesn't trigger 50 parallel fetches on mount.
+  const [expanded, setExpanded] = useState(false);
+  // Disable expand for clean runs — there's nothing to drill into,
+  // and surfacing the chevron would invite a wasted click.
+  const canExpand = run.failed > 0;
+  const Chevron = expanded ? ChevronDown : ChevronRight;
   // Always surface ok / failed / total so the list reads consistently
   // when admins are scanning for a spike — collapsing "0 failed" to
   // nothing forces them to compare ok and total in their heads to
   // know whether a row was clean or not.
   return (
     <li
-      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+      className="text-xs text-muted-foreground"
       data-testid={`row-recent-bulk-recompute-${run.id}`}
       title={completed.toLocaleString()}
     >
-      <span className="truncate">
-        <span className="tabular-nums">{relative}</span>
-        <span className="mx-1">·</span>
-        <span>{sourceLabel}</span>
-      </span>
-      <span
-        className="tabular-nums whitespace-nowrap"
-        data-testid={`tally-recent-bulk-recompute-${run.id}`}
+      <button
+        type="button"
+        onClick={() => canExpand && setExpanded((v) => !v)}
+        disabled={!canExpand}
+        aria-expanded={canExpand ? expanded : undefined}
+        className={`flex w-full items-center justify-between gap-2 text-left ${
+          canExpand
+            ? "hover:text-foreground cursor-pointer"
+            : "cursor-default"
+        }`}
+        data-testid={`button-expand-bulk-recompute-${run.id}`}
       >
-        {run.ok} ok · {run.failed} failed · {run.total} total
-      </span>
+        <span className="flex items-center gap-1 truncate">
+          <Chevron
+            className={`h-3 w-3 shrink-0 ${canExpand ? "" : "opacity-0"}`}
+            aria-hidden="true"
+          />
+          <span className="tabular-nums">{relative}</span>
+          <span className="mx-1">·</span>
+          <span>{sourceLabel}</span>
+        </span>
+        <span
+          className="tabular-nums whitespace-nowrap"
+          data-testid={`tally-recent-bulk-recompute-${run.id}`}
+        >
+          {run.ok} ok · {run.failed} failed · {run.total} total
+        </span>
+      </button>
+      {expanded && canExpand && (
+        <RecomputeFailedAccountsPanel runId={run.id} />
+      )}
     </li>
+  );
+}
+
+/**
+ * Task #650 — Drill-down panel rendered under an expanded "Recent
+ * recomputes" row. Lists the accounts that failed in this run with
+ * their truncated error excerpt so customer-success admins can spot
+ * whether the same handful of accounts is failing every night (likely
+ * a tenant misconfig) or whether it's a broad outage — without
+ * dropping to application logs.
+ *
+ * The query is gated on the parent's `expanded` state, so it doesn't
+ * fire until the row is opened. We request `failedOnly` because this
+ * panel never renders successful rows; the server-side filter keeps
+ * the payload tiny for runs that touched thousands of accounts.
+ */
+function RecomputeFailedAccountsPanel({ runId }: { runId: number }) {
+  const outcomes = useBulkRecomputeRunOutcomes(runId, { failedOnly: true });
+  return (
+    <div
+      className="mt-1 ml-4 border-l border-border pl-2 space-y-1"
+      data-testid={`panel-bulk-recompute-failures-${runId}`}
+    >
+      {outcomes.isLoading ? (
+        <p
+          className="text-[11px] text-muted-foreground"
+          data-testid={`text-bulk-recompute-failures-loading-${runId}`}
+        >
+          Loading failed accounts…
+        </p>
+      ) : outcomes.isError ? (
+        <p
+          className="text-[11px] text-muted-foreground"
+          data-testid={`text-bulk-recompute-failures-error-${runId}`}
+        >
+          Couldn't load failed accounts for this run.
+        </p>
+      ) : (outcomes.data?.outcomes.length ?? 0) === 0 ? (
+        <p
+          className="text-[11px] text-muted-foreground"
+          data-testid={`text-bulk-recompute-failures-empty-${runId}`}
+        >
+          No per-account failure detail recorded for this run.
+        </p>
+      ) : (
+        <ul
+          className="space-y-1"
+          data-testid={`list-bulk-recompute-failures-${runId}`}
+        >
+          {outcomes.data!.outcomes.map((o) => (
+            <li
+              key={o.accountId}
+              className="text-[11px]"
+              data-testid={`row-bulk-recompute-failure-${runId}-${o.accountId}`}
+            >
+              <span className="font-medium text-foreground">
+                {o.accountName ?? `Account #${o.accountId}`}
+                {o.accountNumber ? ` (${o.accountNumber})` : ""}
+              </span>
+              {o.errorMessage ? (
+                <span
+                  className="text-muted-foreground"
+                  title={o.errorMessage}
+                  data-testid={`text-bulk-recompute-failure-reason-${runId}-${o.accountId}`}
+                >
+                  {" — "}
+                  {o.errorMessage}
+                </span>
+              ) : (
+                <span className="text-muted-foreground"> — failed</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

@@ -28,6 +28,7 @@ import {
   type CrmAccount,
   type CrmAccountHealth,
   type BulkRecomputeRun,
+  type BulkRecomputeRunAccountOutcome,
   type HealthAlertSettings,
   healthAlertSettingsApi,
   type LastBulkRecompute,
@@ -95,6 +96,15 @@ const k = {
     to: string | null;
     failedOnly: boolean;
   }) => ["crm", "health", "recent-bulk-recomputes", params] as const,
+  bulkRecomputeRunOutcomes: (runId: number, failedOnly: boolean) =>
+    [
+      "crm",
+      "health",
+      "recent-bulk-recomputes",
+      "outcomes",
+      runId,
+      failedOnly,
+    ] as const,
   healthAlertSettings: () => ["crm", "health", "alert-settings"] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
@@ -398,6 +408,36 @@ export function useRecentBulkAccountHealthRuns(
       }),
     refetchInterval: 60_000,
     ...opts,
+  });
+}
+
+/**
+ * Task #650 — per-account outcomes for one bulk recompute run. Drives
+ * the drill-down panel under the /crm/reports "Recent recomputes"
+ * list so admins can see *which* accounts failed in a given run
+ * without dropping to application logs.
+ *
+ * Gated on `enabled` so the request doesn't fire until the admin
+ * actually expands a row — most clicks never need this data. We pass
+ * `failedOnly: true` by default because the drill-down panel is
+ * failure-focused; a successful row with thousands of accounts would
+ * otherwise ship the whole tally back just to be discarded.
+ */
+export function useBulkRecomputeRunOutcomes(
+  runId: number,
+  opts: {
+    enabled?: boolean;
+    failedOnly?: boolean;
+  } = {},
+) {
+  const failedOnly = opts.failedOnly ?? true;
+  return useQuery<
+    { outcomes: BulkRecomputeRunAccountOutcome[] },
+    ApiError
+  >({
+    queryKey: k.bulkRecomputeRunOutcomes(runId, failedOnly),
+    queryFn: () => accountsApi.bulkRecomputeRunOutcomes(runId, failedOnly),
+    enabled: opts.enabled ?? true,
   });
 }
 
