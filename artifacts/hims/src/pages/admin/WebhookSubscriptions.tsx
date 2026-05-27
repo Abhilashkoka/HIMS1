@@ -9255,6 +9255,22 @@ export default function WebhookSubscriptions() {
   function deleteSavedView(view: SavedView) {
     deleteViewMut.mutate({ name: view.name, scope: view.scope ?? "user" });
   }
+  // Task #682: shared (org-wide) chips can be in active use by other
+  // admins across the org, so the X button now opens a one-step
+  // confirmation dialog before firing the DELETE. The Undo toast that
+  // ships from Task #614 is still the recovery backstop, but the
+  // confirm catches the mis-click *before* every other admin's chip
+  // row visibly reshuffles. Personal chips remain one-click — they
+  // only affect the caller and the Undo toast is sufficient there.
+  const [confirmDeleteSharedView, setConfirmDeleteSharedView] =
+    useState<SavedView | null>(null);
+  function requestDeleteSavedView(view: SavedView) {
+    if ((view.scope ?? "user") === "org") {
+      setConfirmDeleteSharedView(view);
+      return;
+    }
+    deleteSavedView(view);
+  }
   // Task #971: "Edit chip" entry from the HiddenBySharedChipPopover.
   // Loads the chip's filters and pre-fills the Save view dialog
   // with the chip's name, then pins the saved scope via
@@ -18820,7 +18836,7 @@ export default function WebhookSubscriptions() {
                             : undefined
                         }
                         onDeleteChip={
-                          isAuthor ? () => deleteSavedView(v) : undefined
+                          isAuthor ? () => requestDeleteSavedView(v) : undefined
                         }
                       />
                     )}
@@ -18913,7 +18929,7 @@ export default function WebhookSubscriptions() {
                     {canDelete && (
                       <button
                         type="button"
-                        onClick={() => deleteSavedView(v)}
+                        onClick={() => requestDeleteSavedView(v)}
                         className="px-1.5 py-1 text-muted-foreground hover:text-destructive border-l border-inherit"
                         title={
                           isShared
@@ -19701,6 +19717,70 @@ export default function WebhookSubscriptions() {
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
                 {purge.isPending ? "Removing…" : "Yes, remove forever"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        {/* Task #682 — confirm dialog for deleting an org-shared
+            saved view. The chip's X button used to fire DELETE
+            immediately with only the Task #614 Undo toast as the
+            safety net, but shared chips can be in active use by
+            every other admin in the org; this one-step confirm
+            catches the mis-click *before* every other chip row
+            visibly reshuffles. The Undo toast still fires after
+            Confirm so the recovery window is unchanged. Personal
+            chips skip this dialog entirely (requestDeleteSavedView
+            short-circuits to the direct mutate path). */}
+        <AlertDialog
+          open={confirmDeleteSharedView !== null}
+          onOpenChange={(open) => {
+            if (deleteViewMut.isPending) return;
+            if (!open) setConfirmDeleteSharedView(null);
+          }}
+        >
+          <AlertDialogContent
+            data-testid="dialog-confirm-delete-shared-view"
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Remove this shared view from the org?
+              </AlertDialogTitle>
+              <AlertDialogDescription
+                data-testid="text-confirm-delete-shared-view-description"
+              >
+                {confirmDeleteSharedView ? (() => {
+                  const hidden = Number(
+                    confirmDeleteSharedView.hiddenByCount ?? 0,
+                  );
+                  const consumers = hidden === 1
+                    ? "1 other admin has hidden this shared view from their chip row"
+                    : `${hidden} other admins have hidden this shared view from their chip row`;
+                  return hidden > 0
+                    ? `"${confirmDeleteSharedView.name}" is published org-wide. ${consumers}; every other admin still sees it in their chip row and removing it will reshuffle their toolbar. Continue?`
+                    : `"${confirmDeleteSharedView.name}" is published org-wide, so every admin in your org currently sees it in their chip row. Removing it will reshuffle their toolbar. Continue?`;
+                })() : ""}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                disabled={deleteViewMut.isPending}
+                data-testid="button-cancel-delete-shared-view"
+              >
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  const target = confirmDeleteSharedView;
+                  if (!target) return;
+                  setConfirmDeleteSharedView(null);
+                  deleteSavedView(target);
+                }}
+                disabled={deleteViewMut.isPending}
+                data-testid="button-confirm-delete-shared-view"
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                {deleteViewMut.isPending ? "Removing…" : "Yes, remove for the org"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
