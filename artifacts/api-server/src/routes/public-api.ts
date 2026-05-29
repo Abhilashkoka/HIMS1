@@ -145,6 +145,7 @@ import {
   checkSystemHealth,
   getRecentErrorCounts,
   getSharedViewPresenceReleaseCounters,
+  getFleetSharedViewPresenceReleaseStats,
 } from "../services/public-api/system-status";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
@@ -3204,7 +3205,22 @@ router.get(
   "/public-api/system/presence-release-stats",
   requireAuth,
   requireRole("org_admin", "super_admin", "branch_admin"),
-  async (_req, res) => {
+  async (req, res) => {
+    // Task #707 — opt-in fleet-wide aggregation. Without `?fleet=1`
+    // we return the historical per-replica wire shape verbatim so
+    // existing single-replica deployments (and the route-level test)
+    // are unchanged and pay zero extra cost. With `?fleet=1` we fan a
+    // stats request out over the presence bus, collect responses
+    // from every replica for a short window, and return both the
+    // rolled-up aggregate AND a per-replica breakdown so admins can
+    // still spot a single replica whose fast path has regressed.
+    // On single-replica deployments the underlying helper skips the
+    // Redis round trip entirely, so `?fleet=1` is also cheap there.
+    const wantFleet = req.query.fleet === "1" || req.query.fleet === "true";
+    if (wantFleet) {
+      res.json(await getFleetSharedViewPresenceReleaseStats());
+      return;
+    }
     res.json(getSharedViewPresenceReleaseCounters());
   }
 );

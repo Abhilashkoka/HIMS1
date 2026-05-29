@@ -39,6 +39,8 @@ import {
 } from "../../middleware/request-log";
 import {
   getSharedViewPresenceReleaseCounters,
+  getFleetSharedViewPresenceReleaseStats,
+  type FleetSharedViewPresenceReleaseStats,
   type SharedViewPresenceReleaseCounters,
 } from "./saved-views";
 
@@ -55,6 +57,16 @@ export type { RecentErrorCounts };
 // canary that the SSE-close fast path has regressed).
 export { getSharedViewPresenceReleaseCounters };
 export type { SharedViewPresenceReleaseCounters };
+
+// Task #707 — fleet-wide variant: aggregates the per-replica counters
+// above across every API replica that responds to a bus stats request,
+// also surfacing the per-replica breakdown so admins can spot a single
+// regressed replica even when the rollup looks healthy. Re-exported
+// alongside the per-replica helper so the route layer has one import
+// surface. Cheap on single-replica deployments — the underlying bus
+// request short-circuits to a local snapshot when REDIS_URL is unset.
+export { getFleetSharedViewPresenceReleaseStats };
+export type { FleetSharedViewPresenceReleaseStats };
 
 const API_PROCESS_STARTED_AT_MS = Date.now();
 

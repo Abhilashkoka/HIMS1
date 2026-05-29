@@ -5,6 +5,9 @@ import emitter from "../../realtime/realtimeEmitter";
 import {
   initPresenceBus,
   publishPresenceOp,
+  requestFleetPresenceReleaseStats,
+  setPresenceReleaseStatsProvider,
+  type FleetPresenceReleaseReplica,
   type PresenceOp,
 } from "../../realtime/presenceBus";
 import {
@@ -4247,6 +4250,114 @@ export function getSharedViewPresenceReleaseCounters(): SharedViewPresenceReleas
   };
 }
 
+// Task #707 — fleet-wide aggregate of the per-replica counters.
+// Surfaced via `/public-api/system/presence-release-stats?fleet=1`.
+//
+// The base endpoint (no `?fleet=1`) stays per-replica so the existing
+// wire shape and zero-cost single-replica behaviour are preserved.
+// When `?fleet=1` is set, the route hops onto this helper which fans
+// a stats-request out over the presence bus, collects responses from
+// every other replica for a short window, and rolls the counters up
+// into one fleet-wide snapshot — plus a per-replica breakdown so an
+// admin can still spot a single regressed replica even when the
+// fleet aggregate looks healthy.
+//
+// On single-replica deployments (REDIS_URL unset, or only one replica
+// running) the underlying `requestFleetPresenceReleaseStats` skips
+// the Redis round trip entirely and just returns this process's own
+// snapshot — same wall-clock cost as the per-replica endpoint.
+export interface FleetSharedViewPresenceReleaseStats {
+  // Sum of counters across every replica that responded within the
+  // collection window. `total`/`sweeperShare` are recomputed at the
+  // aggregate level so a partial response (one replica timed out)
+  // produces a self-consistent ratio rather than reusing a stale per-
+  // replica value.
+  aggregate: SharedViewPresenceReleaseCounters;
+  // Per-replica breakdown, ordered by `replicaId` for stable UI
+  // rendering. Always includes the replica that served the request,
+  // so the array is never empty.
+  replicas: Array<{
+    replicaId: string;
+    instanceId: string;
+    counters: SharedViewPresenceReleaseCounters;
+  }>;
+  // True when responses were collected over the cross-replica bus
+  // (REDIS_URL configured and the bus is live). False when the bus
+  // was disabled and the array contains only this replica's snapshot
+  // — useful for the UI to label "fleet-wide" vs "single-replica
+  // deployment" without parsing the replicas array length.
+  fleetAware: boolean;
+}
+
+function isCounterSnapshot(v: unknown): v is SharedViewPresenceReleaseCounters {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.fastPath === "number" &&
+    typeof o.ttlSweep === "number" &&
+    typeof o.total === "number" &&
+    typeof o.sweeperShare === "number" &&
+    typeof o.since === "string"
+  );
+}
+
+export async function getFleetSharedViewPresenceReleaseStats(
+  opts: { timeoutMs?: number } = {},
+): Promise<FleetSharedViewPresenceReleaseStats> {
+  const responses = await requestFleetPresenceReleaseStats<
+    SharedViewPresenceReleaseCounters
+  >(opts.timeoutMs ?? 250);
+  // Defensive: filter out any frames whose snapshot doesn't match the
+  // documented counter shape (e.g. a mismatched-version replica). We
+  // never want a malformed response to NaN-poison the aggregate.
+  const valid: Array<FleetPresenceReleaseReplica<SharedViewPresenceReleaseCounters>> =
+    responses.filter((r) => isCounterSnapshot(r.snapshot));
+  // Sort by replicaId for stable UI rendering; ties broken by
+  // instanceId so two replicas sharing the same API_REPLICA_ID still
+  // sort deterministically.
+  valid.sort((a, b) =>
+    a.replicaId === b.replicaId
+      ? a.instanceId.localeCompare(b.instanceId)
+      : a.replicaId.localeCompare(b.replicaId),
+  );
+  let fastPath = 0;
+  let ttlSweep = 0;
+  // The aggregate's `since` is the OLDEST replica's `since` — i.e.
+  // the start of the longest window any replica has been counting
+  // over. Using oldest (rather than newest) makes the ratio
+  // interpretable: "this is what the fleet has seen since at least
+  // this instant". An empty fleet falls back to now so the field
+  // stays a parseable ISO string.
+  let oldestSinceMs = Number.POSITIVE_INFINITY;
+  for (const r of valid) {
+    fastPath += r.snapshot.fastPath;
+    ttlSweep += r.snapshot.ttlSweep;
+    const t = Date.parse(r.snapshot.since);
+    if (Number.isFinite(t) && t < oldestSinceMs) oldestSinceMs = t;
+  }
+  const total = fastPath + ttlSweep;
+  const sinceMs = Number.isFinite(oldestSinceMs) ? oldestSinceMs : Date.now();
+  return {
+    aggregate: {
+      fastPath,
+      ttlSweep,
+      total,
+      sweeperShare: total > 0 ? ttlSweep / total : 0,
+      since: new Date(sinceMs).toISOString(),
+    },
+    replicas: valid.map((r) => ({
+      replicaId: r.replicaId,
+      instanceId: r.instanceId,
+      counters: r.snapshot,
+    })),
+    // The bus's `requestFleetPresenceReleaseStats` synchronously
+    // appends our own snapshot before any Redis publish, so a
+    // response array of length > 1 unambiguously means we heard back
+    // from at least one peer — i.e. the bus is wired and live.
+    fleetAware: valid.length > 1,
+  };
+}
+
 function presenceKey(orgId: number, viewName: string): string {
   return `${orgId}::${viewName}`;
 }
@@ -4717,6 +4828,13 @@ let presenceSweepTimer: NodeJS.Timeout | null = null;
  */
 export function startSharedViewPresenceSweeper(): void {
   initPresenceBus(applyRemotePresenceOp);
+  // Task #707 — register the local counter snapshot provider so other
+  // replicas' fleet-aggregate requests over the bus can include this
+  // replica's fast-path/ttl-sweep numbers. Idempotent; safe to call
+  // alongside the sweeper bootstrap. No-op cost when the bus is
+  // disabled (REDIS_URL unset) since the request handler short-
+  // circuits before invoking the provider.
+  setPresenceReleaseStatsProvider(getSharedViewPresenceReleaseCounters);
   // Task #459: wire the cross-replica edit/delete event bus on the
   // same boot path so a multi-replica deploy gets toast fan-out for
   // free alongside presence fan-out. No-op without REDIS_URL.

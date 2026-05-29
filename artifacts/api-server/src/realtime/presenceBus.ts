@@ -97,6 +97,17 @@ interface BusEnvelope {
 // one without colliding with cache entries.
 const CHANNEL = "hims:shared_view_presence_ops";
 
+// Task #707 — request/response channels for fan-out aggregation of the
+// per-replica presence release counters (Task #684). The request frame
+// carries a correlation id; every listening replica replies on the
+// response channel with its local snapshot tagged with `replicaId`.
+// Kept on dedicated channels (separate from the ops channel above) so
+// the presence-op hot path can't be slowed by stats traffic and so an
+// operator running `redis-cli MONITOR` can tell the two apart at a
+// glance.
+const STATS_REQ_CHANNEL = "hims:shared_view_presence_stats_req";
+const STATS_RESP_CHANNEL = "hims:shared_view_presence_stats_resp";
+
 const INSTANCE_ID = randomUUID();
 
 let publisher: Redis | null = null;
@@ -104,8 +115,44 @@ let subscriber: Redis | null = null;
 let initialized = false;
 let applyHandler: ((op: PresenceOp) => void | Promise<void>) | null = null;
 
+// Task #707 — pluggable provider so the bus doesn't need to import
+// saved-views (which would be a cycle). saved-views registers its
+// `getSharedViewPresenceReleaseCounters` here once at boot, and the
+// stats-request handler invokes it to build a response frame.
+// `unknown` keeps presenceBus generic — it only forwards the snapshot.
+let localStatsProvider: (() => unknown) | null = null;
+
+// In-flight aggregation collectors keyed by correlation id. The
+// requester registers a collector before publishing and removes it
+// when the wait window elapses. Responses for an unknown correlation
+// id are silently dropped (late replier after timeout, or a frame
+// from a sibling test using the same Redis).
+const inflightStatsCollectors = new Map<
+  string,
+  (replicaId: string, instanceId: string, snapshot: unknown) => void
+>();
+
 export function getPresenceBusInstanceId(): string {
   return INSTANCE_ID;
+}
+
+/**
+ * Operator-set replica name (`API_REPLICA_ID`) when present, falling
+ * back to the short prefix of this process's INSTANCE_ID. Used as the
+ * per-replica label in the fleet-wide presence-release-stats fan-out
+ * so admins see "api-prod-2" instead of an opaque UUID. Same 64-char
+ * cap as `readReplicaId()` in `services/public-api/system-status.ts`
+ * so a runaway env value can't blow up the wire payload.
+ */
+export function getPresenceBusReplicaLabel(): string {
+  const raw = process.env["API_REPLICA_ID"];
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      return trimmed.length > 64 ? trimmed.slice(0, 64) : trimmed;
+    }
+  }
+  return INSTANCE_ID.slice(0, 8);
 }
 
 /** True when REDIS_URL was set at boot and pub/sub is live. */
@@ -157,10 +204,24 @@ export function initPresenceBus(
     subscriber.on("error", (err) =>
       console.error("[PresenceBus] subscriber error:", err.message),
     );
-    subscriber.subscribe(CHANNEL).catch((err) =>
+    // Subscribe to the ops channel AND both stats channels on the
+    // same dedicated subscriber so we only open one extra socket. The
+    // ops channel carries presence ping/clear traffic; the two stats
+    // channels carry the Task #707 request/response fan-out used by
+    // the /presence-release-stats endpoint to aggregate per-replica
+    // counters across the fleet.
+    subscriber.subscribe(CHANNEL, STATS_REQ_CHANNEL, STATS_RESP_CHANNEL).catch((err) =>
       console.error("[PresenceBus] subscribe failed:", (err as Error).message),
     );
     subscriber.on("message", (channel, message) => {
+      if (channel === STATS_REQ_CHANNEL) {
+        handleStatsRequest(message);
+        return;
+      }
+      if (channel === STATS_RESP_CHANNEL) {
+        handleStatsResponse(message);
+        return;
+      }
       if (channel !== CHANNEL) return;
       let env: BusEnvelope | null = null;
       try {
@@ -223,6 +284,157 @@ function isValidOp(op: unknown): op is PresenceOp {
   }
   if (o.kind === "clear") return true;
   return false;
+}
+
+// ── Task #707: cross-replica counter aggregation ───────────────────
+
+interface StatsRequestFrame {
+  correlationId: string;
+  requesterInstanceId: string;
+}
+
+interface StatsResponseFrame {
+  correlationId: string;
+  instanceId: string;
+  replicaId: string;
+  snapshot: unknown;
+}
+
+/**
+ * Register the local counter snapshot provider that this replica
+ * publishes when another replica issues a stats request. Idempotent
+ * — passing a new provider overrides the previous one (useful in
+ * tests). Pass `null` to disable responses on this replica.
+ */
+export function setPresenceReleaseStatsProvider(
+  provider: (() => unknown) | null,
+): void {
+  localStatsProvider = provider;
+}
+
+function handleStatsRequest(message: string): void {
+  if (!publisher || !localStatsProvider) return;
+  let req: StatsRequestFrame | null = null;
+  try {
+    const parsed = JSON.parse(message) as unknown;
+    if (parsed && typeof parsed === "object") req = parsed as StatsRequestFrame;
+  } catch {
+    return;
+  }
+  if (!req || typeof req.correlationId !== "string") return;
+  // Don't reply to our own request — the requester adds its own
+  // local snapshot synchronously to avoid a needless round trip.
+  if (req.requesterInstanceId === INSTANCE_ID) return;
+  let snapshot: unknown;
+  try {
+    snapshot = localStatsProvider();
+  } catch (err) {
+    console.error(
+      "[PresenceBus] stats provider threw:",
+      (err as Error).message ?? String(err),
+    );
+    return;
+  }
+  const resp: StatsResponseFrame = {
+    correlationId: req.correlationId,
+    instanceId: INSTANCE_ID,
+    replicaId: getPresenceBusReplicaLabel(),
+    snapshot,
+  };
+  publisher.publish(STATS_RESP_CHANNEL, JSON.stringify(resp)).catch((err) =>
+    console.error(
+      "[PresenceBus] stats response publish failed:",
+      (err as Error).message ?? String(err),
+    ),
+  );
+}
+
+function handleStatsResponse(message: string): void {
+  let resp: StatsResponseFrame | null = null;
+  try {
+    const parsed = JSON.parse(message) as unknown;
+    if (parsed && typeof parsed === "object") resp = parsed as StatsResponseFrame;
+  } catch {
+    return;
+  }
+  if (!resp || typeof resp.correlationId !== "string") return;
+  if (typeof resp.instanceId !== "string" || typeof resp.replicaId !== "string") return;
+  // Drop our own self-publish — the requester already included its
+  // local snapshot synchronously.
+  if (resp.instanceId === INSTANCE_ID) return;
+  const collector = inflightStatsCollectors.get(resp.correlationId);
+  if (!collector) return;
+  collector(resp.replicaId, resp.instanceId, resp.snapshot);
+}
+
+export interface FleetPresenceReleaseReplica<T> {
+  // Operator-set replica label (API_REPLICA_ID) or short prefix of
+  // the bus instance id when unset. Stable for the life of a process.
+  replicaId: string;
+  // Internal bus instance id — strictly unique per process so an
+  // admin UI can dedupe responses even if two replicas were given
+  // the same API_REPLICA_ID by mistake.
+  instanceId: string;
+  // Per-replica counter snapshot, shape decided by the caller-side
+  // provider registered via `setPresenceReleaseStatsProvider`.
+  snapshot: T;
+}
+
+/**
+ * Fan out a stats request to every replica and collect responses for
+ * `timeoutMs` (default 250ms — small enough to keep the admin
+ * endpoint responsive, large enough to absorb pub/sub round-trip
+ * latency on a healthy Redis). Always includes this replica's own
+ * snapshot synchronously so single-replica deployments pay zero
+ * network cost (no Redis publish, no wait). When the bus is disabled,
+ * returns just the local snapshot without any wait at all.
+ *
+ * The generic `T` is whatever the provider returns; the route layer
+ * narrows it back to the documented counter shape.
+ */
+export async function requestFleetPresenceReleaseStats<T>(
+  timeoutMs = 250,
+): Promise<Array<FleetPresenceReleaseReplica<T>>> {
+  const provider = localStatsProvider;
+  const localReplicaId = getPresenceBusReplicaLabel();
+  const local: FleetPresenceReleaseReplica<T> | null = provider
+    ? {
+        replicaId: localReplicaId,
+        instanceId: INSTANCE_ID,
+        snapshot: provider() as T,
+      }
+    : null;
+  // Bus disabled (single-process dev / tests, or REDIS_URL unset):
+  // there's nobody else to ask, so skip the Redis round trip entirely.
+  if (!publisher || !subscriber) {
+    return local ? [local] : [];
+  }
+  const correlationId = randomUUID();
+  const responses: Array<FleetPresenceReleaseReplica<T>> = local ? [local] : [];
+  const seenInstanceIds = new Set<string>(local ? [INSTANCE_ID] : []);
+  await new Promise<void>((resolve) => {
+    inflightStatsCollectors.set(correlationId, (replicaId, instanceId, snapshot) => {
+      // Defensive dedupe: if Redis happens to redeliver a response
+      // (or a misconfigured replica replies twice) we keep the first
+      // one rather than inflating the fleet view.
+      if (seenInstanceIds.has(instanceId)) return;
+      seenInstanceIds.add(instanceId);
+      responses.push({ replicaId, instanceId, snapshot: snapshot as T });
+    });
+    const req: StatsRequestFrame = {
+      correlationId,
+      requesterInstanceId: INSTANCE_ID,
+    };
+    publisher!.publish(STATS_REQ_CHANNEL, JSON.stringify(req)).catch((err) =>
+      console.error(
+        "[PresenceBus] stats request publish failed:",
+        (err as Error).message ?? String(err),
+      ),
+    );
+    setTimeout(resolve, timeoutMs);
+  });
+  inflightStatsCollectors.delete(correlationId);
+  return responses;
 }
 
 /**
@@ -423,5 +635,7 @@ export async function shutdownPresenceBus(): Promise<void> {
 export function __resetPresenceBusForTests(): void {
   initialized = false;
   applyHandler = null;
+  localStatsProvider = null;
+  inflightStatsCollectors.clear();
   localStreamLeases.clear();
 }
