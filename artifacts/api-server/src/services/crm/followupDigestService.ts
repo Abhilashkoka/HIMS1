@@ -1021,3 +1021,67 @@ export async function listFollowupDigestLogByUser(
         : new Date(String(raw.sent_at)).toISOString(),
   }));
 }
+
+// ---------------------------------------------------------------------------
+// Per-user opt-out roster (Task #712)
+// ---------------------------------------------------------------------------
+//
+// `crm_followup_digest_log` only records *attempted* recipients. A user who
+// has flipped `user_notification_prefs.followup_digest_email = FALSE` is
+// intentionally skipped upstream of the send loop and therefore never lands
+// in the log. That makes the admin readout silent about "yes, we saw them,
+// but they opted out" — admins can't distinguish that from "we never tried
+// at all" (e.g. they had no overdue work, or the scheduler hadn't run yet).
+//
+// This helper lists every user in `orgId` currently opted out, joined to
+// `auth_users` for name + email, with the prefs row's `updated_at` so admins
+// can see *when* the user flipped the toggle. Returned ordered by
+// most-recently-changed first then by full name for a stable display.
+//
+// Tenant-scoped on `org_id`. Callers should already be gated to
+// org_admin / super_admin by the route layer.
+
+export interface FollowupDigestOptOutUser {
+  userId: number;
+  fullName: string | null;
+  email: string | null;
+  /** ISO timestamp of the last `user_notification_prefs` row write. */
+  updatedAt: string;
+}
+
+export async function listFollowupDigestOptOutsForOrg(
+  orgId: number,
+): Promise<FollowupDigestOptOutUser[]> {
+  // Ensure the prefs table exists so a brand-new deployment that has never
+  // had a user open Settings still returns an empty list (vs. throwing on
+  // a missing relation).
+  await ensureNotificationPrefsTable();
+
+  const r = await db.execute(sql`
+    SELECT p.user_id, p.updated_at, u.full_name, u.email
+      FROM user_notification_prefs p
+      JOIN auth_users u ON u.id = p.user_id
+     WHERE p.followup_digest_email = FALSE
+       AND u.org_id = ${orgId}
+     ORDER BY p.updated_at DESC,
+              COALESCE(u.full_name, '') ASC,
+              p.user_id ASC
+  `);
+
+  type SqlRow = {
+    user_id: number;
+    updated_at: string | Date;
+    full_name: string | null;
+    email: string | null;
+  };
+
+  return (r.rows as SqlRow[]).map(raw => ({
+    userId: Number(raw.user_id),
+    fullName: raw.full_name,
+    email: raw.email,
+    updatedAt:
+      raw.updated_at instanceof Date
+        ? raw.updated_at.toISOString()
+        : new Date(String(raw.updated_at)).toISOString(),
+  }));
+}

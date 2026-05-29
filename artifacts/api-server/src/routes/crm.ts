@@ -47,6 +47,7 @@ import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import {
   listFollowupDigestLog,
   listFollowupDigestLogByUser,
+  listFollowupDigestOptOutsForOrg,
   runFollowupDigest,
 } from "../services/crm/followupDigestService";
 import {
@@ -2304,10 +2305,20 @@ router.get("/crm/tasks/followup-digest/log", async (req, res) => {
     : 14;
 
   try {
-    const entries = await listFollowupDigestLog(orgId, days);
+    // Task #712: pair the aggregated per-day log with the current
+    // per-user opt-out roster. Opted-out users are skipped before the
+    // send loop and therefore never land in `crm_followup_digest_log`,
+    // so without this surface admins can't tell "we tried and were told
+    // no" apart from "we never tried at all". Two independent reads so
+    // we don't block one on the other; both are tenant-scoped to orgId.
+    const [entries, optedOutUsers] = await Promise.all([
+      listFollowupDigestLog(orgId, days),
+      listFollowupDigestOptOutsForOrg(orgId),
+    ]);
     res.json({
       smtpConfigured: isEmailConfigured(),
       entries,
+      optedOutUsers,
     });
   } catch (e: unknown) {
     const err = e as Error;

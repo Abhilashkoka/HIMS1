@@ -94,6 +94,18 @@ beforeAll(async () => {
       PRIMARY KEY (digest_date, org_id, user_id)
     )
   `);
+  // Task #712: the opt-out roster surface joins against this table.
+  // `listFollowupDigestOptOutsForOrg` calls `ensureNotificationPrefsTable`
+  // before reading, but creating it up-front here makes the per-test
+  // seeding below straightforward.
+  await exec(sql`
+    CREATE TABLE IF NOT EXISTS user_notification_prefs (
+      user_id                INTEGER PRIMARY KEY
+                              REFERENCES auth_users(id) ON DELETE CASCADE,
+      followup_digest_email  BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
   const shortBase =
     (TAG.replace(/[^A-Za-z0-9]/g, "").slice(-6) || "cfdr").toUpperCase();
@@ -177,6 +189,12 @@ beforeEach(async () => {
   await pool.query(
     `DELETE FROM crm_followup_digest_log WHERE org_id IN ($1, $2)`,
     [orgA, orgB],
+  );
+  // Clear opt-out rows for our test users so each test can seed
+  // exactly the prefs state it wants (Task #712 surface).
+  await pool.query(
+    `DELETE FROM user_notification_prefs WHERE user_id = ANY($1::int[])`,
+    [[adminAUserId, adminBUserId, salesRepUserId].filter(Boolean)],
   );
 });
 
@@ -286,5 +304,84 @@ describe("GET /api/crm/tasks/followup-digest/log (route layer)", () => {
     expect(bToday!.sentCount).toBe(1);
     expect(bToday!.overdueTotal).toBe(9);
     expect(bToday!.upcomingTotal).toBe(3);
+  });
+
+  // Task #712.
+  //
+  // Opted-out users are skipped before the send loop and therefore
+  // never produce a `crm_followup_digest_log` row, which makes them
+  // invisible in the per-day rollup. The readout exposes a separate
+  // `optedOutUsers` array so admins debugging "why didn't user X get
+  // today's email?" can distinguish "they declined" from "we never
+  // tried". This test seeds an opted-out user in org A (and a
+  // sibling opt-out in org B) and asserts that:
+  //   - org A's readout surfaces A's user but not B's (tenant scoping),
+  //   - the existing aggregated `entries` payload is unchanged when
+  //     the only difference between two runs is an unrelated opt-out
+  //     row (the per-day numbers are computed from the log, which the
+  //     opt-out roster never touches).
+  it("lists currently opted-out users on the admin readout, scoped to the caller's org", async () => {
+    // Seed a known opt-out in each org. The `updated_at` is pinned so
+    // the assertion can verify the field round-trips as ISO.
+    const fixed = "2025-04-01T10:30:00Z";
+    await pool.query(
+      `INSERT INTO user_notification_prefs (user_id, followup_digest_email, updated_at)
+       VALUES ($1, FALSE, $3::timestamptz),
+              ($2, FALSE, $3::timestamptz)`,
+      [salesRepUserId, adminBUserId, fixed],
+    );
+
+    // Snapshot org A's aggregated entries before the test so we can
+    // confirm the opt-out roster doesn't perturb the per-day numbers.
+    const today = new Date().toISOString().slice(0, 10);
+    await pool.query(
+      `INSERT INTO crm_followup_digest_log
+         (digest_date, org_id, user_id, overdue_count, upcoming_count, status)
+       VALUES ($1::date, $2, $3, 3, 1, 'sent')`,
+      [today, orgA, adminAUserId],
+    );
+
+    const aRes = await request()
+      .get("/api/crm/tasks/followup-digest/log?days=2")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(aRes.status).toBe(200);
+    expect(Array.isArray(aRes.body.optedOutUsers)).toBe(true);
+
+    const optedOut = aRes.body.optedOutUsers as Array<{
+      userId: number;
+      fullName: string | null;
+      email: string | null;
+      updatedAt: string;
+    }>;
+
+    // Org A's opted-out rep is present, with the expected join fields.
+    const repRow = optedOut.find((u) => u.userId === salesRepUserId);
+    expect(repRow).toBeDefined();
+    expect(repRow!.fullName).toBe(`${TAG}-rep`);
+    expect(new Date(repRow!.updatedAt).toISOString()).toBe(
+      new Date(fixed).toISOString(),
+    );
+
+    // Org B's opted-out admin must NOT leak into org A's readout.
+    expect(optedOut.find((u) => u.userId === adminBUserId)).toBeUndefined();
+
+    // Existing aggregated numbers are unaffected by the opt-out roster
+    // (the readout's contract from prior tasks is preserved).
+    const aEntries = aRes.body.entries as LogEntry[];
+    const aToday = aEntries.find((e) => e.digestDate === today);
+    expect(aToday).toBeDefined();
+    expect(aToday!.totalRecipients).toBe(1);
+    expect(aToday!.sentCount).toBe(1);
+    expect(aToday!.overdueTotal).toBe(3);
+    expect(aToday!.upcomingTotal).toBe(1);
+
+    // Org B sees its own opted-out admin and not org A's rep.
+    const bRes = await request()
+      .get("/api/crm/tasks/followup-digest/log?days=2")
+      .set("Authorization", `Bearer ${adminBToken}`);
+    expect(bRes.status).toBe(200);
+    const bOptedOut = bRes.body.optedOutUsers as Array<{ userId: number }>;
+    expect(bOptedOut.find((u) => u.userId === adminBUserId)).toBeDefined();
+    expect(bOptedOut.find((u) => u.userId === salesRepUserId)).toBeUndefined();
   });
 });

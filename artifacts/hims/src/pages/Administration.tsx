@@ -181,9 +181,21 @@ interface FollowupDigestLogDay {
   lastSentAt: string;
 }
 
+interface FollowupDigestOptOutUser {
+  userId: number;
+  fullName: string | null;
+  email: string | null;
+  updatedAt: string;
+}
+
 interface FollowupDigestLogResponse {
   smtpConfigured: boolean;
   entries: FollowupDigestLogDay[];
+  // Task #712: users currently opted out of the digest. The per-day log
+  // never includes them (they're skipped upstream of the send loop), so
+  // this list closes the "we tried and were declined" vs. "we never
+  // tried" ambiguity.
+  optedOutUsers?: FollowupDigestOptOutUser[];
 }
 
 function formatStatusKey(key: string): string {
@@ -373,6 +385,7 @@ function FollowupDigestLogTab() {
 
   const entries = data?.entries ?? [];
   const smtpConfigured = data?.smtpConfigured ?? false;
+  const optedOutUsers = data?.optedOutUsers ?? [];
 
   return (
     <div className="space-y-6">
@@ -545,6 +558,73 @@ function FollowupDigestLogTab() {
                       </Fragment>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/*
+        Task #712: roster of users who have flipped their personal
+        follow-up digest off in Settings. They never appear in the daily
+        log above (the scheduler skips them before the send loop), so
+        without this surface an admin debugging "why didn't user X get
+        today's email?" can't tell "opted out" from "we never tried at
+        all". Always render the card — an empty roster is itself useful
+        information ("nobody in your org has opted out").
+      */}
+      <Card data-testid="card-followup-digest-opt-outs">
+        <CardHeader>
+          <CardTitle>Opted-out users</CardTitle>
+          <CardDescription>
+            Users in your organisation who have turned off their personal
+            follow-up email digest in Settings. They are intentionally
+            skipped before the daily send loop, so they will not appear
+            in the Recent Runs log above even when they have overdue
+            tasks.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {optedOutUsers.length === 0 ? (
+            <p
+              className="text-sm text-muted-foreground text-center py-8"
+              data-testid="text-followup-digest-opt-outs-empty"
+            >
+              No users in your organisation have opted out of the daily
+              follow-up digest.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table
+                className="w-full text-sm"
+                data-testid="table-followup-digest-opt-outs"
+              >
+                <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="text-left font-medium px-4 py-2">Name</th>
+                    <th className="text-left font-medium px-4 py-2">Email</th>
+                    <th className="text-left font-medium px-4 py-2">Opted out at</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {optedOutUsers.map(u => (
+                    <tr
+                      key={u.userId}
+                      className="border-t"
+                      data-testid={`row-followup-digest-opt-out-${u.userId}`}
+                    >
+                      <td className="px-4 py-2 font-medium">
+                        {u.fullName || <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        {u.email || <span className="italic">no email on file</span>}
+                      </td>
+                      <td className="px-4 py-2 text-muted-foreground">
+                        {new Date(u.updatedAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
