@@ -67,6 +67,10 @@ import type {
 import { formatDate, formatRelativeDays } from "./shared";
 import { formatDistanceToNowStrict } from "date-fns";
 import { useEffect, useMemo, useState } from "react";
+import {
+  formatCountdownClock,
+  formatRetryAfterCopy,
+} from "../cooldownClock";
 
 /**
  * Cross-user cooldown window (seconds) between manual health-score
@@ -136,12 +140,28 @@ export function useAccountHealthSlot(accountId: number): AccountHealthSlot {
 export function HealthSlot({ accountId }: { accountId: number }) {
   const slot = useAccountHealthSlot(accountId);
   const { toast } = useToast();
+  // 429 responses include the cooldown deadline; stash it locally so
+  // this button updates immediately rather than waiting for the cached
+  // `lastManualRefreshAt` to round-trip back. Cleared on success
+  // (Task #705 — same pattern as the bulk recompute admin card on
+  // /crm/reports from Task #656).
+  const [serverNextAvailableAt, setServerNextAvailableAt] = useState<
+    string | null
+  >(null);
+  // Reset the server-driven cooldown whenever the slot is rendered for a
+  // different account — a 429 captured for account #42 should not bleed
+  // into account #43 if the parent reuses this component instance
+  // (defensive; today's parents always remount).
+  useEffect(() => {
+    setServerNextAvailableAt(null);
+  }, [accountId]);
   // The recompute mutation lives at the slot level so the disabled state
   // travels with the button. The endpoint itself enforces owner / admin
   // gating + per-(user, account) rate limiting + the cross-user cooldown
   // (Task #581); we just surface the result.
   const recompute = useRecomputeAccountHealth({
     onSuccess: (data) => {
+      setServerNextAvailableAt(null);
       const score = data.compositeScore;
       toast({
         title: "Health score refreshed",
@@ -154,10 +174,17 @@ export function HealthSlot({ accountId }: { accountId: number }) {
       });
     },
     onError: (err) => {
+      const nextAt =
+        err.status === 429 ? err.body?.nextAvailableAt ?? null : null;
+      if (nextAt) setServerNextAvailableAt(nextAt);
+      const baseMessage = err.body?.error ?? err.message;
+      const description = nextAt
+        ? `${baseMessage} ${formatRetryAfterCopy(nextAt)}`
+        : baseMessage;
       toast({
         variant: "destructive",
         title: "Couldn't refresh health score",
-        description: err.body?.error ?? err.message,
+        description,
       });
     },
   });
@@ -171,6 +198,21 @@ export function HealthSlot({ accountId }: { accountId: number }) {
     slot.data?.lastManualRefreshAt ?? null,
     HEALTH_REFRESH_COOLDOWN_SECONDS,
   );
+  // Server-driven cooldown from a 429 body. Takes precedence whenever it
+  // outlasts the cached cross-user cooldown — e.g. a sibling tab fired
+  // the recompute and the snapshot hasn't refetched yet, so the cached
+  // `lastManualRefreshAt` is still stale (Task #705).
+  const serverCooldown = useDeadlineCountdown(serverNextAvailableAt);
+  // Use whichever window outlasts the other so the button stays disabled
+  // until *both* server and client guards have elapsed.
+  const remainingSeconds = Math.max(
+    cooldown.remainingSeconds,
+    serverCooldown.remainingSeconds,
+  );
+  const cooldownActive = remainingSeconds > 0;
+  const cooldownClock = cooldownActive
+    ? formatCountdownClock(remainingSeconds * 1000)
+    : null;
 
   // Permission denied — render nothing so the parent grid collapses.
   if (!slot.hasPermission) return null;
@@ -221,23 +263,24 @@ export function HealthSlot({ accountId }: { accountId: number }) {
                 size="sm"
                 className="h-7 gap-1 px-2 text-xs font-medium"
                 onClick={() => recompute.mutate(accountId)}
-                disabled={recompute.isPending || cooldown.active}
+                disabled={recompute.isPending || cooldownActive}
                 data-testid="health-slot-refresh"
                 data-cooldown-remaining={
-                  cooldown.active ? cooldown.remainingSeconds : undefined
+                  cooldownActive ? remainingSeconds : undefined
                 }
                 title={
-                  cooldown.active
+                  cooldownActive && cooldownClock !== null
                     ? buildCooldownTooltip(
                         h.lastManualRefreshByName ?? null,
                         cooldown.elapsedSeconds,
-                        cooldown.remainingSeconds,
+                        remainingSeconds,
+                        cooldownClock,
                       )
                     : "Recompute the health score for this account"
                 }
                 aria-label={
-                  cooldown.active
-                    ? `Refresh health score (available in ${cooldown.remainingSeconds} seconds)`
+                  cooldownActive && cooldownClock !== null
+                    ? `Refresh health score (available in ${cooldownClock})`
                     : "Refresh health score"
                 }
               >
@@ -246,8 +289,8 @@ export function HealthSlot({ accountId }: { accountId: number }) {
                 />
                 {recompute.isPending
                   ? "Refreshing…"
-                  : cooldown.active
-                  ? `Wait ${cooldown.remainingSeconds}s`
+                  : cooldownActive && cooldownClock !== null
+                  ? `Available in ${cooldownClock}`
                   : "Refresh"}
               </Button>
             )}
@@ -710,14 +753,72 @@ export function useRefreshCooldown(
  * Tooltip copy for the cooldown'd Refresh button — matches the task spec
  * ("Priya refreshed this 12 s ago — wait 48 s before refreshing again").
  * Falls back to "A teammate" when we don't know who last clicked Refresh.
+ *
+ * When the caller passes a pre-formatted MM:SS clock the wait segment
+ * uses it verbatim so the tooltip mirrors the button label (Task #705);
+ * otherwise we fall back to the bare seconds value used since Task #581.
  */
 export function buildCooldownTooltip(
   who: string | null,
   elapsedSeconds: number,
   remainingSeconds: number,
+  remainingClock?: string | null,
 ): string {
   const name = who && who.trim().length > 0 ? who : "A teammate";
-  return `${name} refreshed this ${elapsedSeconds} s ago — wait ${remainingSeconds} s before refreshing again.`;
+  const waitCopy =
+    remainingClock && remainingClock.length > 0
+      ? `available in ${remainingClock}`
+      : `wait ${remainingSeconds} s before refreshing again`;
+  return `${name} refreshed this ${elapsedSeconds} s ago — ${waitCopy}.`;
+}
+
+/**
+ * Counts down to a server-issued ISO deadline (e.g. the `nextAvailableAt`
+ * field on a 429 body). Returns the remaining whole seconds and re-ticks
+ * once a second while the window is open. Returns 0 / inactive when the
+ * deadline is null, malformed, or already past — and stops the interval
+ * the instant it expires so unmounted slots don't leak timers.
+ *
+ * Distinct from `useRefreshCooldown` (which derives its window from a
+ * "last refresh" anchor + a fixed length); this one drives directly off
+ * the server's deadline so a 429 can lock the button out for longer
+ * than the local window when the server cooldown changes.
+ */
+export function useDeadlineCountdown(
+  deadlineIso: string | null | undefined,
+): { active: boolean; remainingSeconds: number } {
+  const deadlineMs = useMemo(() => {
+    if (!deadlineIso) return null;
+    const t = new Date(deadlineIso).getTime();
+    return Number.isFinite(t) ? t : null;
+  }, [deadlineIso]);
+
+  const compute = () => {
+    if (deadlineMs === null) return { active: false, remainingSeconds: 0 };
+    const remainingSeconds = Math.max(
+      0,
+      Math.ceil((deadlineMs - Date.now()) / 1000),
+    );
+    return { active: remainingSeconds > 0, remainingSeconds };
+  };
+
+  const [state, setState] = useState(compute);
+
+  useEffect(() => {
+    setState(compute());
+    if (deadlineMs === null) return;
+    const initial = compute();
+    if (!initial.active) return;
+    const id = window.setInterval(() => {
+      const next = compute();
+      setState(next);
+      if (!next.active) window.clearInterval(id);
+    }, 1000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deadlineMs]);
+
+  return state;
 }
 
 /**

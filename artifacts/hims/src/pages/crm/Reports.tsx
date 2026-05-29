@@ -32,6 +32,16 @@ import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
 import { Loading, PageBody, PageHeader, formatMoney, apiErrorMessage } from "./components/shared";
 import { CrmSubNav } from "./components/CrmSubNav";
+import {
+  formatCountdownClock as sharedFormatCountdownClock,
+  formatRetryAfterCopy as sharedFormatRetryAfterCopy,
+} from "./cooldownClock";
+
+// Re-exported for back-compat — both helpers moved to ./cooldownClock so
+// the Account 360 health card (Task #705) can format its per-account
+// cooldown identically to the bulk recompute admin card.
+export const formatCountdownClock = sharedFormatCountdownClock;
+export const formatRetryAfterCopy = sharedFormatRetryAfterCopy;
 
 const PERIODS = ["this_quarter", "next_quarter", "this_year"];
 
@@ -1192,42 +1202,6 @@ function formatRelativeAgo(timestampMs: number): string {
   }
   const days = Math.floor(hours / 24);
   return days === 1 ? "1 day ago" : `${days} days ago`;
-}
-
-/**
- * MM:SS (or H:MM:SS for >= 1h) live countdown clock used by the
- * "Available in 12:34" recompute lockout copy. Two-digit padding keeps
- * the layout from reflowing as the clock ticks.
- */
-export function formatCountdownClock(ms: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const pad = (n: number) => n.toString().padStart(2, "0");
-  return hours > 0
-    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
-    : `${pad(minutes)}:${pad(seconds)}`;
-}
-
-/**
- * Toast-friendly retry copy for the 429 path: combines the live
- * countdown with the wall-clock retry time. Returns "" for malformed
- * input so the caller can drop the segment cleanly.
- */
-export function formatRetryAfterCopy(nextAvailableAtIso: string): string {
-  const target = new Date(nextAvailableAtIso);
-  const targetMs = target.getTime();
-  if (!Number.isFinite(targetMs)) return "";
-  const wallClock = target.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  const remainingMs = targetMs - Date.now();
-  if (remainingMs <= 0) {
-    return `You can try again now (cooldown ended at ${wallClock}).`;
-  }
-  return `Try again in ${formatCountdownClock(remainingMs)} (at ${wallClock}).`;
 }
 
 /**
