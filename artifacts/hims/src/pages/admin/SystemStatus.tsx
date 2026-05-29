@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Card,
@@ -125,6 +125,49 @@ interface RecentErrorsPayload {
   // on unique routes was hit and at least one new route was dropped
   // entirely from the breakdown (the count itself is still accurate).
   routeCapacityReached: boolean;
+}
+
+// Task #706 — wire shape of the per-replica presence-release counter
+// endpoint added by Task #684. Matches
+// SharedViewPresenceReleaseCounters in
+// artifacts/api-server/src/services/public-api/saved-views.ts. The
+// counters are lifetime monotonic totals on the replica that served
+// the request; this page snapshots them over time client-side to
+// derive a rolling sweeper-share chart.
+interface PresenceReleaseStatsPayload {
+  fastPath: number;
+  ttlSweep: number;
+  total: number;
+  // [0,1]. Lifetime share — the chart computes a *rolling* share
+  // over a shorter window from snapshot deltas instead of trusting
+  // this directly, because lifetime totals smear a recent regression
+  // across hours of healthy data.
+  sweeperShare: number;
+  // ISO 8601 instant the counters were last reset (process start).
+  // Used to detect a replica restart and discard stale history.
+  since: string;
+}
+
+// Mirrors the >5% canary documented next to the release counters in
+// services/public-api/saved-views.ts. Kept as a constant rather than
+// inlined so any change to the policy only has to land here on the
+// frontend.
+const PRESENCE_SWEEPER_SHARE_CANARY = 0.05;
+
+// 30s poll × 20 samples ≈ 10-minute rolling window. Long enough to
+// smooth out one-off ticks but short enough that a real regression
+// becomes visible on the chart well before the next on-call shift.
+const PRESENCE_HISTORY_CAP = 20;
+
+interface PresenceSnapshot {
+  fastPath: number;
+  ttlSweep: number;
+  total: number;
+  since: string;
+  // Date.now() when the snapshot was received by the client; used as
+  // the x-axis anchor for the chart instead of `since`, which is the
+  // process-start time.
+  takenAt: number;
 }
 
 async function jsonFetch<T>(url: string): Promise<T> {
@@ -447,10 +490,120 @@ export default function SystemStatus() {
     retry: 1,
   });
 
+  // Task #706 — per-replica counters for shared-view editor-presence
+  // release paths (fast SSE-close vs 12s TTL safety-net sweeper).
+  // Polled on the same 30s cadence as the rest of the page so the
+  // chart below can build a rolling sweeper-share history without an
+  // extra timer. Tiny DB-free endpoint, safe to poll often.
+  const presenceReleaseQuery = useQuery<PresenceReleaseStatsPayload>({
+    queryKey: ["public-api-presence-release-stats"],
+    queryFn: () =>
+      jsonFetch<PresenceReleaseStatsPayload>(
+        "/public-api/system/presence-release-stats",
+      ),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+    retry: 1,
+  });
+
+  // Client-side rolling history of presence-release snapshots. The
+  // endpoint only exposes lifetime totals (Task #684 explicitly kept
+  // it stateless on the server side), so the chart's rolling window
+  // has to be reconstructed here from successive polls. We key the
+  // push off react-query's `dataUpdatedAt` so we append exactly once
+  // per fetch and don't double-count when an unrelated state change
+  // re-renders the component.
+  const [presenceHistory, setPresenceHistory] = useState<PresenceSnapshot[]>(
+    [],
+  );
+  const lastIngestedAtRef = useRef<number>(0);
+  useEffect(() => {
+    const data = presenceReleaseQuery.data;
+    const updatedAt = presenceReleaseQuery.dataUpdatedAt;
+    if (!data || !updatedAt) return;
+    if (updatedAt === lastIngestedAtRef.current) return;
+    lastIngestedAtRef.current = updatedAt;
+    setPresenceHistory((prev) => {
+      // Detect a replica restart (or a load-balancer hop to a freshly
+      // started replica): `since` changes, or the totals dropped
+      // backwards. Either way the previous history belongs to a
+      // different counter series and would smear into a nonsense
+      // chart — start fresh.
+      const last = prev[prev.length - 1];
+      const restarted =
+        last !== undefined &&
+        (last.since !== data.since ||
+          data.total < last.total ||
+          data.fastPath < last.fastPath ||
+          data.ttlSweep < last.ttlSweep);
+      const next: PresenceSnapshot = {
+        fastPath: data.fastPath,
+        ttlSweep: data.ttlSweep,
+        total: data.total,
+        since: data.since,
+        takenAt: updatedAt,
+      };
+      const base = restarted ? [] : prev;
+      const appended = [...base, next];
+      // Cap so the array can't grow without bound across long open
+      // sessions; the chart only needs the last PRESENCE_HISTORY_CAP
+      // points anyway.
+      return appended.length > PRESENCE_HISTORY_CAP
+        ? appended.slice(appended.length - PRESENCE_HISTORY_CAP)
+        : appended;
+    });
+  }, [presenceReleaseQuery.data, presenceReleaseQuery.dataUpdatedAt]);
+
+  // Per-interval sweeper share, derived from consecutive snapshot
+  // deltas. An interval with zero releases contributes 0 share (not
+  // NaN). The chart's first point requires two snapshots, so the
+  // points array is one shorter than the history.
+  const presenceIntervalShares = useMemo(() => {
+    const out: { share: number; releases: number; takenAt: number }[] = [];
+    for (let i = 1; i < presenceHistory.length; i++) {
+      const prev = presenceHistory[i - 1]!;
+      const curr = presenceHistory[i]!;
+      const dTotal = curr.total - prev.total;
+      const dTtl = curr.ttlSweep - prev.ttlSweep;
+      const share = dTotal > 0 ? dTtl / dTotal : 0;
+      out.push({ share, releases: dTotal, takenAt: curr.takenAt });
+    }
+    return out;
+  }, [presenceHistory]);
+
+  // Rolling sweeper share across the entire visible window. Computed
+  // as (Δ ttlSweep) / (Δ total) between the oldest and newest
+  // snapshot, which matches the >5% canary documented next to the
+  // counters on the server. Falls back to the lifetime share from
+  // the current payload while history is too short to take a delta.
+  const presenceRollingShare = useMemo<number | null>(() => {
+    if (presenceHistory.length >= 2) {
+      const first = presenceHistory[0]!;
+      const last = presenceHistory[presenceHistory.length - 1]!;
+      const dTotal = last.total - first.total;
+      const dTtl = last.ttlSweep - first.ttlSweep;
+      if (dTotal > 0) return dTtl / dTotal;
+      // No releases observed in the window — the fast path may simply
+      // be idle. Treat as 0 share, not NaN, so the banner doesn't
+      // trip on an empty denominator.
+      return 0;
+    }
+    if (presenceReleaseQuery.data) {
+      return presenceReleaseQuery.data.sweeperShare;
+    }
+    return null;
+  }, [presenceHistory, presenceReleaseQuery.data]);
+
+  const presenceCanaryTripped =
+    presenceRollingShare !== null &&
+    presenceRollingShare > PRESENCE_SWEEPER_SHARE_CANARY;
+
   const refresh = () => {
     void infoQuery.refetch();
     void healthQuery.refetch();
     void recentErrorsQuery.refetch();
+    void presenceReleaseQuery.refetch();
   };
 
   const recentErrorsTripped = useMemo(() => {
@@ -904,6 +1057,159 @@ export default function SystemStatus() {
         </CardContent>
       </Card>
 
+      {/* Task #706 — rolling sweeper-share chart for shared-view
+          editor-presence releases. The endpoint exposes lifetime
+          totals; this card snapshots them on the page's poll interval
+          and renders the per-interval share so admins can spot a slow
+          regression in the SSE-close fast path without parsing logs. */}
+      <Card data-testid="card-presence-release">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Activity className="h-4 w-4 text-muted-foreground" />
+            Editor-presence release paths
+          </CardTitle>
+          <CardDescription>
+            Share of shared-view editor-presence rows cleared by the
+            12-second TTL safety-net sweeper instead of the SSE-close
+            fast path. Healthy operation keeps this well under{" "}
+            {Math.round(PRESENCE_SWEEPER_SHARE_CANARY * 100)}%;
+            sustained higher values mean the fast path has regressed
+            and the "X is editing" badge will start feeling sluggish.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="text-sm">
+          {presenceReleaseQuery.isLoading && (
+            <div
+              className="text-muted-foreground"
+              data-testid="text-presence-release-loading"
+            >
+              Loading presence release counters…
+            </div>
+          )}
+          {presenceReleaseQuery.isError && (
+            <div
+              className="text-destructive text-sm"
+              data-testid="text-presence-release-error"
+            >
+              Failed to load presence release counters:{" "}
+              {(presenceReleaseQuery.error as Error).message}
+            </div>
+          )}
+          {presenceReleaseQuery.data && (
+            <div className="space-y-3" data-testid="presence-release-body">
+              {presenceCanaryTripped && (
+                <div
+                  className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive"
+                  role="alert"
+                  data-testid="banner-presence-canary"
+                >
+                  <AlertTriangle
+                    className="h-4 w-4 mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="text-xs">
+                    Rolling sweeper share is{" "}
+                    <span
+                      className="tabular-nums font-semibold"
+                      data-testid="text-presence-canary-share"
+                    >
+                      {(presenceRollingShare! * 100).toFixed(1)}%
+                    </span>
+                    , above the{" "}
+                    {Math.round(PRESENCE_SWEEPER_SHARE_CANARY * 100)}%
+                    canary. The SSE-close fast path is likely
+                    regressing — peer admins will see the "X is
+                    editing" badge clear ~12s late.
+                  </div>
+                </div>
+              )}
+              <PresenceReleaseSparkline
+                points={presenceIntervalShares}
+                exceeded={presenceCanaryTripped}
+                threshold={PRESENCE_SWEEPER_SHARE_CANARY}
+              />
+              <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+                <div data-testid="presence-rolling-share">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Rolling sweeper share
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-presence-rolling-share"
+                    >
+                      {presenceRollingShare === null
+                        ? "—"
+                        : `${(presenceRollingShare * 100).toFixed(1)}%`}
+                    </span>
+                    {presenceCanaryTripped ? (
+                      <Badge
+                        variant="destructive"
+                        className="inline-flex items-center gap-1"
+                        data-testid="badge-presence-share-status"
+                      >
+                        <AlertTriangle className="h-3 w-3" /> Above canary
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="text-muted-foreground inline-flex items-center gap-1"
+                        data-testid="badge-presence-share-status"
+                      >
+                        <CheckCircle2 className="h-3 w-3" /> Healthy
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted-foreground mt-1">
+                    Canary:{" "}
+                    <span
+                      className="tabular-nums"
+                      data-testid="text-presence-canary-threshold"
+                    >
+                      {Math.round(PRESENCE_SWEEPER_SHARE_CANARY * 100)}%
+                    </span>{" "}
+                    over a rolling window
+                  </div>
+                </div>
+                <div data-testid="presence-fast-path">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Fast path (lifetime)
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums mt-1"
+                    data-testid="text-presence-fast-path"
+                  >
+                    {presenceReleaseQuery.data.fastPath.toLocaleString()}
+                  </div>
+                </div>
+                <div data-testid="presence-ttl-sweep">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    TTL sweeper (lifetime)
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums mt-1"
+                    data-testid="text-presence-ttl-sweep"
+                  >
+                    {presenceReleaseQuery.data.ttlSweep.toLocaleString()}
+                  </div>
+                </div>
+              </div>
+              {presenceHistory.length < 2 && (
+                <div
+                  className="text-xs text-muted-foreground"
+                  data-testid="text-presence-warmup"
+                >
+                  Building rolling window — the chart needs at least
+                  two polls (~30s apart) before a per-interval share
+                  can be drawn. The number above is the lifetime
+                  share from the most recent snapshot.
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Footnote */}
       <p
         className="text-xs text-muted-foreground flex items-center gap-1.5"
@@ -1005,6 +1311,122 @@ function RecentErrorsSparkline({
           })}
         </svg>
       )}
+    </div>
+  );
+}
+
+// Task #706 — sparkline of per-interval sweeper-share % over the
+// rolling window built up by polling the presence-release-stats
+// endpoint. Each point is the share computed from one inter-poll
+// delta (so a point exists only once we've seen two snapshots).
+// Same raw-SVG approach as RecentErrorsSparkline above — avoids
+// pulling Recharts into this admin-only card for what is at most
+// PRESENCE_HISTORY_CAP - 1 points. The reference line at the canary
+// threshold lets admins eyeball "are we trending toward 5%?" without
+// needing to compare numbers point-by-point.
+function PresenceReleaseSparkline({
+  points,
+  exceeded,
+  threshold,
+}: {
+  points: { share: number; releases: number; takenAt: number }[];
+  exceeded: boolean;
+  threshold: number;
+}) {
+  const W = 240;
+  const H = 40;
+  // Anchor the y-axis at max(observed peak, 2× threshold) so the
+  // threshold line never sits at the very top of the chart even on a
+  // day where every interval was 0%. Capped at 1.0 because the share
+  // is a fraction.
+  const peak = points.reduce((m, p) => Math.max(m, p.share), 0);
+  const yMax = Math.min(1, Math.max(peak, threshold * 2));
+  const n = points.length;
+  if (n === 0) {
+    return (
+      <div
+        className="text-xs text-muted-foreground"
+        data-testid="text-presence-sparkline-empty"
+      >
+        Waiting for the next poll to draw the rolling chart…
+      </div>
+    );
+  }
+  const stepX = n > 1 ? W / (n - 1) : W;
+  const toY = (share: number) =>
+    H - Math.min(1, share / (yMax || 1)) * (H - 2);
+  const polyPoints = points
+    .map((p, i) => {
+      const x = n > 1 ? i * stepX : W / 2;
+      const y = toY(p.share);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const colorClass = exceeded ? "text-destructive" : "text-emerald-600 dark:text-emerald-400";
+  const thresholdY = toY(threshold);
+  return (
+    <div
+      className="flex items-center gap-3"
+      data-testid="presence-release-sparkline"
+    >
+      <span className="text-xs uppercase tracking-wide text-muted-foreground">
+        Sweeper share
+      </span>
+      <svg
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={`Per-interval sweeper share over the last ${n} sample${n === 1 ? "" : "s"}; peak ${(peak * 100).toFixed(1)}%.`}
+        data-testid="svg-presence-release-sparkline"
+        className={`overflow-visible ${colorClass}`}
+      >
+        {/* Canary reference line. Dashed amber so it visually sits
+            "behind" the data line and doesn't compete with it for
+            attention when the chart is healthy. */}
+        <line
+          x1={0}
+          x2={W}
+          y1={thresholdY}
+          y2={thresholdY}
+          stroke="currentColor"
+          strokeWidth={0.75}
+          strokeDasharray="3 3"
+          className="text-amber-500/70"
+          data-testid="line-presence-canary-threshold"
+        />
+        {n > 1 && (
+          <polyline
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            points={polyPoints}
+          />
+        )}
+        {points.map((p, i) => {
+          const x = n > 1 ? i * stepX : W / 2;
+          const y = toY(p.share);
+          return (
+            <circle
+              key={i}
+              cx={x}
+              cy={y}
+              r={p.releases > 0 ? 2 : 1.2}
+              fill="currentColor"
+              opacity={p.releases > 0 ? 1 : 0.4}
+              data-testid={`dot-presence-sparkline-${i}`}
+              data-share={p.share.toFixed(4)}
+              data-releases={p.releases}
+            >
+              <title>
+                {p.releases === 0
+                  ? "No releases in this interval"
+                  : `${(p.share * 100).toFixed(1)}% sweeper share (${p.releases} release${p.releases === 1 ? "" : "s"})`}
+              </title>
+            </circle>
+          );
+        })}
+      </svg>
     </div>
   );
 }

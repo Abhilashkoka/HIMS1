@@ -49,10 +49,22 @@ interface FakeRecentErrors {
   last15mCount: number;
   windowShortMs: number;
   windowLongMs: number;
+  perMinuteBuckets: number[];
+  bucketSizeMs: number;
   alertThreshold: number;
   observedSinceMs: number;
   capacityReached: boolean;
   replicaId: string | null;
+  topRoutesLong: { route: string; count: number }[];
+  routeCapacityReached: boolean;
+}
+
+interface FakePresenceStats {
+  fastPath: number;
+  ttlSweep: number;
+  total: number;
+  sweeperShare: number;
+  since: string;
 }
 
 let info: FakeInfo | null;
@@ -60,6 +72,8 @@ let infoStatus = 200;
 let health: FakeHealth | null;
 let healthStatus = 200;
 let recentErrors: FakeRecentErrors | null;
+let presenceStats: FakePresenceStats | null;
+let presenceCallCount = 0;
 let infoCallCount = 0;
 let healthCallCount = 0;
 
@@ -70,6 +84,14 @@ beforeEach(() => {
   healthStatus = 200;
   infoCallCount = 0;
   healthCallCount = 0;
+  presenceCallCount = 0;
+  presenceStats = {
+    fastPath: 950,
+    ttlSweep: 50,
+    total: 1000,
+    sweeperShare: 0.05,
+    since: new Date(NOW - 60 * 60 * 1000).toISOString(),
+  };
   info = {
     nodeEnv: "production",
     packageVersion: "1.4.2",
@@ -92,10 +114,14 @@ beforeEach(() => {
     last15mCount: 0,
     windowShortMs: 5 * 60_000,
     windowLongMs: 15 * 60_000,
+    perMinuteBuckets: new Array(15).fill(0),
+    bucketSizeMs: 60_000,
     alertThreshold: 5,
     observedSinceMs: 60_000,
     capacityReached: false,
     replicaId: "api-pod-7",
+    topRoutesLong: [],
+    routeCapacityReached: false,
   };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -124,6 +150,16 @@ beforeEach(() => {
         return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
       }
       return new Response(JSON.stringify(recentErrors), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("/public-api/system/presence-release-stats")) {
+      presenceCallCount += 1;
+      if (presenceStats === null) {
+        return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+      }
+      return new Response(JSON.stringify(presenceStats), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -209,10 +245,14 @@ describe("Task #541: <SystemStatus /> page", () => {
       last15mCount: 9,
       windowShortMs: 5 * 60_000,
       windowLongMs: 15 * 60_000,
+      perMinuteBuckets: new Array(15).fill(0),
+      bucketSizeMs: 60_000,
       alertThreshold: 5,
       observedSinceMs: 60_000,
       capacityReached: false,
       replicaId: "api-pod-7",
+      topRoutesLong: [],
+      routeCapacityReached: false,
     };
     renderPage();
     await screen.findByTestId("list-checks");
@@ -232,10 +272,14 @@ describe("Task #541: <SystemStatus /> page", () => {
       last15mCount: 3,
       windowShortMs: 5 * 60_000,
       windowLongMs: 15 * 60_000,
+      perMinuteBuckets: new Array(15).fill(0),
+      bucketSizeMs: 60_000,
       alertThreshold: 5,
       observedSinceMs: 60_000,
       capacityReached: false,
       replicaId: "api-pod-7",
+      topRoutesLong: [],
+      routeCapacityReached: false,
     };
     renderPage();
     await screen.findByTestId("list-checks");
@@ -292,5 +336,79 @@ describe("Task #541: <SystemStatus /> page", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(infoCallCount).toBe(0);
     expect(healthCallCount).toBe(0);
+    expect(presenceCallCount).toBe(0);
+  });
+});
+
+// Task #706 — chart of fast-path vs safety-net presence releases over
+// time. Verifies the rolling sweeper-share readout, the warning
+// banner that fires when the rolling share crosses the >5% canary,
+// and the lifetime/fast-path/ttl breakdown columns.
+describe("Task #706: presence-release chart", () => {
+  it("renders the rolling sweeper share, lifetime counters, and the canary threshold legend", async () => {
+    presenceStats = {
+      fastPath: 980,
+      ttlSweep: 20,
+      total: 1000,
+      sweeperShare: 0.02,
+      since: new Date(NOW - 60 * 60 * 1000).toISOString(),
+    };
+    renderPage();
+    await screen.findByTestId("card-presence-release");
+    // First fetch hasn't produced two snapshots yet, so the rolling
+    // share falls back to the lifetime value (2%) — well below 5%.
+    await waitFor(() => {
+      expect(screen.getByTestId("text-presence-rolling-share")).toHaveTextContent("2.0%");
+    });
+    expect(screen.getByTestId("text-presence-fast-path")).toHaveTextContent("980");
+    expect(screen.getByTestId("text-presence-ttl-sweep")).toHaveTextContent("20");
+    expect(screen.getByTestId("badge-presence-share-status")).toHaveTextContent(/healthy/i);
+    expect(screen.queryByTestId("banner-presence-canary")).toBeNull();
+    expect(screen.getByTestId("text-presence-canary-threshold")).toHaveTextContent("5%");
+    // Sparkline needs ≥2 polls to draw any points; in the meantime
+    // the warm-up hint explains the empty state instead of leaving
+    // the card looking broken.
+    expect(screen.getByTestId("text-presence-warmup")).toBeInTheDocument();
+  });
+
+  it("raises the >5% canary banner and flips the share badge when the lifetime share is already above the threshold", async () => {
+    presenceStats = {
+      fastPath: 200,
+      ttlSweep: 800,
+      total: 1000,
+      sweeperShare: 0.8,
+      since: new Date(NOW - 60 * 60 * 1000).toISOString(),
+    };
+    renderPage();
+    await screen.findByTestId("card-presence-release");
+    await waitFor(() => {
+      expect(screen.getByTestId("banner-presence-canary")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("text-presence-canary-share")).toHaveTextContent("80.0%");
+    expect(screen.getByTestId("badge-presence-share-status")).toHaveTextContent(/above canary/i);
+  });
+
+  it("surfaces a load error without crashing when the presence-release endpoint fails", async () => {
+    presenceStats = null;
+    renderPage();
+    // react-query retries once with backoff before flipping isError,
+    // so give findByTestId a longer-than-default budget.
+    expect(
+      await screen.findByTestId("text-presence-release-error", undefined, { timeout: 5000 }),
+    ).toHaveTextContent(/failed to load presence release counters/i);
+    // The presence-release card failure must not knock the rest of
+    // the page out — dependency probes still render.
+    expect(screen.getByTestId("list-checks")).toBeInTheDocument();
+  });
+
+  it("Refresh triggers a fresh fetch of the presence-release stats too", async () => {
+    renderPage();
+    await screen.findByTestId("card-presence-release");
+    await waitFor(() => expect(presenceCallCount).toBeGreaterThanOrEqual(1));
+    const initial = presenceCallCount;
+    fireEvent.click(screen.getByTestId("button-refresh-system-status"));
+    await waitFor(() => {
+      expect(presenceCallCount).toBe(initial + 1);
+    });
   });
 });
