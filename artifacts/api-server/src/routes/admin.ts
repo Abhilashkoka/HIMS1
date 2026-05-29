@@ -579,6 +579,237 @@ router.post("/admin/users/:id/reset-password", requireAuth, requireRbac("admin",
   } catch (err) { dbError(res, err); }
 });
 
+/* ------------------------------------------------------------------ */
+/* Admin-side notification preferences (Task #713)                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Admin parallel to `GET /auth/me/notification-prefs`. Lets an org
+ * admin read another user's per-channel digest opt-outs from the
+ * "Edit user" surface. Branch-scoped admins can only read users that
+ * fall inside their branch scope. Audit-trailed so the affected user
+ * can see, via `GET /auth/me/notification-prefs`, who last flipped
+ * their flags.
+ */
+router.get("/admin/users/:id/notification-prefs", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
+  const id = paramId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const scope = resolveRequestBranchScope(req);
+  const [target] = await db.select({ branchId: authUsersTable.branchId, username: authUsersTable.username })
+    .from(authUsersTable).where(eq(authUsersTable.id, id)).limit(1);
+  if (!target) { res.status(404).json({ error: "Not found" }); return; }
+  if (scope !== null && !isBranchAllowed(scope, target.branchId)) {
+    res.status(403).json({ error: "User in another branch" });
+    return;
+  }
+  try {
+    const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    const { ensureHealthDropPrefsColumns, DEFAULT_DROP_THRESHOLD } = await import(
+      "../services/crm/healthDropDigestService"
+    );
+    await ensureNotificationPrefsTable();
+    await ensureHealthDropPrefsColumns();
+    const r = await db.execute(sql`
+      SELECT p.followup_digest_email,
+             p.health_drop_digest_email,
+             p.health_drop_threshold,
+             p.override_digest_email,
+             p.alert_digest_email,
+             p.updated_at,
+             p.updated_by,
+             u.username  AS updated_by_username,
+             u.full_name AS updated_by_full_name
+        FROM user_notification_prefs p
+        LEFT JOIN auth_users u ON u.id = p.updated_by
+       WHERE p.user_id = ${id}
+       LIMIT 1
+    `);
+    const row = r.rows[0] as {
+      followup_digest_email?: boolean;
+      health_drop_digest_email?: boolean;
+      health_drop_threshold?: number | null;
+      override_digest_email?: boolean;
+      alert_digest_email?: boolean;
+      updated_at?: string | Date | null;
+      updated_by?: number | null;
+      updated_by_username?: string | null;
+      updated_by_full_name?: string | null;
+    } | undefined;
+    const rawThreshold = row?.health_drop_threshold;
+    const rawUpdatedAt = row?.updated_at;
+    const updatedById = row?.updated_by == null ? null : Number(row.updated_by);
+    res.json({
+      userId: id,
+      username: target.username,
+      followupDigestEmail: row ? row.followup_digest_email !== false : true,
+      healthDropDigestEmail: row ? row.health_drop_digest_email !== false : true,
+      healthDropThreshold: rawThreshold == null ? null : Number(rawThreshold),
+      healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      overrideDigestEmail: row ? row.override_digest_email !== false : true,
+      alertDigestEmail: row ? row.alert_digest_email !== false : true,
+      updatedAt:
+        rawUpdatedAt == null
+          ? null
+          : rawUpdatedAt instanceof Date
+            ? rawUpdatedAt.toISOString()
+            : new Date(rawUpdatedAt).toISOString(),
+      updatedBy:
+        updatedById == null
+          ? null
+          : {
+              userId: updatedById,
+              username: row?.updated_by_username ?? null,
+              fullName: row?.updated_by_full_name ?? null,
+            },
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+router.patch("/admin/users/:id/notification-prefs", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  const id = paramId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    followupDigestEmail: z.boolean().optional(),
+    healthDropDigestEmail: z.boolean().optional(),
+    healthDropThreshold: z
+      .union([z.number().int().min(1).max(100), z.null()])
+      .optional(),
+    overrideDigestEmail: z.boolean().optional(),
+    alertDigestEmail: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (
+    !body.success ||
+    (body.data.followupDigestEmail === undefined &&
+      body.data.healthDropDigestEmail === undefined &&
+      body.data.healthDropThreshold === undefined &&
+      body.data.overrideDigestEmail === undefined &&
+      body.data.alertDigestEmail === undefined)
+  ) {
+    res.status(400).json({ error: "No supported preference fields supplied" });
+    return;
+  }
+  const scope = resolveRequestBranchScope(req);
+  const [target] = await db.select({ branchId: authUsersTable.branchId, username: authUsersTable.username })
+    .from(authUsersTable).where(eq(authUsersTable.id, id)).limit(1);
+  if (!target) { res.status(404).json({ error: "Not found" }); return; }
+  if (scope !== null && !isBranchAllowed(scope, target.branchId)) {
+    res.status(403).json({ error: "User in another branch" });
+    return;
+  }
+  try {
+    const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    const { ensureHealthDropPrefsColumns, DEFAULT_DROP_THRESHOLD } = await import(
+      "../services/crm/healthDropDigestService"
+    );
+    await ensureNotificationPrefsTable();
+    await ensureHealthDropPrefsColumns();
+
+    const existing = await db.execute(sql`
+      SELECT followup_digest_email,
+             health_drop_digest_email,
+             health_drop_threshold,
+             override_digest_email,
+             alert_digest_email
+        FROM user_notification_prefs
+       WHERE user_id = ${id}
+       LIMIT 1
+    `);
+    const cur = existing.rows[0] as {
+      followup_digest_email?: boolean;
+      health_drop_digest_email?: boolean;
+      health_drop_threshold?: number | null;
+      override_digest_email?: boolean;
+      alert_digest_email?: boolean;
+    } | undefined;
+
+    const followupEnabled =
+      body.data.followupDigestEmail !== undefined
+        ? body.data.followupDigestEmail
+        : cur ? cur.followup_digest_email !== false : true;
+    const healthDropEnabled =
+      body.data.healthDropDigestEmail !== undefined
+        ? body.data.healthDropDigestEmail
+        : cur ? cur.health_drop_digest_email !== false : true;
+    const healthDropThreshold: number | null =
+      body.data.healthDropThreshold !== undefined
+        ? body.data.healthDropThreshold
+        : cur && cur.health_drop_threshold != null
+          ? Number(cur.health_drop_threshold)
+          : null;
+    const overrideDigestEnabled =
+      body.data.overrideDigestEmail !== undefined
+        ? body.data.overrideDigestEmail
+        : cur ? cur.override_digest_email !== false : true;
+    const alertDigestEnabled =
+      body.data.alertDigestEmail !== undefined
+        ? body.data.alertDigestEmail
+        : cur ? cur.alert_digest_email !== false : true;
+
+    const upserted = await db.execute(sql`
+      INSERT INTO user_notification_prefs
+        (user_id, followup_digest_email, health_drop_digest_email,
+         health_drop_threshold, override_digest_email, alert_digest_email,
+         updated_at, updated_by)
+      VALUES (${id}, ${followupEnabled}, ${healthDropEnabled},
+              ${healthDropThreshold}, ${overrideDigestEnabled},
+              ${alertDigestEnabled}, NOW(), ${req.user.userId})
+      ON CONFLICT (user_id) DO UPDATE
+         SET followup_digest_email = EXCLUDED.followup_digest_email,
+             health_drop_digest_email = EXCLUDED.health_drop_digest_email,
+             health_drop_threshold = EXCLUDED.health_drop_threshold,
+             override_digest_email = EXCLUDED.override_digest_email,
+             alert_digest_email = EXCLUDED.alert_digest_email,
+             updated_at = NOW(),
+             updated_by = EXCLUDED.updated_by
+      RETURNING updated_at
+    `);
+    const rawUpdatedAt = (upserted.rows[0] as { updated_at?: string | Date | null } | undefined)?.updated_at;
+
+    // Audit trail — surfaces in the RBAC audit log so the affected
+    // user (and other admins) can see who flipped the flag.
+    try {
+      const { logAdminMutation } = await import("../services/rbac/engine");
+      const changed: string[] = [];
+      if (body.data.followupDigestEmail !== undefined) changed.push(`followup=${followupEnabled}`);
+      if (body.data.healthDropDigestEmail !== undefined) changed.push(`healthDrop=${healthDropEnabled}`);
+      if (body.data.healthDropThreshold !== undefined) changed.push(`threshold=${healthDropThreshold ?? "default"}`);
+      if (body.data.overrideDigestEmail !== undefined) changed.push(`override=${overrideDigestEnabled}`);
+      if (body.data.alertDigestEmail !== undefined) changed.push(`alert=${alertDigestEnabled}`);
+      await logAdminMutation({
+        orgId: (req as any).user?.orgId ?? 1,
+        userId: req.user.userId,
+        userName: req.user.username,
+        actionKey: "notification_prefs_update",
+        moduleKey: "admin_users",
+        resourceId: id,
+        reason: `target=${target.username}; ${changed.join(", ")}`,
+        ipAddress: req.ip,
+        userAgent: req.get("user-agent") || undefined,
+        apiEndpoint: req.originalUrl,
+        httpMethod: req.method,
+      });
+    } catch { /* audit best-effort */ }
+
+    res.json({
+      userId: id,
+      username: target.username,
+      followupDigestEmail: followupEnabled,
+      healthDropDigestEmail: healthDropEnabled,
+      healthDropThreshold,
+      healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+      overrideDigestEmail: overrideDigestEnabled,
+      alertDigestEmail: alertDigestEnabled,
+      updatedAt:
+        rawUpdatedAt == null
+          ? null
+          : rawUpdatedAt instanceof Date
+            ? rawUpdatedAt.toISOString()
+            : new Date(rawUpdatedAt).toISOString(),
+    });
+  } catch (err) { dbError(res, err); }
+});
+
 router.get("/admin/roles", ...auth, (_req, res) => {
   res.json(ROLES.map(r => ({ value: r, label: r.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()), permissions: ROLE_PERMISSIONS[r] })));
 });

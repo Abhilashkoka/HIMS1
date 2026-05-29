@@ -324,14 +324,18 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
     // settings still gets a clean read.
     await ensureHealthDropPrefsColumns();
     const r = await db.execute(sql`
-      SELECT followup_digest_email,
-             health_drop_digest_email,
-             health_drop_threshold,
-             override_digest_email,
-             alert_digest_email,
-             updated_at
-        FROM user_notification_prefs
-       WHERE user_id = ${req.user.userId}
+      SELECT p.followup_digest_email,
+             p.health_drop_digest_email,
+             p.health_drop_threshold,
+             p.override_digest_email,
+             p.alert_digest_email,
+             p.updated_at,
+             p.updated_by,
+             u.username  AS updated_by_username,
+             u.full_name AS updated_by_full_name
+        FROM user_notification_prefs p
+        LEFT JOIN auth_users u ON u.id = p.updated_by
+       WHERE p.user_id = ${req.user.userId}
        LIMIT 1
     `);
     const row = r.rows[0] as {
@@ -341,9 +345,13 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       override_digest_email?: boolean;
       alert_digest_email?: boolean;
       updated_at?: string | Date | null;
+      updated_by?: number | null;
+      updated_by_username?: string | null;
+      updated_by_full_name?: string | null;
     } | undefined;
     const rawThreshold = row?.health_drop_threshold;
     const rawUpdatedAt = row?.updated_at;
+    const updatedById = row?.updated_by == null ? null : Number(row.updated_by);
     res.json({
       followupDigestEmail: row ? row.followup_digest_email !== false : true,
       healthDropDigestEmail: row ? row.health_drop_digest_email !== false : true,
@@ -358,6 +366,15 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
           : rawUpdatedAt instanceof Date
             ? rawUpdatedAt.toISOString()
             : new Date(rawUpdatedAt).toISOString(),
+      updatedBy:
+        updatedById == null
+          ? null
+          : {
+              userId: updatedById,
+              username: row?.updated_by_username ?? null,
+              fullName: row?.updated_by_full_name ?? null,
+              isSelf: updatedById === req.user.userId,
+            },
     });
   } catch (err) {
     console.error(err);
@@ -452,17 +469,18 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       INSERT INTO user_notification_prefs
         (user_id, followup_digest_email, health_drop_digest_email,
          health_drop_threshold, override_digest_email, alert_digest_email,
-         updated_at)
+         updated_at, updated_by)
       VALUES (${req.user.userId}, ${followupEnabled}, ${healthDropEnabled},
               ${healthDropThreshold}, ${overrideDigestEnabled},
-              ${alertDigestEnabled}, NOW())
+              ${alertDigestEnabled}, NOW(), ${req.user.userId})
       ON CONFLICT (user_id) DO UPDATE
          SET followup_digest_email = EXCLUDED.followup_digest_email,
              health_drop_digest_email = EXCLUDED.health_drop_digest_email,
              health_drop_threshold = EXCLUDED.health_drop_threshold,
              override_digest_email = EXCLUDED.override_digest_email,
              alert_digest_email = EXCLUDED.alert_digest_email,
-             updated_at = NOW()
+             updated_at = NOW(),
+             updated_by = EXCLUDED.updated_by
       RETURNING updated_at
     `);
     const upsertedRow = upserted.rows[0] as

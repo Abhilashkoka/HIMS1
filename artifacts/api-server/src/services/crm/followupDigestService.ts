@@ -158,6 +158,16 @@ export function ensureNotificationPrefsTable(): Promise<void> {
           ADD COLUMN IF NOT EXISTS override_digest_email BOOLEAN NOT NULL DEFAULT TRUE,
           ADD COLUMN IF NOT EXISTS alert_digest_email    BOOLEAN NOT NULL DEFAULT TRUE
       `);
+      // Task #713: track who last changed each row so a user can see
+      // when an admin flipped a preference on their behalf. Nullable
+      // because legacy rows have no actor on record; self-edits write
+      // the user's own id so the GET response can render
+      // "Changed by you" vs "Changed by <admin>".
+      await db.execute(sql`
+        ALTER TABLE user_notification_prefs
+          ADD COLUMN IF NOT EXISTS updated_by INTEGER
+            REFERENCES auth_users(id) ON DELETE SET NULL
+      `);
     })().catch(err => {
       prefsTableReady = null;
       throw err;

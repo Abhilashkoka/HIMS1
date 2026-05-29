@@ -411,4 +411,12 @@ export const userNotificationPrefsTable = pgTable("user_notification_prefs", {
    */
   alertDigestEmail: boolean("alert_digest_email").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * Task #713: id of the actor who last wrote this row. Nullable
+   * because legacy rows pre-date the column. Self-edits write the
+   * user's own id; admin edits via
+   * `PATCH /admin/users/:id/notification-prefs` write the admin's id
+   * so the affected user can see who flipped their preference.
+   */
+  updatedBy: integer("updated_by").references(() => authUsersTable.id, { onDelete: "set null" }),
 });

@@ -45,6 +45,13 @@ const SettingsModuleToggles = lazy(() => import("./SettingsModuleToggles"));
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+interface NotificationPrefsUpdatedBy {
+  userId: number;
+  username: string | null;
+  fullName: string | null;
+  isSelf: boolean;
+}
+
 interface NotificationPrefs {
   followupDigestEmail: boolean;
   healthDropDigestEmail: boolean;
@@ -53,6 +60,7 @@ interface NotificationPrefs {
   overrideDigestEmail: boolean;
   alertDigestEmail: boolean;
   updatedAt: string | null;
+  updatedBy: NotificationPrefsUpdatedBy | null;
 }
 
 function MyNotificationPreferences() {
@@ -82,6 +90,7 @@ function MyNotificationPreferences() {
               overrideDigestEmail: true,
               alertDigestEmail: true,
               updatedAt: null,
+              updatedBy: null,
             });
           }
           return;
@@ -100,6 +109,7 @@ function MyNotificationPreferences() {
             overrideDigestEmail: data.overrideDigestEmail !== false,
             alertDigestEmail: data.alertDigestEmail !== false,
             updatedAt: data.updatedAt ?? null,
+            updatedBy: data.updatedBy ?? null,
           };
           setPrefs(next);
           setThresholdInput(
@@ -118,6 +128,7 @@ function MyNotificationPreferences() {
             overrideDigestEmail: true,
             alertDigestEmail: true,
             updatedAt: null,
+            updatedBy: null,
           });
         }
       }
@@ -147,6 +158,7 @@ function MyNotificationPreferences() {
       overrideDigestEmail: data.overrideDigestEmail !== false,
       alertDigestEmail: data.alertDigestEmail !== false,
       updatedAt: data.updatedAt ?? null,
+      updatedBy: data.updatedBy ?? null,
     };
   };
 
@@ -330,7 +342,13 @@ function MyNotificationPreferences() {
             className="text-xs text-muted-foreground mt-1.5"
             data-testid="text-followup-digest-last-changed"
           >
-            Last changed:{" "}
+            Last changed{" "}
+            {prefs.updatedBy && !prefs.updatedBy.isSelf
+              ? `by ${prefs.updatedBy.fullName || prefs.updatedBy.username || `user #${prefs.updatedBy.userId}`} `
+              : prefs.updatedBy && prefs.updatedBy.isSelf
+                ? "by you "
+                : ""}
+            on{" "}
             {new Date(prefs.updatedAt).toLocaleString(undefined, {
               dateStyle: "medium",
               timeStyle: "short",

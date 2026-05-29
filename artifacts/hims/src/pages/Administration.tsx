@@ -1099,6 +1099,135 @@ function BranchesTab() {
   );
 }
 
+interface AdminNotificationPrefs {
+  followupDigestEmail: boolean;
+  healthDropDigestEmail: boolean;
+  healthDropThreshold: number | null;
+  healthDropThresholdDefault: number;
+  overrideDigestEmail: boolean;
+  alertDigestEmail: boolean;
+  updatedAt: string | null;
+  updatedBy: { userId: number; username: string | null; fullName: string | null } | null;
+}
+
+function AdminUserNotificationPrefs({ userId, username }: { userId: number; username: string }) {
+  const { toast } = useToast();
+  const [prefs, setPrefs] = useState<AdminNotificationPrefs | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [savingFollowup, setSavingFollowup] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPrefs(null);
+    setLoadError(null);
+    (async () => {
+      try {
+        const r = await authFetch(`${API}/admin/users/${userId}/notification-prefs`);
+        if (!r.ok) {
+          if (!cancelled) setLoadError(r.status === 403 ? "Not allowed" : "Failed to load");
+          return;
+        }
+        const data = (await r.json()) as Partial<AdminNotificationPrefs>;
+        if (!cancelled) {
+          setPrefs({
+            followupDigestEmail: data.followupDigestEmail !== false,
+            healthDropDigestEmail: data.healthDropDigestEmail !== false,
+            healthDropThreshold:
+              data.healthDropThreshold == null ? null : Number(data.healthDropThreshold),
+            healthDropThresholdDefault: data.healthDropThresholdDefault ?? 5,
+            overrideDigestEmail: data.overrideDigestEmail !== false,
+            alertDigestEmail: data.alertDigestEmail !== false,
+            updatedAt: data.updatedAt ?? null,
+            updatedBy: data.updatedBy ?? null,
+          });
+        }
+      } catch {
+        if (!cancelled) setLoadError("Failed to load");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  const onFollowupChange = async (next: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    setPrefs({ ...prefs, followupDigestEmail: next });
+    setSavingFollowup(true);
+    try {
+      const r = await authFetch(`${API}/admin/users/${userId}/notification-prefs`, {
+        method: "PATCH",
+        body: JSON.stringify({ followupDigestEmail: next }),
+      });
+      if (!r.ok) throw new Error("save failed");
+      const data = (await r.json()) as Partial<AdminNotificationPrefs>;
+      // Refetch so the "Last changed by …" line reflects the new
+      // actor (the PATCH response doesn't include updatedBy).
+      let refreshedUpdatedBy = prev.updatedBy;
+      try {
+        const back = await authFetch(`${API}/admin/users/${userId}/notification-prefs`);
+        if (back.ok) {
+          const refreshed = (await back.json()) as Partial<AdminNotificationPrefs>;
+          refreshedUpdatedBy = refreshed.updatedBy ?? null;
+        }
+      } catch { /* keep previous */ }
+      setPrefs({
+        ...prev,
+        followupDigestEmail: data.followupDigestEmail !== false,
+        updatedAt: data.updatedAt ?? prev.updatedAt,
+        updatedBy: refreshedUpdatedBy,
+      });
+      toast({
+        title: "Saved",
+        description: next
+          ? `${username} will receive the daily follow-up email digest.`
+          : `${username} will no longer receive the daily follow-up email digest.`,
+      });
+    } catch {
+      setPrefs(prev);
+      toast({ title: "Error", description: "Failed to save preference.", variant: "destructive" });
+    } finally {
+      setSavingFollowup(false);
+    }
+  };
+
+  return (
+    <div className="border-t pt-3 mt-1" data-testid="admin-user-notification-prefs">
+      <p className="text-sm font-medium mb-2">Notification Preferences</p>
+      {loadError ? (
+        <p className="text-xs text-muted-foreground">{loadError}</p>
+      ) : (
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex-1">
+            <p className="text-sm">Daily Follow-up Email Digest</p>
+            <p className="text-xs text-muted-foreground">
+              Mute or restore this user's daily follow-up email digest. Mirrors the
+              toggle they see in Settings → Notifications.
+            </p>
+            {prefs?.updatedBy && (
+              <p
+                className="text-xs text-muted-foreground mt-1"
+                data-testid="text-admin-followup-last-changed"
+              >
+                Last changed by{" "}
+                {prefs.updatedBy.fullName || prefs.updatedBy.username || `user #${prefs.updatedBy.userId}`}
+                {prefs.updatedAt
+                  ? ` on ${new Date(prefs.updatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
+                  : ""}
+              </p>
+            )}
+          </div>
+          <Switch
+            checked={prefs?.followupDigestEmail ?? true}
+            disabled={prefs === null || savingFollowup}
+            onCheckedChange={onFollowupChange}
+            data-testid="switch-admin-followup-digest-email"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function UsersTab() {
   const { data: users = [], isLoading } = useFetch<any[]>(["admin-users"], "/admin/users");
   const { data: branches = [] } = useFetch<any[]>(["admin-branches"], "/admin/branches");
@@ -1280,6 +1409,9 @@ function UsersTab() {
                 <Switch checked={form.isActive ?? true} onCheckedChange={v => upd("isActive", v)} />
                 <Label className="text-sm">{form.isActive ? "Active" : "Inactive"}</Label>
               </div>
+            )}
+            {editing && (
+              <AdminUserNotificationPrefs userId={editing.id} username={editing.username} />
             )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
