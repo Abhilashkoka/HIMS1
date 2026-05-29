@@ -49,6 +49,15 @@ import {
   listFollowupDigestLogByUser,
   runFollowupDigest,
 } from "../services/crm/followupDigestService";
+import {
+  DEFAULT_DROP_THRESHOLD,
+  ensureHealthDropPrefsColumns,
+  isoWeekId,
+  loadHealthDropOptOuts,
+  loadHealthDropPayloads,
+  loadHealthDropThresholds,
+  renderHealthDropDigest,
+} from "../services/crm/healthDropDigestService";
 import { isEmailConfigured } from "../services/email";
 import {
   getOrgAlertSettings,
@@ -874,6 +883,102 @@ router.get(
       res
         .status(500)
         .json({ error: "Failed to load last cleanup audit row" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/admin/health-drop-digest/preview
+ *
+ * Dry-run preview of the weekly health-drop digest. Returns the same
+ * per-CSM payloads `runHealthDropDigest` would build right now, without
+ * sending any email and without writing the per-week idempotency row in
+ * `crm_health_drop_digest_log`. Lets ops/CSM leads sanity-check the
+ * upcoming Monday digest mid-week and catch threshold misconfigurations
+ * or schema drift before recipients see them.
+ *
+ * Gated to the same `org_admin` / `super_admin` roles as the other
+ * customer-success admin endpoints. Tenant-scoped: payloads from other
+ * orgs are filtered out so an admin in tenant A cannot probe tenant B's
+ * roster from this route. The org-level email-disabled toggle and
+ * per-user opt-out are surfaced as `wouldSkip` flags on each payload
+ * rather than dropping the entry — that way the preview shows the
+ * *real* reason a CSM will or won't receive the digest this week.
+ */
+router.get(
+  "/crm/admin/health-drop-digest/preview",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+    try {
+      await ensureHealthDropPrefsColumns();
+
+      // Mirror runHealthDropDigest's owner discovery so the preview
+      // operates on the exact same candidate set as Monday's run.
+      const ownerRows = await db.execute(sql`
+        SELECT DISTINCT assigned_to AS owner_id
+          FROM crm_accounts
+         WHERE deleted_at IS NULL
+           AND assigned_to IS NOT NULL
+      `);
+      const ownerIds = (ownerRows.rows as Array<{ owner_id: number }>).map(
+        (r) => Number(r.owner_id),
+      );
+      const thresholds = await loadHealthDropThresholds(ownerIds);
+      const optedOut = await loadHealthDropOptOuts(ownerIds);
+
+      const now = new Date();
+      const allPayloads = await loadHealthDropPayloads(
+        thresholds,
+        DEFAULT_DROP_THRESHOLD,
+        { now },
+      );
+
+      // Tenant filter: payloads carry orgId from the underlying account
+      // row; restrict to the caller's org so admins never see other
+      // tenants' rosters here.
+      const scoped = allPayloads.filter((p) => p.orgId === orgId);
+
+      const emailConfigured = isEmailConfigured();
+      const previewPayloads = scoped.map((p) => {
+        const rendered = renderHealthDropDigest(p);
+        const reasons: string[] = [];
+        if (!emailConfigured) reasons.push("email_not_configured");
+        if (optedOut.has(p.userId)) reasons.push("user_opted_out");
+        if (!p.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
+          reasons.push("no_email");
+        }
+        return {
+          userId: p.userId,
+          email: p.email,
+          fullName: p.fullName,
+          orgId: p.orgId,
+          thresholdPts: p.thresholdPts,
+          accountCount: p.accounts.length,
+          accounts: p.accounts,
+          subject: rendered.subject,
+          wouldSend: reasons.length === 0,
+          wouldSkipReasons: reasons,
+        };
+      });
+
+      res.json({
+        digestWeek: isoWeekId(now),
+        generatedAt: now.toISOString(),
+        defaultThresholdPts: DEFAULT_DROP_THRESHOLD,
+        emailConfigured,
+        eligibleOwnerCount: scoped.length,
+        payloads: previewPayloads,
+      });
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM Health-Drop Digest] preview failed",
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to build health-drop digest preview" });
     }
   },
 );
