@@ -656,6 +656,30 @@ function CustomerHealthTable() {
   // since the filtered/sorted set has its own pagination.
   const onMinDropChange = (value: number | null) =>
     updateUrl({ minDrop: value, page: 1 });
+  // Task #715 — when a CSM lands on a deep-link several filters deep,
+  // a one-click reset clears every persisted query key (`q`, `risk`,
+  // `grade`, `sort`, `order`, `minDrop`, `page`) and snaps the table
+  // back to the default view. Hidden when nothing is filtered so the
+  // toolbar stays uncluttered.
+  const hasActiveFilters =
+    search !== "" ||
+    risk !== "any" ||
+    grade !== "any" ||
+    sortByDrop ||
+    dropOrder !== "desc" ||
+    minDrop !== null ||
+    page !== 1;
+  const onResetFilters = () => {
+    updateUrl({
+      search: "",
+      risk: "any",
+      grade: "any",
+      sortByDrop: false,
+      dropOrder: "desc",
+      minDrop: null,
+      page: 1,
+    });
+  };
   const onBiggestDropToggle = () => {
     // Three-state cycle: off → desc (biggest drops first) → asc
     // (smallest drops first) → off. Keeps the header click both
@@ -866,6 +890,18 @@ function CustomerHealthTable() {
               <Download className="mr-1.5 h-3.5 w-3.5" />
               {exporting ? "Exporting…" : "Download CSV"}
             </Button>
+            {hasActiveFilters && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onResetFilters}
+                data-testid="button-reset-health-filters"
+                title="Clear search, filters, and sort and return to the default view"
+              >
+                <X className="mr-1.5 h-3.5 w-3.5" />
+                Reset filters
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
