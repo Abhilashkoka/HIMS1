@@ -86,6 +86,17 @@ import {
   actorFromRequest,
   getLastHealthRecomputeRunsCleanup,
 } from "../lib/crm-health-audit";
+import {
+  listSavedViews as listCustomerHealthSavedViews,
+  createSavedView as createCustomerHealthSavedView,
+  updateSavedView as updateCustomerHealthSavedView,
+  deleteSavedView as deleteCustomerHealthSavedView,
+  SavedViewValidationError,
+  SavedViewLimitError,
+  SavedViewNameConflictError,
+  SavedViewNotFoundError,
+  SAVED_VIEW_LIMITS,
+} from "../services/crm/customerHealthSavedViews";
 
 const router: IRouter = Router();
 
@@ -1861,6 +1872,155 @@ router.get("/crm/customer-health.csv", async (req, res) => {
     `attachment; filename="customer-health-${stamp}.csv"`,
   );
   res.send(csv);
+});
+
+// ---------------------------------------------------------------------------
+// Customer Health saved views (Task #718)
+//
+// Per-user named filter views for the Customer Health page. The "Saved
+// views" dropdown next to Refresh / Download CSV uses these to turn a
+// 4-click weekly QBR export into a 1-click reapply. Each view stores
+// the raw filter query-string (search + risk + grade + sort + minDrop)
+// captured by `buildHealthCsvQuery` on the client, so applying a view
+// is just "push this `?…` into the URL" and the existing Download CSV
+// button aims at the same filtered set automatically.
+// ---------------------------------------------------------------------------
+
+function handleSavedViewError(err: unknown, res: Response): boolean {
+  if (err instanceof SavedViewValidationError) {
+    res.status(400).json({
+      error: err.reason,
+      fields: { [err.field]: err.reason },
+    });
+    return true;
+  }
+  if (err instanceof SavedViewLimitError) {
+    res.status(400).json({
+      error: err.message,
+      code: "saved_view_limit",
+    });
+    return true;
+  }
+  if (err instanceof SavedViewNameConflictError) {
+    res.status(409).json({
+      error: err.message,
+      code: "saved_view_name_conflict",
+      fields: { name: err.message },
+    });
+    return true;
+  }
+  if (err instanceof SavedViewNotFoundError) {
+    res.status(404).json({ error: err.message });
+    return true;
+  }
+  return false;
+}
+
+router.get("/crm/customer-health/saved-views", async (req, res) => {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  try {
+    const rows = await listCustomerHealthSavedViews(orgId, userId);
+    res.json({ rows, limits: SAVED_VIEW_LIMITS });
+  } catch (err) {
+    logger.error({ err, orgId, userId }, "[CRM SavedViews] list failed");
+    res.status(500).json({ error: "Failed to load saved views" });
+  }
+});
+
+router.post("/crm/customer-health/saved-views", async (req, res) => {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const body = (req.body ?? {}) as { name?: unknown; filterQuery?: unknown };
+  try {
+    const view = await createCustomerHealthSavedView({
+      orgId,
+      userId,
+      name: body.name,
+      filterQuery: body.filterQuery,
+    });
+    res.status(201).json({ view });
+  } catch (err) {
+    if (handleSavedViewError(err, res)) return;
+    logger.error({ err, orgId, userId }, "[CRM SavedViews] create failed");
+    res.status(500).json({ error: "Failed to save view" });
+  }
+});
+
+router.patch("/crm/customer-health/saved-views/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: "Invalid view id" });
+    return;
+  }
+  const body = (req.body ?? {}) as { name?: unknown; filterQuery?: unknown };
+  try {
+    const view = await updateCustomerHealthSavedView({
+      orgId,
+      userId,
+      id: Math.floor(id),
+      name: body.name,
+      filterQuery: body.filterQuery,
+    });
+    res.json({ view });
+  } catch (err) {
+    if (handleSavedViewError(err, res)) return;
+    logger.error(
+      { err, orgId, userId, id },
+      "[CRM SavedViews] update failed",
+    );
+    res.status(500).json({ error: "Failed to update saved view" });
+  }
+});
+
+router.delete("/crm/customer-health/saved-views/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: "Invalid view id" });
+    return;
+  }
+  try {
+    const removed = await deleteCustomerHealthSavedView({
+      orgId,
+      userId,
+      id: Math.floor(id),
+    });
+    if (!removed) {
+      res.status(404).json({ error: "Saved view not found." });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    logger.error(
+      { err, orgId, userId, id },
+      "[CRM SavedViews] delete failed",
+    );
+    res.status(500).json({ error: "Failed to delete saved view" });
+  }
 });
 
 /**

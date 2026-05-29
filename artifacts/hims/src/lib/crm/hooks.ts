@@ -17,6 +17,7 @@ import {
   campaignsApi,
   contactsApi,
   customerHealthApi,
+  customerHealthSavedViewsApi,
   dealsApi,
   leadsApi,
   onboardingApi,
@@ -38,6 +39,8 @@ import {
   type CrmCampaignRecipient,
   type CrmContact,
   type CrmCustomerHealthRow,
+  type CrmCustomerHealthSavedView,
+  type CrmCustomerHealthSavedViewLimits,
   type CrmDeal,
   type CrmFollowupTask,
   type CrmLead,
@@ -112,6 +115,8 @@ const k = {
   healthAlertSettings: () => ["crm", "health", "alert-settings"] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
+  customerHealthSavedViews: () =>
+    ["crm", "customer-health", "saved-views"] as const,
 };
 
 /**
@@ -1081,6 +1086,83 @@ export function useCustomerHealth(
     queryFn: () => customerHealthApi.list(params),
     /** Snapshots may not yet exist on a fresh org — fail soft. */
     retry: false,
+  });
+}
+
+/**
+ * Per-user named filter views for the Customer Health page (Task #718).
+ * Returns the user's saved views plus the server-enforced limits so the
+ * UI can disable the "Save" button at the cap. The list is sorted by
+ * name; pages can render it verbatim.
+ */
+export function useCustomerHealthSavedViews() {
+  return useQuery<{
+    rows: CrmCustomerHealthSavedView[];
+    limits: CrmCustomerHealthSavedViewLimits;
+  }>({
+    queryKey: k.customerHealthSavedViews(),
+    queryFn: () => customerHealthSavedViewsApi.list(),
+    /** Fresh users have no rows — never raise a toast. */
+    retry: false,
+  });
+}
+
+export function useCreateCustomerHealthSavedView(
+  opts?: UseMutationOptions<
+    { view: CrmCustomerHealthSavedView },
+    ApiError,
+    { name: string; filterQuery: string }
+  >,
+) {
+  const qc = useQueryClient();
+  return useMutation<
+    { view: CrmCustomerHealthSavedView },
+    ApiError,
+    { name: string; filterQuery: string }
+  >({
+    mutationFn: (body) => customerHealthSavedViewsApi.create(body),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: k.customerHealthSavedViews() });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
+  });
+}
+
+export function useUpdateCustomerHealthSavedView(
+  opts?: UseMutationOptions<
+    { view: CrmCustomerHealthSavedView },
+    ApiError,
+    { id: number; name?: string; filterQuery?: string }
+  >,
+) {
+  const qc = useQueryClient();
+  return useMutation<
+    { view: CrmCustomerHealthSavedView },
+    ApiError,
+    { id: number; name?: string; filterQuery?: string }
+  >({
+    mutationFn: ({ id, ...body }) =>
+      customerHealthSavedViewsApi.update(id, body),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: k.customerHealthSavedViews() });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
+  });
+}
+
+export function useDeleteCustomerHealthSavedView(
+  opts?: UseMutationOptions<{ ok: true }, ApiError, { id: number }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<{ ok: true }, ApiError, { id: number }>({
+    mutationFn: ({ id }) => customerHealthSavedViewsApi.remove(id),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: k.customerHealthSavedViews() });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
   });
 }
 

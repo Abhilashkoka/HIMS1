@@ -9,3 +9,4 @@ export * from "./onboarding";
 export * from "./account-management";
 export * from "./partners";
 export * from "./support";
+export * from "./customer-health-saved-views";

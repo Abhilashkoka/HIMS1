@@ -956,6 +956,50 @@ export const customerHealthApi = {
     get<Paginated<CrmCustomerHealthRow>>("/customer-health", params),
 };
 
+/**
+ * Per-user named filter view for the Customer Health page (Task #718).
+ * `filterQuery` is the raw URL query-string body (no leading `?`)
+ * captured from the page's filter URL state.
+ */
+export interface CrmCustomerHealthSavedView {
+  id: number;
+  name: string;
+  filterQuery: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrmCustomerHealthSavedViewLimits {
+  maxNameLen: number;
+  maxQueryLen: number;
+  maxPerUser: number;
+}
+
+export const customerHealthSavedViewsApi = {
+  list: () =>
+    get<{
+      rows: CrmCustomerHealthSavedView[];
+      limits: CrmCustomerHealthSavedViewLimits;
+    }>("/customer-health/saved-views"),
+  create: (body: { name: string; filterQuery: string }) =>
+    post<{ view: CrmCustomerHealthSavedView }>(
+      "/customer-health/saved-views",
+      body,
+    ),
+  update: async (
+    id: number,
+    body: { name?: string; filterQuery?: string },
+  ) =>
+    parse<{ view: CrmCustomerHealthSavedView }>(
+      await authFetch(`${BASE}/customer-health/saved-views/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }),
+    ),
+  remove: (id: number) =>
+    del<{ ok: true }>(`/customer-health/saved-views/${id}`),
+};
+
 export const tasksApi = {
   myFollowups: (params?: Record<string, unknown>) =>
     get<Paginated<CrmFollowupTask>>("/tasks/my-followups", params),

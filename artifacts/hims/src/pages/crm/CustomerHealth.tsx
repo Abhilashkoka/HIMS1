@@ -45,10 +45,15 @@ import {
   ArrowUpDown,
   CheckCircle2,
   ChevronDown,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
   Download,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Trash2,
   HeartPulse,
   Minus,
   RefreshCw,
@@ -71,6 +76,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Table,
   TableBody,
   TableCell,
@@ -82,10 +103,18 @@ import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import {
   useCompleteTask,
+  useCreateCustomerHealthSavedView,
   useCustomerHealth,
+  useCustomerHealthSavedViews,
+  useDeleteCustomerHealthSavedView,
   useMyFollowups,
+  useUpdateCustomerHealthSavedView,
 } from "@/lib/crm/hooks";
-import type { CrmCustomerHealthRow, CrmFollowupTask } from "@/lib/crm/api";
+import type {
+  CrmCustomerHealthRow,
+  CrmCustomerHealthSavedView,
+  CrmFollowupTask,
+} from "@/lib/crm/api";
 import {
   EmptyState,
   ErrorState,
@@ -802,6 +831,26 @@ function CustomerHealthTable() {
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <SavedViewsMenu
+              currentFilterQuery={buildHealthCsvQuery({
+                search,
+                risk,
+                grade,
+                sortByDrop,
+                dropOrder,
+                minDrop,
+              })}
+              onApply={(qs) => {
+                // `qs` is the raw query-body (no leading "?") captured
+                // when the view was saved. Push it verbatim into the URL
+                // so the existing URL → state derivation re-applies the
+                // filters and the Download CSV button automatically aims
+                // at the same filtered set.
+                navigate(qs ? `${pathname}?${qs}` : pathname, {
+                  replace: false,
+                });
+              }}
+            />
             <Button
               variant="outline"
               size="sm"
@@ -1778,5 +1827,349 @@ function Sparkline({
       <path d={path} fill="none" strokeWidth={1.5} className={stroke} />
       <circle cx={lastX} cy={lastY} r={2} className={`${stroke} fill-current`} />
     </svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Saved views menu (Task #718)
+// ---------------------------------------------------------------------------
+
+/**
+ * Dropdown next to Refresh / Download CSV that lets CSMs save the
+ * current filter URL (search + risk + grade + sort + minDrop) as a
+ * named view, then re-apply / rename / delete saved views in one click.
+ *
+ * `currentFilterQuery` is the raw query-string body (no leading "?")
+ * already built by `buildHealthCsvQuery` for the CSV button — sharing
+ * the builder guarantees "save view" and "Download CSV" stay
+ * byte-identical, so what a CSM saved is what their spreadsheet will
+ * contain when they re-apply it next Friday.
+ */
+function SavedViewsMenu({
+  currentFilterQuery,
+  onApply,
+}: {
+  currentFilterQuery: string;
+  onApply: (filterQuery: string) => void;
+}) {
+  const { toast } = useToast();
+  const query = useCustomerHealthSavedViews();
+  const views = query.data?.rows ?? [];
+  const limits = query.data?.limits;
+  const atCap =
+    limits !== undefined && views.length >= limits.maxPerUser;
+
+  // Strip the leading "?" so save / apply round-trips byte-for-byte
+  // through the server (which stores the body only).
+  const currentBody = currentFilterQuery.startsWith("?")
+    ? currentFilterQuery.slice(1)
+    : currentFilterQuery;
+
+  // Editing state: which dialog is open and (for rename/delete) the
+  // view it's targeting. Single piece of state keeps the JSX simple
+  // and prevents two dialogs from racing if the user double-clicks.
+  type EditState =
+    | { kind: "closed" }
+    | { kind: "create" }
+    | { kind: "rename"; view: CrmCustomerHealthSavedView }
+    | { kind: "delete"; view: CrmCustomerHealthSavedView };
+  const [edit, setEdit] = useState<EditState>({ kind: "closed" });
+
+  const create = useCreateCustomerHealthSavedView({
+    onSuccess: ({ view }) => {
+      toast({
+        title: "Saved view created",
+        description: `"${view.name}" will reapply these filters in one click.`,
+      });
+      setEdit({ kind: "closed" });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't save that view",
+        description: apiErrorMessage(err, "Please try again."),
+      });
+    },
+  });
+
+  const rename = useUpdateCustomerHealthSavedView({
+    onSuccess: ({ view }) => {
+      toast({ title: `Renamed to "${view.name}"` });
+      setEdit({ kind: "closed" });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't rename that view",
+        description: apiErrorMessage(err, "Please try again."),
+      });
+    },
+  });
+
+  const remove = useDeleteCustomerHealthSavedView({
+    onSuccess: () => {
+      toast({ title: "Saved view deleted" });
+      setEdit({ kind: "closed" });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't delete that view",
+        description: apiErrorMessage(err, "Please try again."),
+      });
+    },
+  });
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="button-saved-views-menu"
+          >
+            <Bookmark className="mr-1.5 h-3.5 w-3.5" />
+            Saved views
+            {views.length > 0 && (
+              <span
+                className="ml-1.5 rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground"
+                data-testid="saved-views-count"
+              >
+                {views.length}
+              </span>
+            )}
+            <ChevronDown className="ml-1 h-3.5 w-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          className="w-72"
+          data-testid="saved-views-menu"
+        >
+          <DropdownMenuLabel>Saved filter views</DropdownMenuLabel>
+          <DropdownMenuItem
+            onSelect={() => setEdit({ kind: "create" })}
+            disabled={atCap}
+            data-testid="saved-views-save-current"
+          >
+            <Plus className="mr-2 h-3.5 w-3.5" />
+            Save current filters as…
+            {atCap && (
+              <span className="ml-auto text-[10px] text-muted-foreground">
+                limit reached
+              </span>
+            )}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {query.isLoading ? (
+            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+              Loading…
+            </div>
+          ) : views.length === 0 ? (
+            <div
+              className="px-2 py-1.5 text-xs text-muted-foreground"
+              data-testid="saved-views-empty"
+            >
+              No saved views yet. Set up your filters, then click "Save
+              current filters as…" above.
+            </div>
+          ) : (
+            views.map((view) => (
+              <div
+                key={view.id}
+                className="flex items-center gap-1 px-1"
+                data-testid={`saved-view-row-${view.id}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onApply(view.filterQuery)}
+                  className="flex-1 truncate rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus:bg-accent focus:outline-none"
+                  data-testid={`saved-view-apply-${view.id}`}
+                  title={
+                    view.filterQuery
+                      ? `Apply: ?${view.filterQuery}`
+                      : "Apply: (no filters)"
+                  }
+                >
+                  {view.name}
+                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      aria-label={`More actions for ${view.name}`}
+                      data-testid={`saved-view-actions-${view.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setEdit({ kind: "rename", view })
+                      }
+                      data-testid={`saved-view-rename-${view.id}`}
+                    >
+                      <Pencil className="mr-2 h-3.5 w-3.5" />
+                      Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setEdit({ kind: "delete", view })
+                      }
+                      className="text-rose-600 focus:text-rose-700"
+                      data-testid={`saved-view-delete-${view.id}`}
+                    >
+                      <Trash2 className="mr-2 h-3.5 w-3.5" />
+                      Delete
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            ))
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {edit.kind === "create" && (
+        <SavedViewNameDialog
+          title="Save current filters as a view"
+          description="Name this view so you can reapply the same filters in one click later."
+          submitLabel={create.isPending ? "Saving…" : "Save view"}
+          submitting={create.isPending}
+          maxLen={limits?.maxNameLen ?? 80}
+          onCancel={() => setEdit({ kind: "closed" })}
+          onSubmit={(name) =>
+            create.mutate({ name, filterQuery: currentBody })
+          }
+          testId="dialog-save-view"
+        />
+      )}
+      {edit.kind === "rename" && (
+        <SavedViewNameDialog
+          title="Rename saved view"
+          description={`Change the name of "${edit.view.name}".`}
+          submitLabel={rename.isPending ? "Saving…" : "Rename"}
+          submitting={rename.isPending}
+          initialName={edit.view.name}
+          maxLen={limits?.maxNameLen ?? 80}
+          onCancel={() => setEdit({ kind: "closed" })}
+          onSubmit={(name) =>
+            rename.mutate({ id: edit.view.id, name })
+          }
+          testId="dialog-rename-view"
+        />
+      )}
+      {edit.kind === "delete" && (
+        <Dialog open onOpenChange={(o) => !o && setEdit({ kind: "closed" })}>
+          <DialogContent data-testid="dialog-delete-view">
+            <DialogHeader>
+              <DialogTitle>Delete saved view?</DialogTitle>
+              <DialogDescription>
+                "{edit.view.name}" will be removed. This can't be undone.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setEdit({ kind: "closed" })}
+                disabled={remove.isPending}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => remove.mutate({ id: edit.view.id })}
+                disabled={remove.isPending}
+                data-testid="button-confirm-delete-view"
+              >
+                {remove.isPending ? "Deleting…" : "Delete view"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/**
+ * Shared name-only dialog for "Save current as…" and "Rename". Keeping
+ * the two flows in one component prevents the create and rename forms
+ * from drifting on validation/UX (trim, max length, submit on Enter).
+ */
+function SavedViewNameDialog({
+  title,
+  description,
+  submitLabel,
+  submitting,
+  initialName,
+  maxLen,
+  onCancel,
+  onSubmit,
+  testId,
+}: {
+  title: string;
+  description: string;
+  submitLabel: string;
+  submitting: boolean;
+  initialName?: string;
+  maxLen: number;
+  onCancel: () => void;
+  onSubmit: (name: string) => void;
+  testId: string;
+}) {
+  const [name, setName] = useState(initialName ?? "");
+  const trimmed = name.trim();
+  const canSubmit =
+    !submitting && trimmed.length > 0 && trimmed.length <= maxLen;
+  return (
+    <Dialog open onOpenChange={(o) => !o && !submitting && onCancel()}>
+      <DialogContent data-testid={testId}>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (canSubmit) onSubmit(trimmed);
+          }}
+        >
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. QBR — High risk B/C"
+            maxLength={maxLen}
+            autoFocus
+            data-testid="input-saved-view-name"
+          />
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {trimmed.length}/{maxLen}
+          </p>
+          <DialogFooter className="mt-4">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onCancel}
+              disabled={submitting}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={!canSubmit}
+              data-testid="button-submit-saved-view"
+            >
+              {submitLabel}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
