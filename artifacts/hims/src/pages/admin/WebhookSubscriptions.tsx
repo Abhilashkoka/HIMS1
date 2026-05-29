@@ -16209,7 +16209,7 @@ export default function WebhookSubscriptions() {
                     className="text-2xl font-semibold tabular-nums"
                     data-testid="text-filter-rescue-total"
                   >
-                    {filterRescueRetentionQuery.data.totalEvents.toLocaleString()}
+                    {(filterRescueRetentionQuery.data.totalEvents ?? 0).toLocaleString()}
                   </div>
                   <div className="text-xs text-muted-foreground">
                     rows in this org
@@ -16264,7 +16264,7 @@ export default function WebhookSubscriptions() {
                     className="text-2xl font-semibold tabular-nums"
                     data-testid="text-filter-rescue-last-cleared"
                   >
-                    {filterRescueRetentionQuery.data.lastPurgeCleared.toLocaleString()}
+                    {(filterRescueRetentionQuery.data.lastPurgeCleared ?? 0).toLocaleString()}
                   </div>
                   <div className="text-xs text-muted-foreground">
                     rows removed (server-wide)
