@@ -117,6 +117,7 @@ function MyNotificationPreferences() {
             healthDropThresholdDefault: 5,
             overrideDigestEmail: true,
             alertDigestEmail: true,
+            updatedAt: null,
           });
         }
       }
