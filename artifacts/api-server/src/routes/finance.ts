@@ -2665,6 +2665,16 @@ async function postPurchaseInvoiceJournal(
     );
   }
 
+  // Credit the per-supplier outstanding figure by the invoice total so the
+  // suppliers list / AP aging report stay reconciled with the AP GL account
+  // (2101). The vendor-payment flow debits this same column on settlement;
+  // approval is where the liability is first recognised. Kept inside the
+  // caller's transaction so the supplier balance and AP journal move atomically.
+  await client.query(
+    `UPDATE fin_suppliers SET current_outstanding = COALESCE(current_outstanding,0) + $1, updated_at = NOW() WHERE id = $2`,
+    [+total.toFixed(2), invoice.supplier_id],
+  );
+
   return entryId;
 }
 
