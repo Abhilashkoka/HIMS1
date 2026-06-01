@@ -60,6 +60,7 @@ const ORG_ADMIN_ROLE_KEYS = [
 
 let logTableReady: Promise<void> | null = null;
 let settingsTableReady: Promise<void> | null = null;
+let immediateSentTableReady: Promise<void> | null = null;
 
 export interface FinanceOverrideDigestSettings extends DigestSettingsLike {
   enabled: boolean;
@@ -404,6 +405,73 @@ export async function recordImmediateOverrideEmailLog(
       total_amount    = EXCLUDED.total_amount,
       sent_at         = NOW()
   `);
+}
+
+/**
+ * Per-invoice marker recording that an immediate high-value override email
+ * has already been dispatched. Keyed by `invoice_id` (globally unique BIGINT)
+ * so re-approving the same override — e.g. after an edit + re-submit, or any
+ * future code path that re-enters the approval block — does not fire a second
+ * immediate email. Mirrors how the weekly digest de-duplicates per invoice.
+ */
+function ensureImmediateSentTable(): Promise<void> {
+  if (!immediateSentTableReady) {
+    immediateSentTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS finance_override_immediate_sent (
+          invoice_id  BIGINT PRIMARY KEY,
+          org_id      INTEGER,
+          sent_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+    })().catch(err => {
+      immediateSentTableReady = null;
+      throw err;
+    });
+  }
+  return immediateSentTableReady;
+}
+
+/**
+ * Atomically claim the "immediate email sent" marker for an invoice. Returns
+ * `true` only for the caller that won the race to insert the marker; any
+ * concurrent or later approval gets `false` and must skip sending. The
+ * INSERT … ON CONFLICT DO NOTHING is the single source of truth so two
+ * simultaneous approvals can never both fire the email.
+ */
+async function claimImmediateOverrideSent(
+  invoiceId: number,
+  orgId: number | null,
+): Promise<boolean> {
+  await ensureImmediateSentTable();
+  const r = await pool.query(
+    `INSERT INTO finance_override_immediate_sent (invoice_id, org_id)
+     VALUES ($1, $2)
+     ON CONFLICT (invoice_id) DO NOTHING
+     RETURNING invoice_id`,
+    [invoiceId, orgId],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * Release a previously claimed marker so a future approval can retry. Used
+ * only when the actual send fails *after* we claimed — otherwise a transient
+ * SMTP failure would permanently suppress the immediate email for that
+ * invoice. Best-effort: a failure here is logged and swallowed.
+ */
+async function releaseImmediateOverrideSent(invoiceId: number): Promise<void> {
+  try {
+    await pool.query(
+      `DELETE FROM finance_override_immediate_sent WHERE invoice_id = $1`,
+      [invoiceId],
+    );
+  } catch (e) {
+    console.error(
+      "[Finance Override Immediate] Failed to release dedup marker:",
+      e,
+    );
+  }
 }
 
 interface BranchRow {
@@ -1595,6 +1663,7 @@ export interface ImmediateOverrideResult {
     | "skipped_no_recipients"
     | "skipped_user_opted_out"
     | "skipped_no_branch"
+    | "skipped_already_sent"
     | "send_failed";
   threshold: number;
   recipientCount: number;
@@ -1779,15 +1848,34 @@ export async function sendImmediateOverrideEmail(
     }
     return done({ status: "skipped_no_recipients", threshold, recipientCount: 0 });
   }
+  // De-dup: only the first approval that overrides this invoice fires the
+  // immediate email. Re-approving the same override (edit + re-submit, or any
+  // future code path that re-enters the approval block) finds the marker
+  // already present and skips. The atomic INSERT … ON CONFLICT means two
+  // concurrent approvals can never both claim it, so only one sends.
+  let claimed = false;
+  try {
+    claimed = await claimImmediateOverrideSent(ctx.invoiceId, ctx.orgId);
+  } catch (e) {
+    console.error("[Finance Override Immediate] Failed to claim dedup marker:", e);
+    return { status: "send_failed", threshold, recipientCount: recipients.length };
+  }
+  if (!claimed) {
+    return { status: "skipped_already_sent", threshold, recipientCount: recipients.length };
+  }
   const { subject, text, html } = renderImmediateOverrideEmail(ctx);
   let ok = false;
   try {
     ok = await sendMail({ to: recipients, subject, text, html });
   } catch (e) {
     console.error("[Finance Override Immediate] sendMail threw:", e);
+    // Send genuinely failed — release the marker so a later approval can
+    // retry rather than the invoice being permanently muted.
+    await releaseImmediateOverrideSent(ctx.invoiceId);
     return done({ status: "send_failed", threshold, recipientCount: recipients.length }, recipients);
   }
   if (!ok) {
+    await releaseImmediateOverrideSent(ctx.invoiceId);
     return done({ status: "send_failed", threshold, recipientCount: recipients.length }, recipients);
   }
   return done({ status: "sent", threshold, recipientCount: recipients.length }, recipients);

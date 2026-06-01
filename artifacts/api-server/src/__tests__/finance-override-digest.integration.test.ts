@@ -329,6 +329,28 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
     expect(call.to).toContain("watch@example.com");
     await updateDigestSettings({ extraRecipients: [] });
   });
+
+  it("does not fire a second immediate email when the same override is re-approved", async () => {
+    await updateDigestSettings({ immediateEmailThreshold: 50_000 });
+    // Use a unique invoice id so this test is independent of any marker
+    // left behind by earlier "sent" assertions above.
+    const uniqueInvoiceId = 7_654_321;
+    const ctx = {
+      ...ctxFor(branchAId, orgAId, 200_000),
+      invoiceId: uniqueInvoiceId,
+    };
+
+    sendMailMock.mockClear();
+    const first = await sendImmediateOverrideEmail(ctx);
+    expect(first.status).toBe("sent");
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+
+    // Re-approving the same invoice must NOT send again.
+    sendMailMock.mockClear();
+    const second = await sendImmediateOverrideEmail(ctx);
+    expect(second.status).toBe("skipped_already_sent");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
 });
 
 /**
