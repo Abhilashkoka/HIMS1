@@ -687,3 +687,52 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
     expect(Number(rows[0]!.bytes_held)).toBe(10);
   });
 });
+
+describe("listSubscriptions — retired event annotation (Task #783)", () => {
+  type RetiredRow = {
+    id: number;
+    event_types: string[];
+    retired_events?: { event: string; canonical: string }[];
+  };
+
+  it("flags rows whose event_types intersect RETIRED_EVENT_NAMES", async () => {
+    subs.push({
+      id: 1, org_id: 7, branch_id: null,
+      url: "https://stale.example/hook",
+      event_types: ["billing.posted", "patient.created"],
+    });
+
+    const out = await listSubscriptions(7);
+    const row = (out.rows as RetiredRow[]).find(r => r.id === 1)!;
+    expect(row.retired_events).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+    ]);
+  });
+
+  it("flags multiple retired names on one row with their canonical replacements", async () => {
+    subs.push({
+      id: 2, org_id: 7, branch_id: null,
+      url: "https://stale2.example/hook",
+      event_types: ["billing.posted", "billing.paid"],
+    });
+
+    const out = await listSubscriptions(7);
+    const row = (out.rows as RetiredRow[]).find(r => r.id === 2)!;
+    expect(row.retired_events).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+      { event: "billing.paid", canonical: "bill.paid" },
+    ]);
+  });
+
+  it("omits retired_events on clean rows", async () => {
+    subs.push({
+      id: 3, org_id: 7, branch_id: null,
+      url: "https://clean.example/hook",
+      event_types: ["bill.created", "bill.paid"],
+    });
+
+    const out = await listSubscriptions(7);
+    const row = (out.rows as RetiredRow[]).find(r => r.id === 3)!;
+    expect(row.retired_events).toBeUndefined();
+  });
+});

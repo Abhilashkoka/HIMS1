@@ -1387,8 +1387,28 @@ export async function listSubscriptions(
     filteredTotal = fRow ? Number(fRow.total) || 0 : 0;
   }
 
+  // Annotate each row with any retired event names it still references
+  // (Task #783). The migration script that rewrote `billing.*` rows onto
+  // the canonical `bill.*` names is now a no-op, so a row inserted via a
+  // late backfill could still carry a retired name — the dispatcher
+  // silently won't match it and the partner quietly stops receiving
+  // deliveries. Flagging it on the listing lets the page render a banner
+  // (and a one-click swap to the canonical name) without a per-row client
+  // check. Computed here in JS — `event_types` is already projected, so
+  // no extra DB round trip — and only attached when non-empty so the
+  // common (clean) row stays unchanged.
+  const annotatedRows = (rowsRes as unknown as {
+    rows: Array<{ event_types?: unknown }>;
+  }).rows.map((row) => {
+    const eventTypes = Array.isArray(row.event_types)
+      ? (row.event_types as string[])
+      : [];
+    const retired = collectRetiredEvents(eventTypes);
+    return retired.length > 0 ? { ...row, retired_events: retired } : row;
+  });
+
   return {
-    rows: (rowsRes as unknown as { rows: unknown[] }).rows,
+    rows: annotatedRows as unknown[],
     total,
     filteredTotal,
     limit,

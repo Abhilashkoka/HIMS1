@@ -203,6 +203,13 @@ export interface Subscription {
   // rows). bigint on the wire — coerced via Number() at render time.
   delivery_rows?: number | string | null;
   deliveryRows?: number | string | null;
+  // Retired event names this subscription still references, paired with
+  // the canonical replacement (Task #783). Populated server-side by
+  // listSubscriptions when a row's event_types intersect
+  // RETIRED_EVENT_NAMES — only present on affected rows so the table can
+  // render a per-row banner + one-click swap without a per-row check.
+  retired_events?: { event: string; canonical: string }[];
+  retiredEvents?: { event: string; canonical: string }[];
 }
 
 interface Delivery {
@@ -11427,6 +11434,45 @@ export default function WebhookSubscriptions() {
     });
   }
 
+  // Task #783 — one-click swap of every retired event name on a
+  // subscription to its canonical replacement. Reuses the same PATCH
+  // endpoint as the edit dialog (which fail-closes on retired names), so
+  // the swapped-in list only carries canonical names. We rewrite the
+  // row's existing event_types in place — retired -> canonical — and
+  // de-duplicate so a row already carrying both `billing.posted` and
+  // `bill.created` collapses to a single `bill.created` rather than
+  // sending a duplicate the server would otherwise store verbatim.
+  const swapRetiredEventsMut = useMutation({
+    mutationFn: (sub: Subscription) => {
+      const retired = sub.retired_events ?? sub.retiredEvents ?? [];
+      const canonicalByRetired = new Map(retired.map((r) => [r.event, r.canonical]));
+      const current = sub.event_types ?? sub.eventTypes ?? [];
+      const rewritten: string[] = [];
+      const seen = new Set<string>();
+      for (const e of current) {
+        const next = canonicalByRetired.get(e) ?? e;
+        if (seen.has(next)) continue;
+        seen.add(next);
+        rewritten.push(next);
+      }
+      return jsonFetch<Subscription>(`/public-api/webhooks/${sub.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ eventTypes: rewritten }),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      toast({ title: "Subscription updated to the canonical event name" });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't update the subscription",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   function onClickSaveEdit() {
     if (!editTarget) return;
     const trimmedUrl = editUrl.trim();
@@ -19990,6 +20036,11 @@ export default function WebhookSubscriptions() {
                 <tbody>
                   {subs.map((s) => {
                     const events = s.event_types ?? s.eventTypes ?? [];
+                    // Retired event names this row still references (Task
+                    // #783), flagged server-side by listSubscriptions.
+                    // Only present on affected rows, so an empty array is
+                    // the common (clean) case.
+                    const retiredEvents = s.retired_events ?? s.retiredEvents ?? [];
                     // Transient highlight when a peer admin just touched
                     // this row (Task #323). Cleared automatically by the
                     // setTimeout in the SSE handler so the tint doesn't
@@ -20062,10 +20113,75 @@ export default function WebhookSubscriptions() {
                         </td>
                         <td className="px-4 py-2">
                           <div className="flex flex-wrap gap-1">
-                            {events.map((e) => (
-                              <Badge key={e} variant="outline" className="text-xs">{e}</Badge>
-                            ))}
+                            {events.map((e) => {
+                              const isRetired = retiredEvents.some((r) => r.event === e);
+                              return (
+                                <Badge
+                                  key={e}
+                                  variant="outline"
+                                  className={`text-xs ${
+                                    isRetired
+                                      ? "border-amber-400 text-amber-700 dark:text-amber-300 line-through"
+                                      : ""
+                                  }`}
+                                >
+                                  {e}
+                                </Badge>
+                              );
+                            })}
                           </div>
+                          {retiredEvents.length > 0 ? (
+                            <div
+                              className="mt-2 rounded-md border border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                              role="status"
+                              data-testid={`banner-retired-event-${s.id}`}
+                            >
+                              <div className="flex items-start gap-2">
+                                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                                <div className="space-y-1">
+                                  <p>
+                                    This subscription is registered for a retired event
+                                    name{retiredEvents.length > 1 ? "s" : ""}{" "}
+                                    {retiredEvents.map((r, i) => (
+                                      <span key={r.event}>
+                                        {i > 0 ? ", " : ""}
+                                        <code className="font-mono">{r.event}</code>
+                                      </span>
+                                    ))}
+                                    . Update{" "}
+                                    {retiredEvents.length > 1 ? "them" : "it"} to{" "}
+                                    {retiredEvents.map((r, i) => (
+                                      <span key={r.canonical}>
+                                        {i > 0 ? ", " : ""}
+                                        <code className="font-mono">{r.canonical}</code>
+                                      </span>
+                                    ))}{" "}
+                                    to keep receiving deliveries.
+                                  </p>
+                                  {canEditSubscription(s) ? (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 border-amber-400 text-amber-800 dark:text-amber-200"
+                                      onClick={() => swapRetiredEventsMut.mutate(s)}
+                                      disabled={
+                                        swapRetiredEventsMut.isPending
+                                        && swapRetiredEventsMut.variables?.id === s.id
+                                      }
+                                      data-testid={`button-swap-retired-event-${s.id}`}
+                                    >
+                                      {swapRetiredEventsMut.isPending
+                                        && swapRetiredEventsMut.variables?.id === s.id
+                                        ? "Updating…"
+                                        : retiredEvents.length > 1
+                                          ? "Update to canonical names"
+                                          : `Update to ${retiredEvents[0]!.canonical}`}
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+                          ) : null}
                         </td>
                         <td
                           className="px-4 py-2 text-right whitespace-nowrap font-mono text-xs"
