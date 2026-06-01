@@ -14,6 +14,7 @@ vi.mock("../services/email", () => ({
 
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import jwt from "jsonwebtoken";
 import {
   collectBranchOverrides,
   getFinanceLeadEmails,
@@ -21,11 +22,13 @@ import {
   sendImmediateOverrideEmail,
   getFinanceOverrideDigestSettings,
   updateFinanceOverrideDigestSettings,
+  tickFinanceOverrideDigest,
 } from "../services/finance-override-digest";
 import {
   getDigestSettings,
   updateDigestSettings,
 } from "../services/admin-alert-digest";
+import { hasPermission } from "../services/rbac/engine";
 
 /**
  * Multi-org isolation guarantees for the weekly override digest.
@@ -259,13 +262,22 @@ describe("finance override digest configurable extra recipients", () => {
 
 describe("sendImmediateOverrideEmail threshold gating", () => {
   let originalThreshold = 0;
+  // Reuse the module-level `sendMailMock` (a real `vi.fn`) that the mocked
+  // email module delegates to, rather than re-deriving it from the mocked
+  // email module (which returns the plain wrapper arrow with no
+  // `.mockClear`/`.mock` surface).
 
-  function ctxFor(branchId: number, orgId: number, total: number) {
+  function ctxFor(
+    branchId: number,
+    orgId: number,
+    total: number,
+    invoiceId = 9999,
+  ) {
     return {
       orgId,
       branchId,
       branchName: "Branch A",
-      invoiceId: 9999,
+      invoiceId,
       invoiceRef: "PI/IMM/0001",
       supplierName: "Imm Supplier",
       approverName: "Approver Name",
@@ -337,7 +349,12 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
       orgAId,
     );
     sendMailMock.mockClear();
-    const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 200_000));
+    // Distinct invoice id: the immediate-send dedup is keyed globally on
+    // invoice_id, so reusing the id claimed by an earlier "sent" test would
+    // make this one skip with `skipped_already_sent`.
+    const r = await sendImmediateOverrideEmail(
+      ctxFor(branchAId, orgAId, 200_000, 9998),
+    );
     expect(r.status).toBe("sent");
     const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
     expect(call.to).toContain("watch@example.com");
@@ -365,9 +382,12 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
     expect(sendMailMock).not.toHaveBeenCalled();
 
     // The same 100k override in org B is ABOVE org B's threshold → sends,
-    // and only to org-B finance leads.
+    // and only to org-B finance leads. Distinct invoice id so the global
+    // per-invoice dedup doesn't collide with earlier "sent" tests.
     sendMailMock.mockClear();
-    const b = await sendImmediateOverrideEmail(ctxFor(branchBId, orgBId, 100_000));
+    const b = await sendImmediateOverrideEmail(
+      ctxFor(branchBId, orgBId, 100_000, 9997),
+    );
     expect(b.status).toBe("sent");
     expect(b.threshold).toBe(10_000);
     const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
@@ -376,7 +396,14 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
   });
 
   it("does not fire a second immediate email when the same override is re-approved", async () => {
-    await updateDigestSettings({ immediateEmailThreshold: 50_000 });
+    // Scope to org A explicitly: an earlier test sets org A's threshold to
+    // 500k, so omitting the org arg here would leave that override in place
+    // and the 200k send would skip below-threshold.
+    await updateDigestSettings(
+      { immediateEmailThreshold: 50_000 },
+      undefined,
+      orgAId,
+    );
     // Use a unique invoice id so this test is independent of any marker
     // left behind by earlier "sent" assertions above.
     const uniqueInvoiceId = 7_654_321;
@@ -495,5 +522,254 @@ describe("finance override digest empty-week toggle", () => {
     expect((await getFinanceOverrideDigestSettings()).emailEmptyWeeks).toBe(true);
     await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: false });
     expect((await getFinanceOverrideDigestSettings()).emailEmptyWeeks).toBe(false);
+  });
+});
+
+/**
+ * Route-level coverage for the override-digest settings admin endpoints.
+ *
+ * NOTE on task drift: the original task brief referenced a `PATCH` verb and a
+ * `POST .../send-now` endpoint. The shipped code instead exposes the settings
+ * mutator as `PUT /admin/finance-override-digest-settings` and deliberately
+ * does NOT expose a "send now" route (see the comment in `routes/admin.ts`:
+ * the digest is process-global across every active branch, so a force-send
+ * button would be a broken-access-control risk in multi-tenant deployments).
+ * These tests therefore cover the endpoints that actually exist (GET + PUT)
+ * and assert the `enabled=false` no-op directly against
+ * `tickFinanceOverrideDigest`, which is what the brief was really after.
+ *
+ * The shared test setup mocks `hasPermission` to always allow, so role
+ * enforcement (the 403 case) is exercised by overriding that mock to deny for
+ * a single call while authenticating as a non-finance role. Org/super admins
+ * bypass `requireRbac` entirely (see `require-permission.ts`), so the 403
+ * subject must be a non-admin role.
+ */
+describe("finance override digest settings endpoints", () => {
+  const RTAG = `__fodroute__${process.pid}`;
+  let app: any;
+  let request: any;
+  let financeToken = "";
+  let nurseToken = "";
+  let nurseUserId = 0;
+  let nurseBranchId = 0;
+  let financeSessionId = 0;
+  let nurseSessionId = 0;
+  let originalSettings: Awaited<
+    ReturnType<typeof getFinanceOverrideDigestSettings>
+  > | null = null;
+  const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
+
+  beforeAll(async () => {
+    const mod = await import("../app");
+    app = mod.default;
+    const supertest = (await import("supertest")).default;
+    request = () => supertest(app);
+
+    // Reuse org A / branch A / finance user A seeded by the top-level
+    // beforeAll. We just need an active session so the JWT authenticates.
+    const fs = await db.execute(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${userAId}, ${branchAId}, now(), now() + interval '1 hour', true)
+      RETURNING id
+    `);
+    financeSessionId = Number((fs.rows[0] as any).id);
+    financeToken = jwt.sign(
+      {
+        userId: userAId,
+        username: `${TAG}-fa`,
+        role: "finance_manager",
+        branchId: branchAId,
+        sessionId: financeSessionId,
+        orgId: orgAId,
+      },
+      JWT_SECRET,
+      { expiresIn: "1h" },
+    );
+
+    // A non-finance, non-admin user for the 403 role-enforcement case.
+    const nu = await db.execute(sql`
+      INSERT INTO auth_users (org_id, username, password_hash, full_name, email, role, branch_id, is_active)
+      VALUES (${orgAId}, ${`${RTAG}-nurse`}, 'x', 'Nurse Route', ${`${RTAG}-nurse@example.com`}, 'nurse', ${branchAId}, true)
+      RETURNING id
+    `);
+    nurseUserId = Number((nu.rows[0] as any).id);
+    nurseBranchId = branchAId;
+    const ns = await db.execute(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${nurseUserId}, ${nurseBranchId}, now(), now() + interval '1 hour', true)
+      RETURNING id
+    `);
+    nurseSessionId = Number((ns.rows[0] as any).id);
+    nurseToken = jwt.sign(
+      {
+        userId: nurseUserId,
+        username: `${RTAG}-nurse`,
+        role: "nurse",
+        branchId: nurseBranchId,
+        sessionId: nurseSessionId,
+        orgId: orgAId,
+      },
+      JWT_SECRET,
+      { expiresIn: "1h" },
+    );
+
+    originalSettings = await getFinanceOverrideDigestSettings();
+  });
+
+  afterAll(async () => {
+    // Restore the singleton so the route tests don't leak state into other
+    // suites that read/write the same row.
+    if (originalSettings) {
+      await updateFinanceOverrideDigestSettings({
+        enabled: originalSettings.enabled,
+        hourOfDay: originalSettings.hourOfDay,
+        minuteOfHour: originalSettings.minuteOfHour,
+        dayOfWeek: originalSettings.dayOfWeek,
+        timezone: originalSettings.timezone,
+        emailEmptyWeeks: originalSettings.emailEmptyWeeks,
+      });
+    }
+    await db.execute(
+      sql`DELETE FROM auth_sessions WHERE id IN (${financeSessionId}, ${nurseSessionId})`,
+    );
+    await db.execute(sql`DELETE FROM auth_users WHERE username LIKE ${`${RTAG}-%`}`);
+  });
+
+  describe("GET /admin/finance-override-digest-settings", () => {
+    it("returns 401 when unauthenticated", async () => {
+      const res = await request().get("/api/admin/finance-override-digest-settings");
+      expect(res.status).toBe(401);
+    });
+
+    it("returns 403 for an authenticated non-finance role", async () => {
+      vi.mocked(hasPermission).mockResolvedValueOnce({ allowed: false } as any);
+      const res = await request()
+        .get("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${nurseToken}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("returns the singleton settings row including smtpConfigured", async () => {
+      const res = await request()
+        .get("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`);
+      expect(res.status).toBe(200);
+      // Shape of the persisted singleton.
+      expect(res.body.frequency).toBe("weekly");
+      expect(typeof res.body.enabled).toBe("boolean");
+      expect(typeof res.body.hourOfDay).toBe("number");
+      expect(typeof res.body.minuteOfHour).toBe("number");
+      expect(typeof res.body.dayOfWeek).toBe("number");
+      expect(typeof res.body.timezone).toBe("string");
+      expect(typeof res.body.emailEmptyWeeks).toBe("boolean");
+      // Route-only enrichment fields.
+      expect(res.body).toHaveProperty("smtpConfigured");
+      expect(typeof res.body.smtpConfigured).toBe("boolean");
+      // email module is stubbed as configured for this suite.
+      expect(res.body.smtpConfigured).toBe(true);
+      expect(res.body).toHaveProperty("nextSendAt");
+      expect(res.body).toHaveProperty("recentSends");
+      expect(Array.isArray(res.body.recentSends)).toBe(true);
+    });
+  });
+
+  describe("PUT /admin/finance-override-digest-settings", () => {
+    it("returns 401 when unauthenticated", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .send({ hourOfDay: 8 });
+      expect(res.status).toBe(401);
+    });
+
+    it("returns 403 for an authenticated non-finance role", async () => {
+      vi.mocked(hasPermission).mockResolvedValueOnce({ allowed: false } as any);
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${nurseToken}`)
+        .send({ hourOfDay: 8 });
+      expect(res.status).toBe(403);
+    });
+
+    it("rejects hourOfDay out of range (0-23)", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ hourOfDay: 24 });
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects minuteOfHour out of range (0-59)", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ minuteOfHour: 60 });
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects dayOfWeek out of range (0-6)", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ dayOfWeek: 7 });
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects an invalid IANA timezone", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ timezone: "Not/AReal_Zone" });
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects unknown fields (strict schema)", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ bogusField: true });
+      expect(res.status).toBe(400);
+    });
+
+    it("persists a valid update and echoes smtpConfigured", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({
+          enabled: true,
+          hourOfDay: 7,
+          minuteOfHour: 30,
+          dayOfWeek: 3,
+          timezone: "Asia/Kolkata",
+        });
+      expect(res.status).toBe(200);
+      expect(res.body.hourOfDay).toBe(7);
+      expect(res.body.minuteOfHour).toBe(30);
+      expect(res.body.dayOfWeek).toBe(3);
+      expect(res.body.timezone).toBe("Asia/Kolkata");
+      expect(res.body).toHaveProperty("smtpConfigured");
+
+      // Confirm persistence via the service read path.
+      const reread = await getFinanceOverrideDigestSettings();
+      expect(reread.hourOfDay).toBe(7);
+      expect(reread.minuteOfHour).toBe(30);
+      expect(reread.dayOfWeek).toBe(3);
+      expect(reread.timezone).toBe("Asia/Kolkata");
+    });
+
+    it("enabled=false is honoured by tickFinanceOverrideDigest (no-op)", async () => {
+      const res = await request()
+        .put("/api/admin/finance-override-digest-settings")
+        .set("Authorization", `Bearer ${financeToken}`)
+        .send({ enabled: false });
+      expect(res.status).toBe(200);
+      expect(res.body.enabled).toBe(false);
+
+      // With the digest disabled the scheduler tick short-circuits to null
+      // (no branches scanned, no mail sent).
+      sendMailMock.mockClear();
+      const result = await tickFinanceOverrideDigest();
+      expect(result).toBeNull();
+      expect(sendMailMock).not.toHaveBeenCalled();
+    });
   });
 });
