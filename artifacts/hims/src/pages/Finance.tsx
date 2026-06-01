@@ -1441,6 +1441,69 @@ function PurchaseInvoicesTab() {
   );
 }
 
+// Maps an immediate (high-value) override-email outcome to a small status
+// pill. `sent` confirms finance leads were alerted right away; `send_failed`
+// is flagged in red so they can chase it manually; the skip states explain
+// why no email went out. A null/missing status (feature off, or the invoice
+// predates the immediate-email path) renders as a muted dash.
+const IMMEDIATE_EMAIL_PILL: Record<string, { label: string; cls: string }> = {
+  sent: { label: "Email sent", cls: "bg-emerald-100 text-emerald-800" },
+  send_failed: { label: "Send failed", cls: "bg-red-100 text-red-800" },
+  skipped_below_threshold: { label: "Below threshold", cls: "bg-gray-100 text-gray-600" },
+  skipped_no_recipients: { label: "No recipients", cls: "bg-amber-100 text-amber-800" },
+  skipped_user_opted_out: { label: "All opted out", cls: "bg-amber-100 text-amber-800" },
+  skipped_no_branch: { label: "No branch", cls: "bg-amber-100 text-amber-800" },
+  skipped_threshold_disabled: { label: "Not configured", cls: "bg-gray-100 text-gray-600" },
+  skipped_email_disabled: { label: "Email disabled", cls: "bg-gray-100 text-gray-600" },
+};
+
+function ImmediateEmailCell({
+  status,
+  recipientCount,
+  recipients,
+  sentAt,
+}: {
+  status: string | null;
+  recipientCount: number | null;
+  recipients: string[];
+  sentAt: string | null;
+}) {
+  if (!status) {
+    return <span className="text-gray-400">—</span>;
+  }
+  const meta = IMMEDIATE_EMAIL_PILL[status] || {
+    label: status,
+    cls: "bg-gray-100 text-gray-600",
+  };
+  const isSent = status === "sent";
+  const recipientList = (recipients || []).join(", ");
+  return (
+    <div className="space-y-1">
+      <span
+        className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${meta.cls}`}
+        data-testid={`immediate-email-status-${status}`}
+      >
+        {meta.label}
+      </span>
+      {isSent && (
+        <div className="text-[11px] text-gray-500" title={recipientList || undefined}>
+          {recipientCount != null && (
+            <div>
+              {recipientCount} recipient{recipientCount === 1 ? "" : "s"}
+            </div>
+          )}
+          {sentAt && <div>{new Date(sentAt).toLocaleString("en-IN")}</div>}
+        </div>
+      )}
+      {status === "send_failed" && sentAt && (
+        <div className="text-[11px] text-red-600">
+          {new Date(sentAt).toLocaleString("en-IN")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OverrideHistoryTab() {
   const today = new Date().toISOString().slice(0, 10);
   const ninetyAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
@@ -1635,6 +1698,7 @@ function OverrideHistoryTab() {
                   <th className="px-3 py-2 text-right">Breach</th>
                   <th className="px-3 py-2">Approver</th>
                   <th className="px-3 py-2">Overridden At</th>
+                  <th className="px-3 py-2">Immediate Email</th>
                   <th className="px-3 py-2">Reason</th>
                 </tr>
               </thead>
@@ -1649,10 +1713,18 @@ function OverrideHistoryTab() {
                     <td className="px-3 py-2 text-right font-medium text-amber-700">{formatINR(r.breach_value)}</td>
                     <td className="px-3 py-2">{r.override_by_name || (r.override_by ? `User #${r.override_by}` : "—")}</td>
                     <td className="px-3 py-2">{r.override_at ? new Date(r.override_at).toLocaleString("en-IN") : "—"}</td>
+                    <td className="px-3 py-2">
+                      <ImmediateEmailCell
+                        status={r.immediate_email_status ?? null}
+                        recipientCount={r.immediate_email_recipient_count ?? null}
+                        recipients={r.immediate_email_recipients ?? []}
+                        sentAt={r.immediate_email_sent_at ?? null}
+                      />
+                    </td>
                     <td className="px-3 py-2 max-w-xs whitespace-pre-wrap text-xs text-gray-700">{r.override_reason}</td>
                   </tr>
                 ))}
-                {(!data.rows || data.rows.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No overridden invoices in this window</td></tr>}
+                {(!data.rows || data.rows.length === 0) && <tr><td colSpan={10} className="px-3 py-6 text-center text-gray-400">No overridden invoices in this window</td></tr>}
               </tbody>
             </table>
           </div>

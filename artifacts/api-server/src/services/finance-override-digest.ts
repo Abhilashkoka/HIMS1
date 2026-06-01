@@ -317,6 +317,95 @@ function ensureLogTable(): Promise<void> {
   return logTableReady;
 }
 
+let immediateLogTableReady: Promise<void> | null = null;
+
+/**
+ * Per-invoice log of the immediate (high-value) override email outcome.
+ *
+ * One row per AP invoice (PK = invoice_id), upserted every time the
+ * immediate-email path evaluates a freshly-approved override. The override
+ * audit/history view LEFT JOINs this so finance leads can confirm, per row,
+ * whether an immediate alert went out, who received it, and when — closing
+ * the loop that previously only existed as an SMTP log line on the server.
+ *
+ * Re-approving the same invoice overwrites the row with the latest outcome
+ * (we only ever care about the most recent send for a given invoice).
+ */
+function ensureImmediateLogTable(): Promise<void> {
+  if (!immediateLogTableReady) {
+    immediateLogTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS finance_override_immediate_email_log (
+          invoice_id      INTEGER PRIMARY KEY,
+          org_id          INTEGER,
+          branch_id       INTEGER,
+          status          TEXT NOT NULL,
+          threshold       NUMERIC(18,2) NOT NULL DEFAULT 0,
+          recipient_count INTEGER NOT NULL DEFAULT 0,
+          recipients      JSONB NOT NULL DEFAULT '[]'::jsonb,
+          total_amount    NUMERIC(18,2) NOT NULL DEFAULT 0,
+          sent_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+    })().catch(err => {
+      immediateLogTableReady = null;
+      throw err;
+    });
+  }
+  return immediateLogTableReady;
+}
+
+/**
+ * Idempotently create the immediate-email log table. Exported so read paths
+ * (e.g. the override-history report) can guarantee the table exists before
+ * LEFT JOINing it, even on deployments where no immediate email has fired yet.
+ */
+export async function ensureImmediateOverrideEmailLogTable(): Promise<void> {
+  return ensureImmediateLogTable();
+}
+
+export interface ImmediateOverrideEmailLogInput {
+  invoiceId: number;
+  orgId: number | null;
+  branchId: number | null;
+  status: ImmediateOverrideResult["status"];
+  threshold: number;
+  recipientCount: number;
+  recipients: string[];
+  totalAmount: number;
+}
+
+/**
+ * Persist (upsert) the outcome of an immediate override-email attempt for a
+ * single invoice. Best-effort — callers fire-and-forget and any failure here
+ * must never break the approval flow, so errors are swallowed by the caller.
+ */
+export async function recordImmediateOverrideEmailLog(
+  input: ImmediateOverrideEmailLogInput,
+): Promise<void> {
+  await ensureImmediateLogTable();
+  const recipientsJson = JSON.stringify(
+    Array.from(new Set(input.recipients.map(e => String(e)))),
+  );
+  await db.execute(sql`
+    INSERT INTO finance_override_immediate_email_log
+      (invoice_id, org_id, branch_id, status, threshold, recipient_count,
+       recipients, total_amount, sent_at)
+    VALUES (${input.invoiceId}, ${input.orgId}, ${input.branchId},
+            ${input.status}, ${input.threshold}, ${input.recipientCount},
+            ${recipientsJson}::jsonb, ${input.totalAmount}, NOW())
+    ON CONFLICT (invoice_id) DO UPDATE SET
+      org_id          = EXCLUDED.org_id,
+      branch_id       = EXCLUDED.branch_id,
+      status          = EXCLUDED.status,
+      threshold       = EXCLUDED.threshold,
+      recipient_count = EXCLUDED.recipient_count,
+      recipients      = EXCLUDED.recipients,
+      total_amount    = EXCLUDED.total_amount,
+      sent_at         = NOW()
+  `);
+}
+
 interface BranchRow {
   id: number;
   name: string;
@@ -1491,29 +1580,64 @@ export function renderImmediateOverrideEmail(
 export async function sendImmediateOverrideEmail(
   ctx: ImmediateOverrideContext,
 ): Promise<ImmediateOverrideResult> {
+  // Persist the per-invoice outcome before returning so the override
+  // audit/history view can surface whether an immediate email went out, to
+  // whom, and when. We skip persisting the two "feature isn't usable at all"
+  // states (threshold disabled, SMTP unconfigured) — those are global config
+  // conditions, not a per-invoice decision, so the audit row simply shows no
+  // immediate-email status for them.
+  const done = async (
+    result: ImmediateOverrideResult,
+    recipients: string[] = [],
+  ): Promise<ImmediateOverrideResult> => {
+    if (
+      result.status !== "skipped_threshold_disabled" &&
+      result.status !== "skipped_email_disabled"
+    ) {
+      try {
+        await recordImmediateOverrideEmailLog({
+          invoiceId: ctx.invoiceId,
+          orgId: ctx.orgId,
+          branchId: ctx.branchId,
+          status: result.status,
+          threshold: result.threshold,
+          recipientCount: result.recipientCount,
+          recipients,
+          totalAmount: Number(ctx.totalAmount) || 0,
+        });
+      } catch (e) {
+        console.error(
+          "[Finance Override Immediate] Failed to persist status:",
+          e,
+        );
+      }
+    }
+    return result;
+  };
+
   let threshold = 0;
   try {
     threshold = await getImmediateOverrideEmailThreshold();
   } catch (e) {
     console.error("[Finance Override Immediate] Failed to read threshold:", e);
-    return { status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 };
+    return done({ status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 });
   }
   if (!Number.isFinite(threshold) || threshold <= 0) {
-    return { status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 };
+    return done({ status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 });
   }
   const total = Number(ctx.totalAmount);
   if (!Number.isFinite(total) || total <= threshold) {
-    return { status: "skipped_below_threshold", threshold, recipientCount: 0 };
+    return done({ status: "skipped_below_threshold", threshold, recipientCount: 0 });
   }
   if (!isEmailConfigured()) {
-    return { status: "skipped_email_disabled", threshold, recipientCount: 0 };
+    return done({ status: "skipped_email_disabled", threshold, recipientCount: 0 });
   }
   if (ctx.branchId == null) {
     // Without a branch we have no way to resolve branch-scoped finance
     // leads; org admins still want to know but the digest path is
     // strictly per-branch so we treat this as a skip rather than fan
     // out to every admin.
-    return { status: "skipped_no_branch", threshold, recipientCount: 0 };
+    return done({ status: "skipped_no_branch", threshold, recipientCount: 0 });
   }
 
   let roleEmails: string[] = [];
@@ -1521,7 +1645,7 @@ export async function sendImmediateOverrideEmail(
     roleEmails = await getFinanceLeadEmails(ctx.branchId, ctx.orgId);
   } catch (e) {
     console.error("[Finance Override Immediate] Failed to resolve recipients:", e);
-    return { status: "send_failed", threshold, recipientCount: 0 };
+    return done({ status: "send_failed", threshold, recipientCount: 0 });
   }
   // Task #648: per-user opt-out applies to the immediate high-value
   // email too — users who muted the override digest shouldn't receive
@@ -1559,9 +1683,9 @@ export async function sendImmediateOverrideEmail(
     // Task #648: differentiate the opt-out-only case so dashboards can
     // tell "all eligible humans muted this" from "nobody was configured".
     if (allRoleEmailsOptedOut && extraEmails.length === 0) {
-      return { status: "skipped_user_opted_out", threshold, recipientCount: 0 };
+      return done({ status: "skipped_user_opted_out", threshold, recipientCount: 0 });
     }
-    return { status: "skipped_no_recipients", threshold, recipientCount: 0 };
+    return done({ status: "skipped_no_recipients", threshold, recipientCount: 0 });
   }
   const { subject, text, html } = renderImmediateOverrideEmail(ctx);
   let ok = false;
@@ -1569,12 +1693,12 @@ export async function sendImmediateOverrideEmail(
     ok = await sendMail({ to: recipients, subject, text, html });
   } catch (e) {
     console.error("[Finance Override Immediate] sendMail threw:", e);
-    return { status: "send_failed", threshold, recipientCount: recipients.length };
+    return done({ status: "send_failed", threshold, recipientCount: recipients.length }, recipients);
   }
   if (!ok) {
-    return { status: "send_failed", threshold, recipientCount: recipients.length };
+    return done({ status: "send_failed", threshold, recipientCount: recipients.length }, recipients);
   }
-  return { status: "sent", threshold, recipientCount: recipients.length };
+  return done({ status: "sent", threshold, recipientCount: recipients.length }, recipients);
 }
 
 export function startFinanceOverrideDigestScheduler(): void {

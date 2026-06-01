@@ -7,6 +7,7 @@ import { hasPermission as rbacHasPermission } from "../services/rbac/engine";
 import { logAuditTrail } from "../lib/audit-logger";
 import { upsertAdminAlert } from "../services/admin-alerts";
 import {
+  ensureImmediateOverrideEmailLogTable,
   listFinanceOverrideDigestLog,
   runFinanceOverrideDigest,
   sendImmediateOverrideEmail,
@@ -3112,17 +3113,28 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
     if (supplierId != null && !Number.isFinite(supplierId)) return res.status(400).json({ error: "Invalid supplier_id" });
     if (overrideBy != null && !Number.isFinite(overrideBy)) return res.status(400).json({ error: "Invalid override_by" });
 
+    // The immediate (high-value) override email outcome is recorded per
+    // invoice in finance_override_immediate_email_log. Ensure the table
+    // exists before LEFT JOINing so the report works on deployments where no
+    // immediate email has ever fired.
+    await ensureImmediateOverrideEmailLogTable();
+
     const params: any[] = [orgId];
     let q = `SELECT pi.id, pi.system_reference, pi.invoice_number, pi.invoice_date,
                     pi.total_amount, pi.match_result, pi.override_reason,
                     pi.override_at, pi.override_by, pi.branch_id, pi.match_status,
                     s.id AS supplier_id, s.supplier_name, s.supplier_code, s.gstin,
                     u.full_name AS override_by_name,
-                    b.name AS branch_name
+                    b.name AS branch_name,
+                    iel.status AS immediate_email_status,
+                    iel.recipient_count AS immediate_email_recipient_count,
+                    iel.recipients AS immediate_email_recipients,
+                    iel.sent_at AS immediate_email_sent_at
              FROM fin_purchase_invoices pi
              JOIN fin_suppliers s ON s.id = pi.supplier_id
              LEFT JOIN auth_users u ON u.id = pi.override_by
              LEFT JOIN auth_branches b ON b.id = pi.branch_id
+             LEFT JOIN finance_override_immediate_email_log iel ON iel.invoice_id = pi.id
              WHERE pi.org_id = $1 AND pi.match_overridden = true AND pi.deleted_at IS NULL`;
     const idxRef = { i: 2 };
     q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
@@ -3151,6 +3163,10 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         }
       }
       const breach_value = headerBreach > 0 ? headerBreach : lineBreachTotal;
+      const rawRecipients = row.immediate_email_recipients;
+      const immediateRecipients: string[] = Array.isArray(rawRecipients)
+        ? rawRecipients.map((e: any) => String(e))
+        : [];
       return {
         id: row.id,
         system_reference: row.system_reference,
@@ -3171,6 +3187,13 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         breach_value,
         header_breach: headerBreach,
         line_breach_total: lineBreachTotal,
+        immediate_email_status: row.immediate_email_status ?? null,
+        immediate_email_recipient_count:
+          row.immediate_email_recipient_count == null
+            ? null
+            : Number(row.immediate_email_recipient_count),
+        immediate_email_recipients: immediateRecipients,
+        immediate_email_sent_at: row.immediate_email_sent_at ?? null,
       };
     });
 
