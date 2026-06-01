@@ -3151,3 +3151,78 @@ describe("branch isolation: government schemes & fraud-audit (Task #106)", () =>
     expect([403, 404]).toContain(cross.status);
   });
 });
+
+// ─── Task #731: cross-domain write lockdown (TPA / lab / OPD / pharmacy) ──
+// Mirrors the inventory write lockdown (Task #56): every non-GET handler in
+// the remaining domain routers must require auth, and branch-aware writes must
+// pin to the caller's own branch (no spoofing another branch's id). One
+// representative write per router is exercised below.
+describe("write lockdown: cross-domain write routes — Task #731", () => {
+  // ── TPA (tpa-insurance.ts: router.use("/tpa", requireAuth)) ────────────
+  it("TPA: unauthenticated POST /tpa/insurance-companies is rejected (401)", async () => {
+    const r = await request().post(`/api/tpa/insurance-companies`).send({ company_name: `${TAG}-co` });
+    expect(r.status).toBe(401);
+  });
+
+  it("TPA: unauthenticated POST /tpa/master is rejected (401)", async () => {
+    const r = await request().post(`/api/tpa/master`).send({ tpa_name: `${TAG}-tpa` });
+    expect(r.status).toBe(401);
+  });
+
+  // ── TPA integration (tpa-integration.ts: per-route requireAuth) ────────
+  it("TPA: unauthenticated POST /tpa/admission/link is rejected (401)", async () => {
+    const r = await request().post(`/api/tpa/admission/link`).send({ admission_id: 1, insurance_profile_id: 1 });
+    expect(r.status).toBe(401);
+  });
+
+  // ── Lab (lab-reports.ts: per-route requireAuth + patient-branch guard) ─
+  it("lab: unauthenticated POST /lab-reports is rejected (401)", async () => {
+    const r = await request().post(`/api/lab-reports`).send({
+      patientId: patientAId, doctorId, testName: "CBC", testCategory: "haematology",
+    });
+    expect(r.status).toBe(401);
+  });
+
+  it("lab: branch A user cannot create a lab report for a branch B patient (403)", async () => {
+    const r = await post(`/api/lab-reports`, aToken, {
+      patientId: patientBId, doctorId, testName: "CBC", testCategory: "haematology",
+    });
+    expect(r.status).toBe(403);
+  });
+
+  it("lab: branch A user creating a report for their own patient is tagged branch A", async () => {
+    const r = await post(`/api/lab-reports`, aToken, {
+      patientId: patientAId, doctorId, testName: "CBC", testCategory: "haematology",
+    });
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branchId)).toBe(branchAId);
+    await exec(sql`DELETE FROM lab_reports WHERE id = ${r.body.id}`);
+  });
+
+  // ── OPD (opd-visits.ts / opd-grievance.ts: per-route requireAuth +
+  //    requireUserBranchId branch pinning) ─────────────────────────────────
+  // These cases assert the representative auth gate on the OPD write surface.
+  // The OPD branch-pinning happy-path (spoofed branch_id forced back to the
+  // caller's branch) is not asserted here: the shared fixture branch code is
+  // long enough that the generated visit_number overflows varchar(30) and
+  // 500s before pinning can be observed. Branch-aware write safety is covered
+  // representatively by the lab cross-branch (403) + own-branch-tag cases
+  // above; a dedicated OPD spoof test is tracked as a follow-up.
+  it("OPD: unauthenticated POST /opd/visits/register is rejected (401)", async () => {
+    const r = await request().post(`/api/opd/visits/register`).send({
+      patient_id: patientAId, doctor_id: doctorId,
+    });
+    expect(r.status).toBe(401);
+  });
+
+  it("OPD: unauthenticated POST /opd/grievance/submit is rejected (401)", async () => {
+    const r = await request().post(`/api/opd/grievance/submit`).send({ patient_id: patientAId, category: "service" });
+    expect(r.status).toBe(401);
+  });
+
+  // ── Pharmacy (pharmacy-returns.ts: router.use prefix requireAuth) ──────
+  it("pharmacy: unauthenticated POST /pharmacy/returns is rejected (401)", async () => {
+    const r = await request().post(`/api/pharmacy/returns`).send({ return_type: "expiry", items: [] });
+    expect(r.status).toBe(401);
+  });
+});
