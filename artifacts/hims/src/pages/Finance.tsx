@@ -1766,6 +1766,7 @@ interface OverrideDigestSettings {
   minuteOfHour: number;
   dayOfWeek: number;
   timezone: string;
+  emailEmptyWeeks: boolean;
   updatedAt: string | null;
   smtpConfigured?: boolean;
 }
@@ -1828,6 +1829,7 @@ function OverrideDigestSettingsTab() {
         minuteOfHour: merged.minuteOfHour,
         dayOfWeek: merged.dayOfWeek,
         timezone: merged.timezone,
+        emailEmptyWeeks: merged.emailEmptyWeeks,
       };
       const r = await authFetch(
         `${API}/api/admin/finance-override-digest-settings`,
@@ -1895,6 +1897,29 @@ function OverrideDigestSettingsTab() {
             <span className="block text-xs text-gray-500">
               When unchecked, the scheduler is a no-op. Your saved day, hour,
               and timezone are preserved.
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={merged.emailEmptyWeeks}
+            onChange={e =>
+              setForm(p => ({ ...p, emailEmptyWeeks: e.target.checked }))
+            }
+            data-testid="override-digest-email-empty-weeks"
+          />
+          <span>
+            <span className="font-medium">
+              Email even on weeks with no overrides
+            </span>
+            <span className="block text-xs text-gray-500">
+              When unchecked (default), branches with zero overrides for the
+              week are skipped — no email is sent, but the run is still recorded
+              in the digest history for audit ("no news is good news"). Check
+              this to receive an empty "no overrides" pack every week.
             </span>
           </span>
         </label>

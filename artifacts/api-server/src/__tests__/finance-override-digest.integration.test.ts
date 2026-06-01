@@ -19,6 +19,8 @@ import {
   getFinanceLeadEmails,
   runFinanceOverrideDigest,
   sendImmediateOverrideEmail,
+  getFinanceOverrideDigestSettings,
+  updateFinanceOverrideDigestSettings,
 } from "../services/finance-override-digest";
 import {
   getDigestSettings,
@@ -326,5 +328,105 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
     const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
     expect(call.to).toContain("watch@example.com");
     await updateDigestSettings({ extraRecipients: [] });
+  });
+});
+
+/**
+ * Empty-week behaviour. We seed a self-contained org/branch/finance-lead with
+ * NO override invoices and assert that the `emailEmptyWeeks` setting controls
+ * whether that branch is mailed an empty "no overrides" pack or skipped.
+ */
+describe("finance override digest empty-week toggle", () => {
+  const EMPTY_TAG = `__fodempty__${process.pid}`;
+  let emptyBranchId = 0;
+  let emptyOrgId = 0;
+  let emptyUserEmail = "";
+  let originalEmailEmptyWeeks = false;
+
+  beforeAll(async () => {
+    await import("../app");
+    const o = await db.execute(sql`
+      INSERT INTO auth_organizations (name, short_code, is_active)
+      VALUES (${`${EMPTY_TAG}-org`}, ${`${EMPTY_TAG}`.slice(0, 12)}, true) RETURNING id
+    `);
+    emptyOrgId = Number((o.rows[0] as any).id);
+    const b = await db.execute(sql`
+      INSERT INTO auth_branches (org_id, code, name, branch_type, is_active)
+      VALUES (${emptyOrgId}, ${`${EMPTY_TAG}-br`}, ${`${EMPTY_TAG} branch`}, 'branch', true) RETURNING id
+    `);
+    emptyBranchId = Number((b.rows[0] as any).id);
+    emptyUserEmail = `${EMPTY_TAG}-fl@example.com`;
+    await db.execute(sql`
+      INSERT INTO auth_users (org_id, username, password_hash, full_name, email, role, branch_id, is_active)
+      VALUES (${emptyOrgId}, ${`${EMPTY_TAG}-fl`}, 'x', 'Empty Finance', ${emptyUserEmail}, 'finance_manager', ${emptyBranchId}, true)
+    `);
+    const cur = await getFinanceOverrideDigestSettings();
+    originalEmailEmptyWeeks = cur.emailEmptyWeeks;
+  });
+
+  afterAll(async () => {
+    await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: originalEmailEmptyWeeks });
+    await db.execute(sql`DELETE FROM auth_users WHERE username LIKE ${`${EMPTY_TAG}-%`}`);
+    await db.execute(sql`DELETE FROM auth_branches WHERE code LIKE ${`${EMPTY_TAG}-%`}`);
+    await db.execute(sql`DELETE FROM auth_organizations WHERE name LIKE ${`${EMPTY_TAG}-%`}`);
+  });
+
+  it("the empty branch genuinely has zero overrides in the window", async () => {
+    const from = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const to = new Date(Date.now() + 60 * 1000);
+    const stats = await collectBranchOverrides(emptyBranchId, emptyOrgId, from, to);
+    expect(stats.totalOverrides).toBe(0);
+  });
+
+  it("skip-empty mode: logs skipped_no_overrides and does NOT email the empty branch", async () => {
+    process.env["EMAIL_TRANSPORT"] = "log";
+    await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: false });
+    sendMailMock.mockClear();
+
+    const results = await runFinanceOverrideDigest({ force: true });
+    const empty = results.find(x => x.branchId === emptyBranchId);
+    expect(empty?.status).toBe("skipped_no_overrides");
+    expect(empty?.overrideCount).toBe(0);
+    expect(empty?.recipientCount).toBe(0);
+
+    // No outbound message should target the empty branch.
+    const emptyCall = sendMailMock.mock.calls.find(([msg]) =>
+      String(msg?.subject || "").includes(`${EMPTY_TAG} branch`),
+    );
+    expect(emptyCall).toBeUndefined();
+  });
+
+  it("send-empty mode: emails the empty branch a header-only CSV pack", async () => {
+    process.env["EMAIL_TRANSPORT"] = "log";
+    await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: true });
+    sendMailMock.mockClear();
+
+    const results = await runFinanceOverrideDigest({ force: true });
+    const empty = results.find(x => x.branchId === emptyBranchId);
+    expect(empty?.status).toBe("sent");
+    expect(empty?.overrideCount).toBe(0);
+    expect(empty?.recipientCount).toBeGreaterThanOrEqual(1);
+
+    const emptyCall = sendMailMock.mock.calls.find(([msg]) =>
+      String(msg?.subject || "").includes(`${EMPTY_TAG} branch`),
+    );
+    expect(emptyCall).toBeTruthy();
+    const msg = emptyCall![0] as any;
+    // Subject reflects zero overrides for the week.
+    expect(String(msg.subject)).toContain("0 three-way-match override");
+    // A CSV is still attached, but it is header-only (no data rows).
+    expect(Array.isArray(msg.attachments)).toBe(true);
+    expect(msg.attachments).toHaveLength(1);
+    const csv = String(msg.attachments[0].content).replace(/^\uFEFF/, "");
+    const rows = csv.split("\r\n").filter(Boolean);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("Invoice Reference");
+  });
+
+  it("persists the emailEmptyWeeks setting across reads", async () => {
+    await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: true });
+    expect((await getFinanceOverrideDigestSettings()).emailEmptyWeeks).toBe(true);
+    await updateFinanceOverrideDigestSettings({ emailEmptyWeeks: false });
+    expect((await getFinanceOverrideDigestSettings()).emailEmptyWeeks).toBe(false);
   });
 });

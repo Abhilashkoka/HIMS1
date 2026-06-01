@@ -69,6 +69,14 @@ export interface FinanceOverrideDigestSettings extends DigestSettingsLike {
   dayOfWeek: number;
   timezone: string;
   /**
+   * When `true`, branches with zero overrides in the week still receive an
+   * empty "no overrides" digest (header-only CSV attached). When `false`
+   * (default), `runForBranch` short-circuits before `sendMail` and records a
+   * `skipped_no_overrides` row in `finance_override_digest_log` for audit —
+   * the "no news is good news" mode finance teams asked for.
+   */
+  emailEmptyWeeks: boolean;
+  /**
    * Always `null` — the weekly override digest deduplicates per-branch via
    * the `finance_override_digest_log` table rather than by stamping a
    * `last_period_id` on the singleton settings row. Kept on the type so it
@@ -118,9 +126,18 @@ function ensureSettingsTable(): Promise<void> {
           minute_of_hour  INTEGER NOT NULL DEFAULT 0,
           day_of_week     INTEGER NOT NULL DEFAULT 1,
           timezone        TEXT NOT NULL DEFAULT 'UTC',
+          email_empty_weeks BOOLEAN NOT NULL DEFAULT FALSE,
           updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           CONSTRAINT finance_override_digest_settings_singleton CHECK (id = 1)
         )
+      `);
+      // Idempotently add `email_empty_weeks` for deployments created before
+      // this column existed. Defaults to FALSE so weeks with zero overrides
+      // are skipped (logged-only) unless finance leads opt in to receiving
+      // the empty "no overrides" pack.
+      await db.execute(sql`
+        ALTER TABLE finance_override_digest_settings
+          ADD COLUMN IF NOT EXISTS email_empty_weeks BOOLEAN NOT NULL DEFAULT FALSE
       `);
       // Seed the singleton row from env vars on first install so existing
       // deployments preserve their previously configured cadence. After the
@@ -147,6 +164,7 @@ interface SettingsRow {
   minute_of_hour: number;
   day_of_week: number;
   timezone: string;
+  email_empty_weeks: boolean;
   updated_at: string | Date | null;
 }
 
@@ -159,6 +177,7 @@ function rowToSettings(row: SettingsRow): FinanceOverrideDigestSettings {
     dayOfWeek: Math.max(0, Math.min(6, Number(row.day_of_week) || 0)),
     timezone:
       row.timezone && isValidTimezone(row.timezone) ? row.timezone : "UTC",
+    emailEmptyWeeks: !!row.email_empty_weeks,
     lastPeriodId: null,
     updatedAt: row.updated_at
       ? new Date(row.updated_at as string).toISOString()
@@ -175,7 +194,8 @@ function rowToSettings(row: SettingsRow): FinanceOverrideDigestSettings {
 export async function getFinanceOverrideDigestSettings(): Promise<FinanceOverrideDigestSettings> {
   await ensureSettingsTable();
   const r = await db.execute(sql`
-    SELECT enabled, hour_of_day, minute_of_hour, day_of_week, timezone, updated_at
+    SELECT enabled, hour_of_day, minute_of_hour, day_of_week, timezone,
+           email_empty_weeks, updated_at
       FROM finance_override_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
@@ -191,6 +211,7 @@ export async function getFinanceOverrideDigestSettings(): Promise<FinanceOverrid
       minuteOfHour: seed.minuteOfHour,
       dayOfWeek: seed.dayOfWeek,
       timezone: seed.timezone,
+      emailEmptyWeeks: false,
       lastPeriodId: null,
       updatedAt: null,
     };
@@ -204,6 +225,7 @@ export interface FinanceOverrideDigestSettingsUpdate {
   minuteOfHour?: number;
   dayOfWeek?: number;
   timezone?: string;
+  emailEmptyWeeks?: boolean;
 }
 
 export async function updateFinanceOverrideDigestSettings(
@@ -217,6 +239,7 @@ export async function updateFinanceOverrideDigestSettings(
     minuteOfHour: patch.minuteOfHour ?? current.minuteOfHour,
     dayOfWeek: patch.dayOfWeek ?? current.dayOfWeek,
     timezone: patch.timezone ?? current.timezone,
+    emailEmptyWeeks: patch.emailEmptyWeeks ?? current.emailEmptyWeeks,
   };
   if (
     !Number.isInteger(next.hourOfDay) ||
@@ -249,6 +272,7 @@ export async function updateFinanceOverrideDigestSettings(
            minute_of_hour = ${next.minuteOfHour},
            day_of_week = ${next.dayOfWeek},
            timezone = ${next.timezone},
+           email_empty_weeks = ${next.emailEmptyWeeks},
            updated_at = NOW()
      WHERE id = 1
   `);
@@ -1067,6 +1091,13 @@ export interface BranchDigestResult {
   windowFrom: Date;
   windowTo: Date;
   force?: boolean;
+  /**
+   * When `false` (default), a branch with zero overrides for the window is
+   * logged as `skipped_no_overrides` and no email is sent. When `true`,
+   * finance leads have opted in to receiving the empty "no overrides" pack,
+   * so the digest proceeds through recipient resolution and `sendMail`.
+   */
+  emailEmptyWeeks?: boolean;
 }
 
 async function runForBranch(
@@ -1074,7 +1105,7 @@ async function runForBranch(
   opts: RunBranchOpts,
 ): Promise<BranchDigestResult> {
   await ensureLogTable();
-  const { periodId, windowFrom, windowTo, force } = opts;
+  const { periodId, windowFrom, windowTo, force, emailEmptyWeeks } = opts;
 
   if (periodId && !force) {
     const already = await db.execute(sql`
@@ -1095,7 +1126,10 @@ async function runForBranch(
 
   const stats = await collectBranchOverrides(branch.id, branch.org_id, windowFrom, windowTo);
 
-  if (stats.totalOverrides === 0) {
+  if (stats.totalOverrides === 0 && !emailEmptyWeeks) {
+    // "No news is good news": finance leads have not opted in to empty-week
+    // packs, so short-circuit before recipient resolution / sendMail and
+    // record the run for audit instead of mailing a header-only CSV.
     if (periodId) {
       await db.execute(sql`
         INSERT INTO finance_override_digest_log
@@ -1273,6 +1307,7 @@ export async function runFinanceOverrideDigest(opts?: {
         windowFrom,
         windowTo,
         force: !!opts?.force,
+        emailEmptyWeeks: settings.emailEmptyWeeks,
       });
       results.push(r);
     } catch (e) {
@@ -1329,7 +1364,12 @@ export async function tickFinanceOverrideDigest(
   for (const b of pending) {
     try {
       results.push(
-        await runForBranch(b, { periodId, windowFrom, windowTo }),
+        await runForBranch(b, {
+          periodId,
+          windowFrom,
+          windowTo,
+          emailEmptyWeeks: settings.emailEmptyWeeks,
+        }),
       );
     } catch (e) {
       console.error(

@@ -1300,6 +1300,7 @@ const financeOverrideDigestUpdateSchema = z.object({
   minuteOfHour: z.number().int().min(0).max(59).optional(),
   dayOfWeek: z.number().int().min(0).max(6).optional(),
   timezone: z.string().min(1).max(64).optional(),
+  emailEmptyWeeks: z.boolean().optional(),
 }).strict();
 
 router.put(
