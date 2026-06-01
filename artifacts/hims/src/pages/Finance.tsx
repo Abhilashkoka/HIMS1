@@ -1783,6 +1783,35 @@ function DigestHistoryTab() {
     const [sendError, setSendError] = useState<string | null>(null);
     const [sendSummary, setSendSummary] = useState<string | null>(null);
 
+    const entries: any[] = data?.entries || [];
+
+    // Client-side CSV export of the rows currently loaded. The `entries`
+    // array already reflects the active From/To/Branch filters (it is the
+    // exact payload the table renders), so the download honours them too.
+    const downloadCsvExport = () => {
+      const headers = [
+        "Sent",
+        "Branch Name",
+        "Branch Code",
+        "Period",
+        "Status",
+        "Override Count",
+        "Total Invoice Value",
+        "Recipient Count",
+      ];
+      const rows = entries.map((r) => [
+        r.sentAt ? new Date(r.sentAt).toLocaleString("en-IN") : "",
+        r.branchName || (r.branchId ? `#${r.branchId}` : ""),
+        r.branchCode || "",
+        r.periodId,
+        r.status,
+        r.overrideCount,
+        r.totalAmount,
+        r.recipientCount,
+      ]);
+      downloadCsv(`override-digest-history-${today}.csv`, headers, rows);
+    };
+
     const sendNow = async () => {
       if (!confirm("Send the weekly override digest now to every active branch's finance leads?")) return;
       setSending(true);
@@ -1872,6 +1901,14 @@ function DigestHistoryTab() {
             className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
           >
             Refresh
+          </button>
+          <button
+            onClick={downloadCsvExport}
+            disabled={loading || entries.length === 0}
+            className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
+            title="Download the digest history (current filters) as CSV"
+          >
+            Download CSV
           </button>
           {isAdmin && (
             <button
