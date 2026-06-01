@@ -20,11 +20,13 @@ import { provisionDefaultBedLayout } from "../services/ipd/provision-default-lay
 import {
   getDigestSettings,
   updateDigestSettings,
+  validateRecipients,
   runAdminAlertDigest,
   previewDigest,
   listDigestSettingsAudit,
   countDigestSettingsAudit,
   type DigestFrequency,
+  type RecipientValidationReport,
 } from "../services/admin-alert-digest";
 import {
   getPurgerDigestSettings,
@@ -1112,8 +1114,13 @@ export const digestUpdateSchema = z.object({
   timezone: z.string().min(1).max(64).optional(),
   // Operator-configured global recipient list shared with the weekly
   // finance override digest. Kept small to discourage misuse as a
-  // distribution list.
-  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+  // distribution list. Unlike `excludedRecipients`, individual entries
+  // are accepted as raw strings here — per-entry validation happens in
+  // the service so a single malformed address no longer fails the whole
+  // save; the dropped entries are reported back in the response. The
+  // raw array is bounded generously so the 50-email cap (and the
+  // accompanying "skipped" feedback) is applied by `validateRecipients`.
+  extraRecipients: z.array(z.string().max(254)).max(200).optional(),
   // Centralized cross-digest opt-out list. Email addresses placed
   // here are dropped from EVERY digest's recipient list before send
   // (admin alert, finance override, webhook purger, weekly filter
@@ -1144,7 +1151,20 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
       },
       { userId: req.user?.userId ?? null, username: req.user?.username ?? null },
     );
-    res.json(updated);
+    // When the admin edited the "Additional recipients" list, attach a
+    // per-entry validation report so the UI can show "N saved, M skipped"
+    // and name the dropped entries. Only included when the field was part
+    // of the request — a settings-only save (e.g. just toggling enabled)
+    // shouldn't claim it touched recipients.
+    const body: typeof updated & {
+      extraRecipientsReport?: RecipientValidationReport;
+    } = { ...updated };
+    if (parsed.data.extraRecipients !== undefined) {
+      body.extraRecipientsReport = validateRecipients(
+        parsed.data.extraRecipients,
+      );
+    }
+    res.json(body);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Update failed";
     res.status(400).json({ error: msg });

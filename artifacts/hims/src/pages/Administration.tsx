@@ -1600,6 +1600,31 @@ interface DigestSettings {
   immediateEmailThreshold: number;
 }
 
+type RecipientDropReason = "empty" | "malformed" | "duplicate" | "cap";
+
+interface DroppedRecipient {
+  value: string;
+  reason: RecipientDropReason;
+}
+
+interface RecipientValidationReport {
+  accepted: string[];
+  dropped: DroppedRecipient[];
+}
+
+// PATCH /admin/alert-digest-settings echoes the saved settings and, when
+// the recipients list was edited, a per-entry validation report.
+type DigestSaveResponse = DigestSettings & {
+  extraRecipientsReport?: RecipientValidationReport;
+};
+
+const RECIPIENT_DROP_LABELS: Record<RecipientDropReason, string> = {
+  empty: "empty",
+  malformed: "invalid email",
+  duplicate: "duplicate",
+  cap: "over the 50-address limit",
+};
+
 const TIMEZONES = [
   "UTC",
   "America/New_York",
@@ -1648,6 +1673,8 @@ function AlertDigestTab() {
   const [form, setForm] = useState<Partial<DigestSettings>>({});
   const [recipientsText, setRecipientsText] = useState<string>("");
   const [recipientsTouched, setRecipientsTouched] = useState(false);
+  const [recipientsReport, setRecipientsReport] =
+    useState<RecipientValidationReport | null>(null);
 
   useEffect(() => {
     if (data) {
@@ -1670,13 +1697,22 @@ function AlertDigestTab() {
         body: JSON.stringify(patch),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Failed to save");
-      return r.json();
+      return r.json() as Promise<DigestSaveResponse>;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["admin-alert-digest-settings"] });
       setForm({});
       setRecipientsTouched(false);
-      toast({ title: "Saved", description: "Alert digest settings updated." });
+      setRecipientsReport(res.extraRecipientsReport ?? null);
+      const report = res.extraRecipientsReport;
+      if (report && report.dropped.length > 0) {
+        toast({
+          title: "Saved with skipped entries",
+          description: `${report.accepted.length} recipient${report.accepted.length === 1 ? "" : "s"} saved, ${report.dropped.length} skipped.`,
+        });
+      } else {
+        toast({ title: "Saved", description: "Alert digest settings updated." });
+      }
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -1875,7 +1911,7 @@ function AlertDigestTab() {
           <Label>Additional recipients</Label>
           <Textarea
             value={recipientsText}
-            onChange={(e) => { setRecipientsText(e.target.value); setRecipientsTouched(true); }}
+            onChange={(e) => { setRecipientsText(e.target.value); setRecipientsTouched(true); setRecipientsReport(null); }}
             placeholder="oncall@example.com, ops-mailing-list@example.com"
             rows={3}
             data-testid="textarea-digest-recipients"
@@ -1883,6 +1919,31 @@ function AlertDigestTab() {
           <p className="text-xs text-muted-foreground">
             Comma-, semicolon- or newline-separated email addresses. These are added to the auto-resolved org and super admin recipients (de-duplicated). Useful for on-call mailing lists, Slack-to-email bridges, or external stakeholders without admin accounts.
           </p>
+          {recipientsReport && (
+            <div
+              className="rounded-md border bg-muted/40 px-3 py-2 text-xs space-y-1"
+              data-testid="recipients-validation-report"
+              aria-live="polite"
+            >
+              <p className="font-medium text-foreground" data-testid="text-recipients-summary">
+                {recipientsReport.accepted.length} saved
+                {recipientsReport.dropped.length > 0
+                  ? `, ${recipientsReport.dropped.length} skipped`
+                  : ""}
+              </p>
+              {recipientsReport.dropped.length > 0 && (
+                <ul className="list-disc pl-4 text-muted-foreground" data-testid="list-recipients-skipped">
+                  {recipientsReport.dropped.map((d, i) => (
+                    <li key={`${d.value}-${i}`}>
+                      <span className="font-mono">{d.value || "(blank)"}</span>
+                      {" — "}
+                      {RECIPIENT_DROP_LABELS[d.reason]}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">

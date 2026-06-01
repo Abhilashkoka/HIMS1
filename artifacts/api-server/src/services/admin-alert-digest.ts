@@ -273,20 +273,82 @@ function normalizeThreshold(input: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
-function normalizeRecipients(input: unknown): string[] {
-  if (!Array.isArray(input)) return [];
-  const out = new Set<string>();
+/**
+ * Maximum number of operator-configured extra recipients that are kept.
+ * Anything beyond this in a single save is dropped and reported with the
+ * `cap` reason rather than failing the whole request.
+ */
+export const MAX_EXTRA_RECIPIENTS = 50;
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export type RecipientDropReason = "empty" | "malformed" | "duplicate" | "cap";
+
+export interface DroppedRecipient {
+  /** The entry as the admin typed it (trimmed), so the UI can echo it back. */
+  value: string;
+  reason: RecipientDropReason;
+}
+
+export interface RecipientValidationReport {
+  /** Normalised (lowercased, trimmed, de-duplicated, sorted) kept addresses. */
+  accepted: string[];
+  /** Entries that were dropped, with a short reason for each. */
+  dropped: DroppedRecipient[];
+}
+
+/**
+ * Validate a list of operator-supplied recipient entries, returning a
+ * per-entry outcome so callers can tell admins exactly which addresses
+ * were kept and which were dropped (and why) instead of silently
+ * discarding malformed input or failing the whole save.
+ *
+ * Drop reasons:
+ *  - `empty`     — blank after trimming
+ *  - `malformed` — doesn't look like an email (or is absurdly long)
+ *  - `duplicate` — a case-insensitive repeat of an already-accepted entry
+ *  - `cap`       — beyond the {@link MAX_EXTRA_RECIPIENTS} ceiling
+ *
+ * Accepted entries are lowercased, de-duplicated and sorted to match the
+ * stored representation.
+ */
+export function validateRecipients(input: unknown): RecipientValidationReport {
+  const accepted: string[] = [];
+  const dropped: DroppedRecipient[] = [];
+  if (!Array.isArray(input)) return { accepted, dropped };
+  const seen = new Set<string>();
   for (const v of input) {
-    if (typeof v !== "string") continue;
-    const trimmed = v.trim().toLowerCase();
-    // Minimal validation: must look like an email (contains @ and a dot
-    // in the domain). The PATCH endpoint does stricter validation via
-    // zod; this is a defensive backstop.
-    if (trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      out.add(trimmed);
+    const raw = typeof v === "string" ? v : v == null ? "" : String(v);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      dropped.push({ value: raw, reason: "empty" });
+      continue;
     }
+    const lower = trimmed.toLowerCase();
+    if (lower.length > 254 || !EMAIL_RE.test(lower)) {
+      dropped.push({ value: trimmed, reason: "malformed" });
+      continue;
+    }
+    if (seen.has(lower)) {
+      dropped.push({ value: trimmed, reason: "duplicate" });
+      continue;
+    }
+    if (accepted.length >= MAX_EXTRA_RECIPIENTS) {
+      dropped.push({ value: trimmed, reason: "cap" });
+      continue;
+    }
+    seen.add(lower);
+    accepted.push(lower);
   }
-  return [...out].sort();
+  accepted.sort();
+  return { accepted, dropped };
+}
+
+function normalizeRecipients(input: unknown): string[] {
+  // Single source of truth for "what counts as a valid recipient" — the
+  // PATCH endpoint surfaces the dropped entries via `validateRecipients`;
+  // here we only need the kept set (e.g. when reading a stored array).
+  return validateRecipients(input).accepted;
 }
 
 function rowToSettings(row: SettingsRow): DigestSettings {
