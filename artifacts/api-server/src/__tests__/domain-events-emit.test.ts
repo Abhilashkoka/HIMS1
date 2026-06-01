@@ -703,6 +703,96 @@ describe("domain-event emits", () => {
     });
   });
 
+  it("admission.created fans out to the origin branch on a cross-branch ER-to-ward handoff", async () => {
+    // task-778: same dual fan-out mechanism as admission.transferred —
+    // a patient seen in Branch 3's casualty but admitted into a ward in
+    // Branch 5 should reach partners pinned to either branch.
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: {
+        id: 400,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7720,
+        bed_id: 88,
+        branch_id: 5,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+      },
+      originBranchId: 3,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.created");
+    expect(arg.eventId).toBe("admission.created:400");
+    // Source branch stays the admitting (ward) branch.
+    expect(arg.sourceBranchId).toBe(5);
+    // Origin (casualty) branch is added so partners there see the handoff.
+    expect(arg.additionalBranchIds).toEqual([3]);
+    expect(arg.payload).toMatchObject({ id: 400, patientId: 42, branchId: 5 });
+  });
+
+  it("admission.created does NOT fan out when origin branch matches or is omitted", async () => {
+    // Same-branch admission (origin === admitting): no extra fan-out.
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: { id: 401, patient_id: 42, bed_id: 88, branch_id: 5 },
+      originBranchId: 5,
+    });
+    // Origin omitted entirely (the common case): single-branch fan-out.
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: { id: 402, patient_id: 42, bed_id: 88, branch_id: 5 },
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.additionalBranchIds).toBeNull();
+    expect(emitMock.mock.calls[1]![0]!.additionalBranchIds).toBeNull();
+  });
+
+  it("admission.discharged fans out to the original admitting branch after a cross-branch transfer", async () => {
+    // task-778: a patient admitted in Branch 3, transferred to Branch 5,
+    // and discharged from Branch 5 should still close out for partners
+    // pinned to the original admitting branch.
+    emitAdmissionDischarged({
+      orgId: 7,
+      admission: {
+        id: 312,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7720,
+        bed_id: 142,
+        branch_id: 5,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+        discharge_date: new Date("2026-04-26T11:30:00Z"),
+      },
+      admittingBranchId: 3,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.discharged");
+    expect(arg.eventId).toBe("admission.discharged:312");
+    // Source branch is the discharging branch.
+    expect(arg.sourceBranchId).toBe(5);
+    // Original admitting branch is added to the fan-out.
+    expect(arg.additionalBranchIds).toEqual([3]);
+  });
+
+  it("admission.discharged does NOT fan out when admitting branch matches or is omitted", async () => {
+    emitAdmissionDischarged({
+      orgId: 7,
+      admission: { id: 312, branch_id: 5 } as any,
+      admittingBranchId: 5,
+    });
+    emitAdmissionDischarged({
+      orgId: 7,
+      admission: { id: 313, branch_id: 5 } as any,
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.additionalBranchIds).toBeNull();
+    expect(emitMock.mock.calls[1]![0]!.additionalBranchIds).toBeNull();
+  });
+
   it("emits admission.transferred with old/new bed and branch ids; cross-branch transfer fans out to dest branch too", async () => {
     emitAdmissionTransferred({
       orgId: 7,

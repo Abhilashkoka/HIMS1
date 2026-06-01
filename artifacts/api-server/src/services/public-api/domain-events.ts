@@ -31,6 +31,33 @@ function fire(opts: {
   });
 }
 
+/**
+ * Derive the `additionalBranchIds` fan-out list for an event that can
+ * straddle two branches (a primary "source" branch and a secondary
+ * branch the same event also lands in). Returns the secondary branch in
+ * a single-element array only when it is a valid, positive integer AND
+ * genuinely different from the primary branch; otherwise returns `null`
+ * so same-branch / single-branch events keep their original behaviour.
+ *
+ * Centralised so every cross-branch emitter (transfers, ER-to-ward
+ * handoffs, transfer-then-discharge) applies identical guards. The
+ * `emitEvent` layer additionally dedups subscription rows, and the
+ * (subscription_id, event_id) UNIQUE index on `webhook_deliveries`
+ * guarantees no double delivery for a sub that matched both branches
+ * (task-171).
+ */
+export function deriveCrossBranchFanOut(
+  primaryBranchId: number | null,
+  secondaryBranchId: number | null,
+): number[] | null {
+  if (primaryBranchId === null || secondaryBranchId === null) return null;
+  const primary = Number(primaryBranchId);
+  const secondary = Number(secondaryBranchId);
+  if (!Number.isInteger(secondary) || secondary <= 0) return null;
+  if (secondary === primary) return null;
+  return [secondary];
+}
+
 export function emitPatientCreated(opts: {
   orgId: number;
   patient: {
@@ -502,14 +529,28 @@ export function emitAdmissionCreated(opts: {
     branch_id?: number | null;
     admission_date?: string | Date | null;
   };
+  /**
+   * Branch the patient came FROM when the admission originates in a
+   * different branch than the one the bed is in — e.g. an ER-to-ward
+   * handoff where the patient was registered/seen in Branch A's casualty
+   * but admitted into Branch B's ward. When set and different from the
+   * admission branch, the event also fans out to partners pinned to the
+   * origin branch so they see the patient leave their care (task-171
+   * dual fan-out). Omit / pass `null` for same-branch admissions — the
+   * event then keeps its original single-branch fan-out.
+   */
+  originBranchId?: number | null;
 }): void {
   const a = opts.admission;
   const branch = a.branch_id == null ? null : Number(a.branch_id);
+  const originBranch =
+    opts.originBranchId == null ? null : Number(opts.originBranchId);
   fire({
     orgId: opts.orgId,
     eventType: "admission.created",
     eventId: `admission.created:${a.id}`,
     sourceBranchId: branch,
+    additionalBranchIds: deriveCrossBranchFanOut(branch, originBranch),
     payload: {
       id: a.id,
       patientId: a.patient_id ?? null,
@@ -536,14 +577,29 @@ export function emitAdmissionDischarged(opts: {
     admission_date?: string | Date | null;
     discharge_date?: string | Date | null;
   };
+  /**
+   * Branch the patient was originally admitted to, when it differs from
+   * the branch they are being discharged from — e.g. the patient was
+   * transferred across branch boundaries during the stay (Branch A →
+   * Branch B) and is now discharged from Branch B. Passing the original
+   * admitting branch here fans the discharge out to partners pinned to
+   * that branch too, so they can close out the episode they originally
+   * saw (task-171 dual fan-out). Omit / pass `null` when the patient was
+   * admitted and discharged from the same branch — the event then keeps
+   * its original single-branch fan-out.
+   */
+  admittingBranchId?: number | null;
 }): void {
   const a = opts.admission;
   const branch = a.branch_id == null ? null : Number(a.branch_id);
+  const admittingBranch =
+    opts.admittingBranchId == null ? null : Number(opts.admittingBranchId);
   fire({
     orgId: opts.orgId,
     eventType: "admission.discharged",
     eventId: `admission.discharged:${a.id}`,
     sourceBranchId: branch,
+    additionalBranchIds: deriveCrossBranchFanOut(branch, admittingBranch),
     payload: {
       id: a.id,
       patientId: a.patient_id ?? null,
@@ -663,26 +719,13 @@ export function emitAdmissionTransferred(opts: {
   // (task-171). Only set when both branches are non-null AND
   // different — same-branch bed swaps and bed-clearing transfers
   // (newBranchId == null) keep the original single-branch fan-out.
-  // emitEvent dedups subscription rows internally, and the
-  // (subscription_id, event_id) UNIQUE index on webhook_deliveries
-  // guarantees no double delivery for a sub that somehow matched
-  // both branches.
-  const additionalBranchIds: number[] = [];
-  if (
-    oldBranch !== null &&
-    newBranch !== null &&
-    Number.isInteger(newBranch) &&
-    newBranch > 0 &&
-    newBranch !== oldBranch
-  ) {
-    additionalBranchIds.push(newBranch);
-  }
+  const additionalBranchIds = deriveCrossBranchFanOut(oldBranch, newBranch);
   fire({
     orgId: opts.orgId,
     eventType: "admission.transferred",
     eventId: `admission.transferred:${a.id}:${transferredAt}`,
     sourceBranchId: oldBranch,
-    additionalBranchIds: additionalBranchIds.length > 0 ? additionalBranchIds : null,
+    additionalBranchIds,
     payload: {
       id: a.id,
       patientId: a.patient_id ?? null,
