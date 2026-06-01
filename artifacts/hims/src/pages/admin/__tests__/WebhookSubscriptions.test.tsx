@@ -707,6 +707,27 @@ const defaultDeliveryAlertThresholdsResponse =
 let deliveryAlertThresholdsResponse: DeliveryAlertThresholdsFixture =
   defaultDeliveryAlertThresholdsResponse();
 
+// Task #782: canonical event catalogue served at
+// GET /public-api/webhooks/event-catalog. Mirrors the server's
+// ALL_WEBHOOK_EVENT_NAMES (live names only) + the retired→canonical
+// map. Deliberately excludes billing.posted / billing.paid from
+// `events` so the picker can never offer them.
+interface EventCatalogFixture {
+  events: { name: string; scope: "branch" | "org" | "either" }[];
+  retired: Record<string, string>;
+}
+const defaultEventCatalogResponse = (): EventCatalogFixture => ({
+  events: [
+    { name: "patient.created", scope: "branch" },
+    { name: "visit.updated", scope: "branch" },
+    { name: "bill.created", scope: "branch" },
+    { name: "bill.paid", scope: "branch" },
+    { name: "ping.test", scope: "either" },
+  ],
+  retired: { "billing.posted": "bill.created", "billing.paid": "bill.paid" },
+});
+let eventCatalogResponse: EventCatalogFixture = defaultEventCatalogResponse();
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -837,6 +858,11 @@ vi.mock("@/lib/authFetch", () => ({
     // would hydrate as an empty list and skip the link assertions).
     if (url.includes("/public-api/webhooks/top-bytes-held")) {
       return json(topBytesHeldResponse);
+    }
+    // Task #782: canonical event catalogue feeding the create/edit
+    // event pickers.
+    if (url.includes("/public-api/webhooks/event-catalog")) {
+      return json(eventCatalogResponse);
     }
     // Task #250: slow `/v1/bills` audit log + per-org config. The card
     // sits next to Recent deliveries, so every renderPage() now hits
@@ -1371,6 +1397,8 @@ describe("WebhookSubscriptions retention staleness", () => {
     // earlier test that pinned an overrides shape doesn't leak into
     // the next org-admin render.
     deliveryAlertThresholdsResponse = defaultDeliveryAlertThresholdsResponse();
+    // Task #782: reset the event-catalogue fixture between tests.
+    eventCatalogResponse = defaultEventCatalogResponse();
     // Task #414: reset the deliveries-list fixture so the deliveries
     // banner test (or any other test that overrides it) doesn't leak
     // its `unfilteredTotal > 0` shape into unrelated cases.
@@ -15905,6 +15933,125 @@ describe("WebhookSubscriptions — filter-rescue purger disarmed indicator (Task
     expect(stall.getAttribute("data-severity")).toBe("warning");
     expect(
       screen.queryByTestId("text-filter-rescue-disarmed"),
+    ).not.toBeInTheDocument();
+  });
+});
+
+
+describe("WebhookSubscriptions event picker (Task #782)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+    eventCatalogResponse = defaultEventCatalogResponse();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    eventCatalogResponse = defaultEventCatalogResponse();
+    subsListResponse = { rows: [] };
+  });
+
+  it("offers canonical events as picker chips but never the retired billing.* names", async () => {
+    renderPage();
+
+    // The picker hydrates from the catalogue endpoint.
+    await screen.findByTestId("create-webhook-event-option-patient.created");
+
+    const picker = screen.getByTestId("create-webhook-event-picker");
+    const optionNames = within(picker)
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("data-testid"));
+
+    // Retired names must not appear as selectable options.
+    expect(
+      screen.queryByTestId("create-webhook-event-option-billing.posted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("create-webhook-event-option-billing.paid"),
+    ).not.toBeInTheDocument();
+    expect(optionNames).not.toContain(
+      "create-webhook-event-option-billing.posted",
+    );
+    expect(optionNames).not.toContain(
+      "create-webhook-event-option-billing.paid",
+    );
+
+    // And the canonical replacements are present.
+    expect(
+      screen.getByTestId("create-webhook-event-option-bill.created"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("create-webhook-event-option-bill.paid"),
+    ).toBeInTheDocument();
+  });
+
+  it("clicking a picker chip toggles it into the comma-separated field", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderPage();
+
+    await screen.findByTestId("create-webhook-event-option-patient.created");
+    const input = screen.getByTestId("input-webhook-events") as HTMLInputElement;
+    expect(input.value).toBe("");
+
+    await user.click(
+      screen.getByTestId("create-webhook-event-option-patient.created"),
+    );
+    expect(input.value).toBe("patient.created");
+
+    await user.click(
+      screen.getByTestId("create-webhook-event-option-bill.paid"),
+    );
+    expect(input.value).toBe("patient.created, bill.paid");
+
+    // Clicking again removes it.
+    await user.click(
+      screen.getByTestId("create-webhook-event-option-patient.created"),
+    );
+    expect(input.value).toBe("bill.paid");
+  });
+
+  it("surfaces a one-click swap when an edited subscription still references a retired name", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    subsListResponse = {
+      rows: [
+        {
+          id: 7,
+          url: "https://hooks.example.com/legacy",
+          branch_id: 1,
+          event_types: ["billing.posted", "patient.created"],
+          is_active: true,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+      ],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await user.click(await screen.findByTestId("button-edit-webhook-7"));
+
+    const notice = await screen.findByTestId(
+      "edit-webhook-retired-notice-billing.posted",
+    );
+    expect(notice).toHaveTextContent("bill.created");
+
+    await user.click(
+      screen.getByTestId("button-edit-webhook-swap-billing.posted"),
+    );
+
+    const input = screen.getByTestId(
+      "input-edit-webhook-events",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("bill.created, patient.created");
+    expect(
+      screen.queryByTestId("edit-webhook-retired-notice-billing.posted"),
     ).not.toBeInTheDocument();
   });
 });

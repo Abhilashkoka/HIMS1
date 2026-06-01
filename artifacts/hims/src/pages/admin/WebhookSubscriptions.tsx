@@ -325,6 +325,113 @@ function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
 }
 
+// ── Webhook event catalogue (Task #782) ────────────────────────────────────
+//
+// The create/edit forms keep the event list as a single comma-separated
+// text field, but the picker chips below them are the *only* affordance
+// admins should reach for. The chip set is sourced from the published
+// catalogue endpoint (which mirrors `ALL_WEBHOOK_EVENT_NAMES` on the
+// server) so the retired `billing.posted` / `billing.paid` names are
+// never offered — subscribing to them now returns a hard
+// `retired_webhook_event` 400, so surfacing them as a clickable option
+// would only lead admins straight into that error. The `retired` map
+// powers the inline "swap to the canonical name" affordance in the edit
+// dialog for subscriptions that still reference an old alias.
+interface WebhookEventCatalog {
+  events: { name: string; scope: "branch" | "org" | "either" }[];
+  retired: Record<string, string>;
+}
+
+// Split a comma-separated event field into trimmed, non-empty names.
+function parseEventList(raw: string): string[] {
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+// Toggle a single canonical event name in/out of the comma-separated
+// field, preserving the order of the names already present.
+function toggleEventInList(raw: string, name: string): string {
+  const list = parseEventList(raw);
+  const idx = list.indexOf(name);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(name);
+  return list.join(", ");
+}
+
+// Given the current field value and the catalogue's retired→canonical
+// map, return the retired names the admin still has selected alongside
+// their canonical replacement so the edit dialog can offer a one-click
+// swap. Canonical replacements that aren't in the live catalogue are
+// still surfaced (the swap target is whatever the server published).
+function retiredSelections(
+  raw: string,
+  retired: Record<string, string>,
+): { retired: string; canonical: string }[] {
+  const present = new Set(parseEventList(raw));
+  return Object.entries(retired)
+    .filter(([name]) => present.has(name))
+    .map(([name, canonical]) => ({ retired: name, canonical }));
+}
+
+// Replace a retired name with its canonical replacement in-place. If the
+// canonical name is already selected the retired one is just dropped so
+// we never end up with a duplicate.
+function swapRetiredInList(
+  raw: string,
+  retiredName: string,
+  canonical: string,
+): string {
+  const list = parseEventList(raw);
+  const out: string[] = [];
+  for (const name of list) {
+    if (name === retiredName) {
+      if (!list.includes(canonical) && !out.includes(canonical)) out.push(canonical);
+      continue;
+    }
+    out.push(name);
+  }
+  return out.join(", ");
+}
+
+// Clickable chip row of canonical event names. Selected names render as
+// solid badges; clicking toggles membership in the comma-separated
+// field. Retired names are absent by construction — they're filtered out
+// of the catalogue server-side — so they can never be offered here.
+function EventCatalogPicker({
+  events,
+  value,
+  onToggle,
+  testIdPrefix,
+}: {
+  events: string[];
+  value: string;
+  onToggle: (name: string) => void;
+  testIdPrefix: string;
+}) {
+  const selected = useMemo(() => new Set(parseEventList(value)), [value]);
+  if (events.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5" data-testid={`${testIdPrefix}-event-picker`}>
+      {events.map((name) => {
+        const isSel = selected.has(name);
+        return (
+          <Button
+            key={name}
+            type="button"
+            size="sm"
+            variant={isSel ? "default" : "outline"}
+            className="h-7 px-2 text-xs font-normal"
+            onClick={() => onToggle(name)}
+            aria-pressed={isSel}
+            data-testid={`${testIdPrefix}-event-option-${name}`}
+          >
+            {name}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
 // Task #484 — instrumentation for the "filter is hiding rows" rescue
 // banners on Active subscriptions (Task #356) and Recent deliveries
 // (Task #414). Each banner show + Show-all click fires a single event
@@ -11289,6 +11396,24 @@ export default function WebhookSubscriptions() {
     return [];
   }, [isOrgAdmin, branchesQuery.data, user?.branchId, user?.branchName]);
 
+  // Canonical event catalogue (Task #782) — drives the create/edit event
+  // pickers so admins only ever click live, subscribable names. Retired
+  // aliases (billing.posted / billing.paid) are filtered out server-side
+  // and so never appear as options.
+  const eventCatalogQuery = useQuery<WebhookEventCatalog>({
+    queryKey: ["public-api-webhook-event-catalog"],
+    queryFn: () => jsonFetch<WebhookEventCatalog>("/public-api/webhooks/event-catalog"),
+    staleTime: 5 * 60 * 1000,
+  });
+  const catalogEventNames = useMemo(
+    () => (eventCatalogQuery.data?.events ?? []).map((e) => e.name),
+    [eventCatalogQuery.data],
+  );
+  const retiredEventMap = useMemo(
+    () => eventCatalogQuery.data?.retired ?? {},
+    [eventCatalogQuery.data],
+  );
+
   // Create form state
   const [url, setUrl] = useState("");
   const [eventsRaw, setEventsRaw] = useState("");
@@ -18065,6 +18190,12 @@ export default function WebhookSubscriptions() {
                 placeholder="patient.created, visit.updated"
                 data-testid="input-webhook-events"
               />
+              <EventCatalogPicker
+                events={catalogEventNames}
+                value={eventsRaw}
+                onToggle={(name) => setEventsRaw((prev) => toggleEventInList(prev, name))}
+                testIdPrefix="create-webhook"
+              />
             </div>
           </div>
 
@@ -24502,6 +24633,39 @@ export default function WebhookSubscriptions() {
                   placeholder="patient.created, visit.updated"
                   data-testid="input-edit-webhook-events"
                 />
+                <EventCatalogPicker
+                  events={catalogEventNames}
+                  value={editEventsRaw}
+                  onToggle={(name) => setEditEventsRaw((prev) => toggleEventInList(prev, name))}
+                  testIdPrefix="edit-webhook"
+                />
+                {retiredSelections(editEventsRaw, retiredEventMap).map(({ retired, canonical }) => (
+                  <div
+                    key={retired}
+                    className="flex items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                    data-testid={`edit-webhook-retired-notice-${retired}`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        <code>{retired}</code> was retired. Subscribing to it will be rejected — swap to{" "}
+                        <code>{canonical}</code>.
+                      </span>
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 px-2 text-xs"
+                      onClick={() =>
+                        setEditEventsRaw((prev) => swapRetiredInList(prev, retired, canonical))
+                      }
+                      data-testid={`button-edit-webhook-swap-${retired}`}
+                    >
+                      Swap to {canonical}
+                    </Button>
+                  </div>
+                ))}
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox

@@ -75,7 +75,12 @@ import {
   RetiredWebhookEventError,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
-import { WebhookEvents } from "../services/public-api/webhook-events";
+import {
+  WebhookEvents,
+  ALL_WEBHOOK_EVENT_NAMES,
+  RETIRED_EVENT_NAMES,
+  WEBHOOK_EVENT_SCOPE,
+} from "../services/public-api/webhook-events";
 import {
   bootstrapSavedViews,
   listSavedViews,
@@ -357,6 +362,26 @@ router.get("/public-api/docs/:name", async (req, res) => {
   } catch {
     res.status(404).type("text/plain").send("not_found");
   }
+});
+
+// ── Webhook event catalogue ───────────────────────────────────────────────
+//
+// Machine-readable companion to docs/webhook-events.md so the admin UI's
+// event picker can source its selectable options from the canonical
+// catalogue instead of a hand-maintained (and easily stale) client-side
+// enum. `events` lists only the live, subscribable names; `retired` maps
+// each removed alias to its canonical replacement so the editor can offer
+// a one-click swap when an old subscription still references one. No auth
+// required — these names are part of the public partner contract and are
+// already published in the markdown docs.
+router.get("/public-api/webhooks/event-catalog", (_req, res) => {
+  res.json({
+    events: ALL_WEBHOOK_EVENT_NAMES.map((name) => ({
+      name,
+      scope: WEBHOOK_EVENT_SCOPE[name],
+    })),
+    retired: RETIRED_EVENT_NAMES,
+  });
 });
 
 // ── Admin: API key management ─────────────────────────────────────────────
