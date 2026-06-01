@@ -1217,7 +1217,20 @@ const digestPreviewQuerySchema = z.object({
   minuteOfHour: z.coerce.number().int().min(0).max(59).optional(),
   dayOfWeek: z.coerce.number().int().min(0).max(6).optional(),
   timezone: z.string().min(1).max(64).optional(),
+  // Recipient-related settings are accepted as comma/semicolon/newline
+  // separated strings (a single GET-friendly param each) so the preview
+  // can reflect unsaved edits to the extras and opt-out lists live. The
+  // service re-validates/normalises each address.
+  extraRecipients: z.string().max(8192).optional(),
+  excludedRecipients: z.string().max(8192).optional(),
 }).strict();
+
+function splitRecipientParam(raw: string): string[] {
+  return raw
+    .split(/[\n,;]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
 
 router.get("/admin/alert-digest-settings/preview", ...adminOnly, async (req, res) => {
   const parsed = digestPreviewQuerySchema.safeParse(req.query);
@@ -1233,6 +1246,8 @@ router.get("/admin/alert-digest-settings/preview", ...adminOnly, async (req, res
     minuteOfHour?: number;
     dayOfWeek?: number;
     timezone?: string;
+    extraRecipients?: string[];
+    excludedRecipients?: string[];
   } = {};
   if (q.enabled !== undefined) overrides.enabled = q.enabled === "true";
   if (q.frequency !== undefined) overrides.frequency = q.frequency;
@@ -1240,6 +1255,10 @@ router.get("/admin/alert-digest-settings/preview", ...adminOnly, async (req, res
   if (q.minuteOfHour !== undefined) overrides.minuteOfHour = q.minuteOfHour;
   if (q.dayOfWeek !== undefined) overrides.dayOfWeek = q.dayOfWeek;
   if (q.timezone !== undefined) overrides.timezone = q.timezone;
+  if (q.extraRecipients !== undefined)
+    overrides.extraRecipients = splitRecipientParam(q.extraRecipients);
+  if (q.excludedRecipients !== undefined)
+    overrides.excludedRecipients = splitRecipientParam(q.excludedRecipients);
   try {
     const preview = await previewDigest(overrides);
     res.json(preview);

@@ -871,6 +871,55 @@ export async function filterOutAlertDigestOptOuts(
   return emails.filter(e => !optedOut.has(e.trim().toLowerCase()));
 }
 
+/**
+ * Drop any address present on the centralized cross-digest opt-out list
+ * (`admin_alert_digest_settings.excluded_recipients`). Comparison is
+ * case-insensitive; the caller's casing is preserved in the output.
+ */
+function applyExcludedRecipients(
+  emails: string[],
+  excluded: readonly string[],
+): string[] {
+  if (excluded.length === 0) return emails;
+  const blocked = new Set(excluded.map(e => e.trim().toLowerCase()));
+  return emails.filter(e => !blocked.has(e.trim().toLowerCase()));
+}
+
+export interface ResolvedBucketRecipients {
+  /** Raw role-derived admin emails for the org (pre per-user opt-out). */
+  roleEmails: string[];
+  /** Role emails after dropping per-user opt-outs. */
+  filteredRoleEmails: string[];
+  /**
+   * Final recipient list the digest would actually be delivered to:
+   * (role admins after per-user opt-out) ∪ operator extras, minus the
+   * centralized opt-out list. De-duplicated, lower-cased, sorted.
+   */
+  recipients: string[];
+}
+
+/**
+ * Resolve the exact recipient list a per-org digest bucket would be sent
+ * to, using the same rules as the scheduled send: role-derived org/super
+ * admins (per-user opt-outs dropped) unioned with operator-configured
+ * extra recipients, minus the centralized cross-digest opt-out list.
+ *
+ * Shared by `runAdminAlertDigest` (the real send) and `previewDigest`
+ * (the read-only admin preview) so the preview can never drift from what
+ * the scheduler would actually deliver.
+ */
+export async function resolveDigestRecipientsForOrg(
+  orgId: number | null,
+  extraEmails: readonly string[],
+  excludedEmails: readonly string[],
+): Promise<ResolvedBucketRecipients> {
+  const roleEmails = await getAdminEmails(orgId);
+  const filteredRoleEmails = await filterOutAlertDigestOptOuts(roleEmails);
+  const unioned = [...new Set([...filteredRoleEmails, ...extraEmails])];
+  const recipients = applyExcludedRecipients(unioned, excludedEmails).sort();
+  return { roleEmails, filteredRoleEmails, recipients };
+}
+
 function fingerprintAlerts(alerts: AdminAlertRow[]): string {
   return alerts
     .map(a => a.code)
@@ -944,6 +993,29 @@ export interface DigestPreview {
   nextTriggerAt: string | null;
   /** Echo of the timezone used so the client can format `nextTriggerAt`. */
   timezone: string;
+  /**
+   * De-duplicated, sorted union of every address the next digest would be
+   * delivered to across all active-alert org buckets — computed from the
+   * same resolution path the scheduled send uses (role admins minus
+   * per-user opt-outs, plus operator extras, minus the centralized
+   * opt-out list). Empty when there are no active alerts (nothing sends)
+   * or when no recipients resolve.
+   */
+  recipients: string[];
+  /** Convenience count == `recipients.length`. */
+  recipientCount: number;
+  /**
+   * Per-org breakdown so the UI can explain *why* an address is (or is
+   * not) on the list. `orgId === null` is the cross-tenant infra bucket
+   * (delivered to all admins). Only buckets with at least one active
+   * alert appear, matching the scheduled send.
+   */
+  recipientBuckets: DigestPreviewRecipientBucket[];
+}
+
+export interface DigestPreviewRecipientBucket {
+  orgId: number | null;
+  recipients: string[];
 }
 
 const NO_ALERTS_HTML = `<div style="font-family:system-ui,sans-serif;color:#111">
@@ -992,12 +1064,21 @@ export async function previewDigest(
     ...(overrides?.timezone !== undefined && isValidTimezone(overrides.timezone)
       ? { timezone: overrides.timezone }
       : {}),
+    ...(overrides?.extraRecipients !== undefined
+      ? { extraRecipients: normalizeRecipients(overrides.extraRecipients) }
+      : {}),
+    ...(overrides?.excludedRecipients !== undefined
+      ? { excludedRecipients: normalizeRecipients(overrides.excludedRecipients) }
+      : {}),
   };
 
   const nextTriggerAt = computeNextTriggerAt(effective, now);
   const alerts = await listActiveAdminAlerts();
 
   if (alerts.length === 0) {
+    // Nothing is active, so the next digest sends to nobody. Report an
+    // empty recipient set rather than guessing, keeping the preview
+    // faithful to what the scheduler would actually do.
     return {
       settings: effective,
       subject: "[HIMS] No admin alerts to report",
@@ -1007,8 +1088,29 @@ export async function previewDigest(
       hasAlerts: false,
       nextTriggerAt: nextTriggerAt ? nextTriggerAt.toISOString() : null,
       timezone: effective.timezone,
+      recipients: [],
+      recipientCount: 0,
+      recipientBuckets: [],
     };
   }
+
+  // Resolve recipients per active-alert org bucket using exactly the same
+  // path the scheduled send takes, so the preview can't drift from the
+  // real delivery list. Uses the effective (possibly-overridden) extras
+  // and exclusions so unsaved edits are reflected live.
+  const orgIds = [...new Set(alerts.map(a => a.orgId))];
+  const recipientBuckets: DigestPreviewRecipientBucket[] = [];
+  const allRecipients = new Set<string>();
+  for (const orgId of orgIds) {
+    const { recipients } = await resolveDigestRecipientsForOrg(
+      orgId,
+      effective.extraRecipients,
+      effective.excludedRecipients,
+    );
+    recipientBuckets.push({ orgId, recipients });
+    for (const r of recipients) allRecipients.add(r);
+  }
+  const recipients = [...allRecipients].sort();
 
   const rendered = renderDigest(alerts);
   return {
@@ -1020,6 +1122,9 @@ export async function previewDigest(
     hasAlerts: true,
     nextTriggerAt: nextTriggerAt ? nextTriggerAt.toISOString() : null,
     timezone: effective.timezone,
+    recipients,
+    recipientCount: recipients.length,
+    recipientBuckets,
   };
 }
 
@@ -1085,6 +1190,10 @@ export async function runAdminAlertDigest(opts?: {
   // the configured ops recipients get the same notifications as role-derived
   // admins. Read once outside the loop.
   const extraEmails = await getDigestExtraRecipients();
+  // Centralized cross-digest opt-out list — addresses here are dropped
+  // from every digest's recipient list before send (the documented
+  // contract on `excluded_recipients`). Read once outside the loop.
+  const excludedEmails = await getDigestExcludedRecipients();
 
   await ensureLogTable();
   const today = new Date().toISOString().slice(0, 10);
@@ -1104,12 +1213,13 @@ export async function runAdminAlertDigest(opts?: {
   let anyBucketGenuinelyEmpty = false;
 
   for (const [orgId, bucketAlerts] of buckets) {
-    const roleEmails = await getAdminEmails(orgId);
     // Task #648: drop users who opted out of the admin alert digest
     // before deduping with operator-configured extras (extras are
-    // shared inboxes and bypass per-user opt-out by design).
-    const filteredRoleEmails = await filterOutAlertDigestOptOuts(roleEmails);
-    const recipients = [...new Set([...filteredRoleEmails, ...extraEmails])].sort();
+    // shared inboxes and bypass per-user opt-out by design). The shared
+    // resolver also applies the centralized cross-digest opt-out list so
+    // the preview and the real send can never diverge.
+    const { roleEmails, filteredRoleEmails, recipients } =
+      await resolveDigestRecipientsForOrg(orgId, extraEmails, excludedEmails);
     if (recipients.length === 0) {
       if (
         roleEmails.length > 0 &&

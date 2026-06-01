@@ -1597,6 +1597,7 @@ interface DigestSettings {
   lastPeriodId: string | null;
   updatedAt: string | null;
   extraRecipients: string[];
+  excludedRecipients: string[];
   immediateEmailThreshold: number;
 }
 
@@ -1739,15 +1740,7 @@ function AlertDigestTab() {
   // the merged form state so admins see the next-send timestamp and email
   // body update as they tweak the cadence — without committing changes or
   // triggering an actual send.
-  const previewQuery = useQuery<{
-    subject: string;
-    text: string;
-    html: string;
-    alertCount: number;
-    hasAlerts: boolean;
-    nextTriggerAt: string | null;
-    timezone: string;
-  }>({
+  const previewQuery = useQuery<DigestPreviewData>({
     queryKey: [
       "admin-alert-digest-preview",
       merged?.enabled,
@@ -1756,6 +1749,11 @@ function AlertDigestTab() {
       merged?.minuteOfHour,
       merged?.dayOfWeek,
       merged?.timezone,
+      // Recipient-related edits feed the live recipient list. Extras come
+      // from the (possibly-unsaved) textarea; exclusions from the saved
+      // settings since this tab has no opt-out editor.
+      recipientsText,
+      (merged?.excludedRecipients ?? []).join(","),
     ],
     enabled: !!merged,
     queryFn: async () => {
@@ -1767,6 +1765,14 @@ function AlertDigestTab() {
         params.set("minuteOfHour", String(merged.minuteOfHour));
         params.set("dayOfWeek", String(merged.dayOfWeek));
         params.set("timezone", merged.timezone);
+        // Send the live extras (parsed from the textarea) and the saved
+        // exclusion list so the resolved recipient list reflects what
+        // the next digest would actually deliver to.
+        params.set("extraRecipients", recipientsText);
+        params.set(
+          "excludedRecipients",
+          (merged.excludedRecipients ?? []).join(","),
+        );
       }
       const r = await authFetch(
         `${API}/admin/alert-digest-settings/preview?${params.toString()}`,
@@ -2208,6 +2214,9 @@ interface DigestPreviewData {
   hasAlerts: boolean;
   nextTriggerAt: string | null;
   timezone: string;
+  recipients: string[];
+  recipientCount: number;
+  recipientBuckets: { orgId: number | null; recipients: string[] }[];
 }
 
 function formatNextTrigger(iso: string, timezone: string): string {
@@ -2226,6 +2235,85 @@ function formatNextTrigger(iso: string, timezone: string): string {
   } catch {
     return new Date(iso).toISOString();
   }
+}
+
+function DigestRecipientList({ preview }: { preview: DigestPreviewData }) {
+  const [expanded, setExpanded] = useState(false);
+  const recipients = preview.recipients ?? [];
+  const count = preview.recipientCount ?? recipients.length;
+  const SAMPLE = 8;
+  const visible = expanded ? recipients : recipients.slice(0, SAMPLE);
+  const hidden = recipients.length - visible.length;
+
+  if (!preview.hasAlerts) {
+    return (
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="text-digest-recipients-none-alerts"
+      >
+        No recipients — the next digest won&rsquo;t be sent because there are no active alerts.
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5" data-testid="panel-digest-recipients">
+      <p className="text-sm font-medium">
+        Recipients{" "}
+        <span
+          className="text-muted-foreground font-normal"
+          data-testid="text-digest-recipient-count"
+        >
+          ({count})
+        </span>
+      </p>
+      {count === 0 ? (
+        <p
+          className="text-xs text-destructive"
+          data-testid="text-digest-recipients-empty"
+        >
+          No one would receive the next digest. Check the role-based admin list, additional recipients, and opt-out list.
+        </p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1.5" data-testid="list-digest-recipients">
+            {visible.map(email => (
+              <span
+                key={email}
+                className="inline-block rounded bg-background border px-1.5 py-0.5 text-xs font-mono"
+                data-testid={`chip-digest-recipient-${email}`}
+              >
+                {email}
+              </span>
+            ))}
+          </div>
+          {hidden > 0 && (
+            <button
+              type="button"
+              className="text-xs font-medium text-foreground hover:underline"
+              onClick={() => setExpanded(true)}
+              data-testid="button-digest-recipients-show-all"
+            >
+              Show {hidden} more
+            </button>
+          )}
+          {expanded && recipients.length > SAMPLE && (
+            <button
+              type="button"
+              className="text-xs font-medium text-foreground hover:underline"
+              onClick={() => setExpanded(false)}
+              data-testid="button-digest-recipients-collapse"
+            >
+              Show fewer
+            </button>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Resolved from org/super admins plus additional recipients, minus opt-outs. Updates as you edit; no email is sent.
+          </p>
+        </>
+      )}
+    </div>
+  );
 }
 
 function DigestPreviewPanel({
@@ -2287,6 +2375,10 @@ function DigestPreviewPanel({
           Could not load preview: {(previewQuery.error as Error).message}
         </p>
       ) : null}
+
+      {preview && merged.enabled && merged.frequency !== "off" && (
+        <DigestRecipientList preview={preview} />
+      )}
 
       {preview && (
         <Collapsible open={bodyOpen} onOpenChange={setBodyOpen}>
