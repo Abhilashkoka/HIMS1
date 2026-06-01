@@ -51,33 +51,41 @@ function parseArrayLit(lit: string): string[] {
 }
 
 vi.mock("@workspace/db", () => {
+  const execute = vi.fn(async (q: any) => {
+    const { text, params } = compile(q);
+    if (
+      text.includes("create table") ||
+      text.includes("alter table") ||
+      text.includes("create index") ||
+      text.includes("create unique index") ||
+      text.startsWith("do $$")
+    ) {
+      return { rows: [] };
+    }
+    if (text.startsWith("insert into webhook_subscriptions")) {
+      const [orgId, branchId, url, _secret, eventsLit, _createdBy] = params;
+      const row: Sub = {
+        id: nextSubId++,
+        org_id: Number(orgId),
+        branch_id: branchId == null ? null : Number(branchId),
+        url: String(url),
+        event_types: parseArrayLit(String(eventsLit)),
+      };
+      subs.push(row);
+      return { rows: [{ id: row.id }] };
+    }
+    return { rows: [] };
+  });
   return {
     db: {
-      execute: vi.fn(async (q: any) => {
-        const { text, params } = compile(q);
-        if (
-          text.includes("create table") ||
-          text.includes("alter table") ||
-          text.includes("create index") ||
-          text.includes("create unique index") ||
-          text.startsWith("do $$")
-        ) {
-          return { rows: [] };
-        }
-        if (text.startsWith("insert into webhook_subscriptions")) {
-          const [orgId, branchId, url, _secret, eventsLit, _createdBy] = params;
-          const row: Sub = {
-            id: nextSubId++,
-            org_id: Number(orgId),
-            branch_id: branchId == null ? null : Number(branchId),
-            url: String(url),
-            event_types: parseArrayLit(String(eventsLit)),
-          };
-          subs.push(row);
-          return { rows: [{ id: row.id }] };
-        }
-        return { rows: [] };
-      }),
+      execute,
+      // updateSubscription wraps its read/write in db.transaction. The
+      // accept-path edit tests run past validation into the tx, so the
+      // mock hands the callback a `tx` with the same execute handler.
+      // The SELECT ... FOR UPDATE returns no rows here, so the update
+      // resolves to null (subscription not found) — which is exactly
+      // what we assert: validation passed without throwing.
+      transaction: vi.fn(async (cb: any) => cb({ execute })),
     },
   };
 });
@@ -551,5 +559,76 @@ describe("updateSubscription rejects retired event names", () => {
       code: "retired_webhook_event",
       retiredEvents: [{ event: "billing.paid", canonical: "bill.paid" }],
     });
+  });
+});
+
+describe("updateSubscription rejects unknown event names", () => {
+  // Mirrors the createSubscription unknown-event suite for the edit
+  // path: a partner who fixes one typo by editing the subscription
+  // must not be able to re-introduce a different unknown name and
+  // silently get zero deliveries again. The PATCH path now applies the
+  // same KNOWN_WEBHOOK_EVENT_NAMES guard the POST path uses. The
+  // accept cases run past validation into the (mocked) transaction,
+  // which finds no existing row and resolves to null — proving
+  // validation passed without throwing.
+
+  beforeEach(() => {
+    subs.length = 0;
+    nextSubId = 1;
+  });
+
+  it("accepts canonical event names from the published catalogue", async () => {
+    await expect(
+      updateSubscription(
+        1,
+        99,
+        null,
+        { eventTypes: ["patient.created", "visit.created", "bill.paid"] },
+        7,
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it("accepts the wildcard \"*\" on edit", async () => {
+    await expect(
+      updateSubscription(1, 99, null, { eventTypes: ["*"] }, 7),
+    ).resolves.toBeNull();
+  });
+
+  it("rejects an unknown event name with structured fields", async () => {
+    await expect(
+      updateSubscription(
+        1,
+        99,
+        null,
+        { eventTypes: ["patiet.created"] },
+        7,
+      ),
+    ).rejects.toMatchObject({
+      name: "UnknownWebhookEventError",
+      code: "unknown_webhook_event",
+      unknownEvents: ["patiet.created"],
+      docsUrl: WEBHOOK_EVENTS_DOCS_PATH,
+    });
+  });
+
+  it("surfaces every unknown name in a mixed list", async () => {
+    let caught: unknown = null;
+    try {
+      await updateSubscription(
+        1,
+        99,
+        null,
+        { eventTypes: ["patient.created", "patiet.created", "vist.created"] },
+        7,
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.unknownEvents).toEqual(["patiet.created", "vist.created"]);
+    expect(err.message).toContain("patiet.created");
+    expect(err.message).toContain("vist.created");
   });
 });
