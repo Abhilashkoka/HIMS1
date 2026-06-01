@@ -390,10 +390,17 @@ function JournalEntriesTab() {
             <tbody>
               {form.lines.map((l, i) => (
                 <tr key={i}>
-                  <td className="py-1"><select value={l.account_id} onChange={e => updateLine(i, "account_id", e.target.value)} className="w-full border rounded px-2 py-1 text-sm">
-                    <option value="">Select account...</option>
-                    {postingAccounts.map((a: any) => <option key={a.id} value={a.id}>{a.account_code} - {a.account_name}</option>)}
-                  </select></td>
+                  <td className="py-1"><SearchableCombobox
+                    options={postingAccounts.map((a: any) => ({ value: String(a.id), label: `${a.account_code} - ${a.account_name}` }))}
+                    value={l.account_id ? String(l.account_id) : ""}
+                    onChange={(v) => updateLine(i, "account_id", v)}
+                    placeholder="Select account…"
+                    searchPlaceholder="Search accounts…"
+                    emptyText="No accounts match."
+                    ariaLabel="Account"
+                    className="w-full"
+                    triggerClassName="w-full min-w-0"
+                  /></td>
                   <td className="py-1"><input type="number" value={l.debit_amount} onChange={e => updateLine(i, "debit_amount", e.target.value)} className="w-full border rounded px-2 py-1 text-sm text-right" placeholder="0" /></td>
                   <td className="py-1"><input type="number" value={l.credit_amount} onChange={e => updateLine(i, "credit_amount", e.target.value)} className="w-full border rounded px-2 py-1 text-sm text-right" placeholder="0" /></td>
                   <td className="py-1"><input value={l.cost_centre} onChange={e => updateLine(i, "cost_centre", e.target.value)} className="w-full border rounded px-2 py-1 text-sm" placeholder="OPD/IPD..." /></td>
@@ -1842,17 +1849,17 @@ function DigestHistoryTab() {
             />
           </div>
           <div>
-            <label className="block text-xs text-gray-500">Branch</label>
-            <select
+            <label className="block text-xs text-gray-500" id="ack-history-branch-label">Branch</label>
+            <SearchableCombobox
+              options={(branches || []).map((b) => ({ value: String(b.id), label: b.name }))}
               value={filters.branch_id}
-              onChange={(e) => setFilters({ ...filters, branch_id: e.target.value })}
-              className="border rounded px-2 py-1 text-sm min-w-[180px]"
-            >
-              <option value="">All branches</option>
-              {branches?.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
+              onChange={(v) => setFilters({ ...filters, branch_id: v })}
+              placeholder="All branches"
+              allLabel="All branches"
+              searchPlaceholder="Search branches…"
+              emptyText="No branches match."
+              ariaLabelledBy="ack-history-branch-label"
+            />
           </div>
           <button
             onClick={() =>
@@ -2619,11 +2626,18 @@ function VendorPaymentsTab() {
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Supplier *</label>
-              <select value={advForm.supplier_id} onChange={e => setAdvForm({ ...advForm, supplier_id: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
-                <option value="">— Select supplier —</option>
-                {(suppliers || []).map((s: any) => <option key={s.id} value={s.id}>{s.supplier_name}</option>)}
-              </select>
+              <label className="block text-xs text-gray-500 mb-1" id="adv-supplier-label">Supplier *</label>
+              <SearchableCombobox
+                options={(suppliers || []).map((s: any) => ({ value: String(s.id), label: s.supplier_name, hint: s.supplier_code }))}
+                value={advForm.supplier_id}
+                onChange={(v) => setAdvForm({ ...advForm, supplier_id: v })}
+                placeholder="— Select supplier —"
+                searchPlaceholder="Search suppliers…"
+                emptyText="No suppliers match."
+                ariaLabelledBy="adv-supplier-label"
+                className="w-full"
+                triggerClassName="w-full min-w-0"
+              />
             </div>
             <div>
               <label className="block text-xs text-gray-500 mb-1">Payment Date *</label>
@@ -2636,11 +2650,18 @@ function VendorPaymentsTab() {
               </select>
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Bank/Cash Account *</label>
-              <select value={advForm.bank_account_id} onChange={e => setAdvForm({ ...advForm, bank_account_id: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
-                <option value="">— Select account —</option>
-                {bankCashAccounts.map((a: any) => <option key={a.id} value={a.id}>{a.account_code} — {a.account_name}</option>)}
-              </select>
+              <label className="block text-xs text-gray-500 mb-1" id="adv-bank-account-label">Bank/Cash Account *</label>
+              <SearchableCombobox
+                options={bankCashAccounts.map((a: any) => ({ value: String(a.id), label: `${a.account_code} — ${a.account_name}` }))}
+                value={advForm.bank_account_id}
+                onChange={(v) => setAdvForm({ ...advForm, bank_account_id: v })}
+                placeholder="— Select account —"
+                searchPlaceholder="Search accounts…"
+                emptyText="No accounts match."
+                ariaLabelledBy="adv-bank-account-label"
+                className="w-full"
+                triggerClassName="w-full min-w-0"
+              />
             </div>
             <div>
               <label className="block text-xs text-gray-500 mb-1">Gross Amount *</label>
@@ -3267,17 +3288,16 @@ function BankReconTab() {
       <div className="flex justify-between items-center flex-wrap gap-3">
         <h2 className="font-semibold">Bank Reconciliation</h2>
         <div className="flex items-center gap-2">
-          <label className="text-sm text-gray-600">Bank account:</label>
-          <select
-            value={bankId}
-            onChange={e => setBankId(e.target.value ? parseInt(e.target.value) : "")}
-            className="border rounded px-2 py-1 text-sm"
-          >
-            <option value="">— Select —</option>
-            {bankAccounts.map((a: any) => (
-              <option key={a.id} value={a.id}>{a.account_code} · {a.account_name}</option>
-            ))}
-          </select>
+          <label className="text-sm text-gray-600" id="bank-recon-account-label">Bank account:</label>
+          <SearchableCombobox
+            options={bankAccounts.map((a: any) => ({ value: String(a.id), label: `${a.account_code} · ${a.account_name}` }))}
+            value={bankId === "" ? "" : String(bankId)}
+            onChange={(v) => setBankId(v ? parseInt(v) : "")}
+            placeholder="— Select —"
+            searchPlaceholder="Search accounts…"
+            emptyText="No accounts match."
+            ariaLabelledBy="bank-recon-account-label"
+          />
           <button onClick={reloadAll} disabled={!bankId} className="px-2 py-1 text-xs border rounded disabled:opacity-50">Refresh</button>
         </div>
       </div>
@@ -4050,16 +4070,15 @@ function MatchTolerancesTab() {
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="font-semibold text-sm">Branch Overrides</h3>
           <div className="flex items-center gap-2">
-            <select
+            <SearchableCombobox
+              options={availableBranches.map((b: any) => ({ value: String(b.id), label: b.branch_name || b.name }))}
               value={addBranchId}
-              onChange={e => setAddBranchId(e.target.value)}
-              className="border rounded px-2 py-1 text-sm"
-            >
-              <option value="">Add branch override...</option>
-              {availableBranches.map((b: any) => (
-                <option key={b.id} value={b.id}>{b.branch_name || b.name}</option>
-              ))}
-            </select>
+              onChange={(v) => setAddBranchId(v)}
+              placeholder="Add branch override..."
+              searchPlaceholder="Search branches…"
+              emptyText="No branches match."
+              ariaLabel="Add branch override"
+            />
             <button
               disabled={!addBranchId}
               onClick={() => {
@@ -4178,18 +4197,20 @@ function MatchTolerancesTab() {
         </div>
         <div className="flex flex-wrap items-end gap-2 border-b pb-3">
           <div>
-            <label className="block text-xs text-gray-500">Branch</label>
-            <select
+            <label className="block text-xs text-gray-500" id="tolerance-history-branch-label">Branch</label>
+            <SearchableCombobox
+              options={[
+                { value: "org", label: "Org default" },
+                ...(branches || []).map((b: any) => ({ value: String(b.id), label: b.branch_name || b.name })),
+              ]}
               value={historyFilter.branch}
-              onChange={e => setHistoryFilter({ ...historyFilter, branch: e.target.value })}
-              className="border rounded px-2 py-1 text-sm"
-            >
-              <option value="">All scopes</option>
-              <option value="org">Org default</option>
-              {(branches || []).map((b: any) => (
-                <option key={b.id} value={b.id}>{b.branch_name || b.name}</option>
-              ))}
-            </select>
+              onChange={(v) => setHistoryFilter({ ...historyFilter, branch: v })}
+              placeholder="All scopes"
+              allLabel="All scopes"
+              searchPlaceholder="Search branches…"
+              emptyText="No branches match."
+              ariaLabelledBy="tolerance-history-branch-label"
+            />
           </div>
           <div>
             <label className="block text-xs text-gray-500">From</label>
