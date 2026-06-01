@@ -3448,16 +3448,16 @@ function MatchTolerancesTab() {
     return p.toString();
   })();
   const { data: historyData, reload: reloadHistory } = useFetch<{ records: ToleranceHistory[] }>(`/api/finance/match-tolerances/history?${historyQuery}`, [historyQuery]);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<null | "csv" | "xlsx">(null);
   const [drafts, setDrafts] = useState<Record<string, Tolerance>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const downloadHistoryCsv = async () => {
-    setExporting(true);
+  const downloadHistory = async (format: "csv" | "xlsx") => {
+    setExporting(format);
     setMsg(null);
     try {
-      const p = new URLSearchParams({ format: "csv" });
+      const p = new URLSearchParams({ format });
       if (historyFilter.branch) p.set("branch_id", historyFilter.branch);
       if (historyFilter.from) p.set("from_date", historyFilter.from);
       if (historyFilter.to) p.set("to_date", historyFilter.to);
@@ -3473,7 +3473,7 @@ function MatchTolerancesTab() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `match-tolerances-history-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `match-tolerances-history-${new Date().toISOString().slice(0, 10)}.${format}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -3481,7 +3481,7 @@ function MatchTolerancesTab() {
     } catch (e: any) {
       setMsg(e.message || "Network error");
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   };
 
@@ -3872,12 +3872,17 @@ function MatchTolerancesTab() {
               className="px-2 py-1 text-xs bg-gray-100 rounded"
             >Clear</button>
           )}
-          <div className="ml-auto">
+          <div className="ml-auto flex items-center gap-2">
             <button
-              onClick={downloadHistoryCsv}
-              disabled={exporting}
+              onClick={() => downloadHistory("csv")}
+              disabled={exporting !== null}
               className="px-3 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-50"
-            >{exporting ? "Preparing..." : "Download CSV"}</button>
+            >{exporting === "csv" ? "Preparing..." : "Download CSV"}</button>
+            <button
+              onClick={() => downloadHistory("xlsx")}
+              disabled={exporting !== null}
+              className="px-3 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-50"
+            >{exporting === "xlsx" ? "Preparing..." : "Download Excel"}</button>
           </div>
         </div>
         {(() => {
