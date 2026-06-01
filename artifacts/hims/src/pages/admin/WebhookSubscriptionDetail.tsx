@@ -119,6 +119,25 @@ function formatJson(value: unknown): string {
 
 interface Branch { id: number; name: string }
 
+// One row per saved edit, surfaced in the inline Edit history card.
+// previous_*/new_* are populated by the server even for fields that
+// didn't change so the diff renderer can show context. Mirrors the
+// shape served by GET /public-api/webhooks/:id/audit and the
+// per-subscription History dialog on the list page.
+interface SubscriptionAuditRow {
+  id: number;
+  action: string;
+  previous_url: string | null;
+  new_url: string | null;
+  previous_event_types: string[] | null;
+  new_event_types: string[] | null;
+  previous_active: boolean | null;
+  new_active: boolean | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  created_at: string;
+}
+
 const STATUS_OPTIONS = ["pending", "retry", "failed", "delivered"] as const;
 const PAGE_SIZE = 50;
 
@@ -290,6 +309,19 @@ export default function WebhookSubscriptionDetail() {
       `/public-api/webhooks/deliveries/${previewFor!.id}`,
     ),
     enabled: previewFor !== null && Number.isInteger(previewFor.id) && previewFor.id > 0,
+  });
+
+  // Per-edit audit trail for this subscription so an admin reviewing
+  // a single webhook in detail can see who changed its URL, event
+  // types, or active flag — without bouncing back to the list page's
+  // History dialog. RBAC matches GET /webhooks/:id; the endpoint
+  // 404s out-of-scope subscriptions just like the detail query above.
+  const auditQuery = useQuery<{ rows: SubscriptionAuditRow[] }>({
+    queryKey: ["public-api-webhook-subscription-audit", subId],
+    queryFn: () => jsonFetch<{ rows: SubscriptionAuditRow[] }>(
+      `/public-api/webhooks/${subId}/audit`,
+    ),
+    enabled: Number.isInteger(subId) && subId > 0,
   });
 
   // Pulls the configured outbound-body cap so the drawer can render
@@ -469,6 +501,157 @@ export default function WebhookSubscriptionDetail() {
               ))}
             </div>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Edit history</CardTitle>
+          <CardDescription>
+            Every saved change to this subscription's URL, event types, or active flag.
+            Newest first. Up to the last 200 edits.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {auditQuery.isLoading ? (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="text-subscription-history-loading"
+            >
+              Loading history…
+            </p>
+          ) : auditQuery.error ? (
+            <p
+              className="text-xs text-destructive"
+              data-testid="text-subscription-history-error"
+            >
+              {(auditQuery.error as Error).message}
+            </p>
+          ) : (auditQuery.data?.rows.length ?? 0) === 0 ? (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="text-subscription-history-empty"
+            >
+              No edits recorded for this subscription yet.
+            </p>
+          ) : (
+            <ul
+              className="space-y-2 max-h-[60vh] overflow-y-auto pr-1"
+              data-testid="list-subscription-history"
+            >
+              {auditQuery.data!.rows.map((a) => {
+                const actor = a.actor_name
+                  ?? (a.actor_user_id != null
+                    ? `User #${a.actor_user_id}`
+                    : "system");
+                const urlChanged =
+                  a.previous_url !== null &&
+                  a.new_url !== null &&
+                  a.previous_url !== a.new_url;
+                const prevEvents = a.previous_event_types ?? [];
+                const newEvents = a.new_event_types ?? [];
+                const eventsChanged =
+                  prevEvents.length !== newEvents.length ||
+                  prevEvents.some((e, i) => e !== newEvents[i]);
+                const activeChanged =
+                  a.previous_active !== null &&
+                  a.new_active !== null &&
+                  a.previous_active !== a.new_active;
+                return (
+                  <li
+                    key={a.id}
+                    className="rounded-md border bg-muted/30 p-2 text-xs"
+                    data-testid={`row-subscription-history-${a.id}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="secondary" className="text-[10px]">
+                        Edited
+                      </Badge>
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {fmtTs(a.created_at)}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-muted-foreground">
+                      by{" "}
+                      <span
+                        className="font-medium text-foreground"
+                        data-testid={`text-subscription-history-actor-${a.id}`}
+                      >
+                        {actor}
+                      </span>
+                    </div>
+                    {urlChanged ? (
+                      <div
+                        className="mt-1.5"
+                        data-testid={`row-subscription-history-url-${a.id}`}
+                      >
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          URL
+                        </div>
+                        <div className="font-mono break-all line-through text-muted-foreground">
+                          {a.previous_url}
+                        </div>
+                        <div className="font-mono break-all text-foreground">
+                          {a.new_url}
+                        </div>
+                      </div>
+                    ) : null}
+                    {eventsChanged ? (
+                      <div
+                        className="mt-1.5"
+                        data-testid={`row-subscription-history-events-${a.id}`}
+                      >
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Event types
+                        </div>
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {prevEvents.map((e) => (
+                            <Badge
+                              key={`p-${e}`}
+                              variant="outline"
+                              className="text-[10px] line-through text-muted-foreground"
+                            >
+                              {e}
+                            </Badge>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {newEvents.map((e) => (
+                            <Badge
+                              key={`n-${e}`}
+                              variant="outline"
+                              className="text-[10px]"
+                            >
+                              {e}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                    {activeChanged ? (
+                      <div
+                        className="mt-1.5"
+                        data-testid={`row-subscription-history-active-${a.id}`}
+                      >
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Active
+                        </div>
+                        <div className="font-mono">
+                          <span className="line-through text-muted-foreground">
+                            {a.previous_active ? "true" : "false"}
+                          </span>
+                          {" → "}
+                          <span className="text-foreground">
+                            {a.new_active ? "true" : "false"}
+                          </span>
+                        </div>
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </CardContent>
       </Card>
 
