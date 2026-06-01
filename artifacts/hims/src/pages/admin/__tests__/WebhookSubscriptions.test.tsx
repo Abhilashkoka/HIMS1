@@ -285,6 +285,14 @@ let sharedViewEventsHead: { events: SharedViewEventDTO[]; nextCursor: number; ol
   oldestId: null,
 };
 let sharedViewEventsOlder: Record<string, { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null }> = {};
+// Task #722: response the realtime toast pipeline's poll query
+// (`/saved-views/events?sinceId=...`, no includeSelf) receives. The
+// audit panel uses includeSelf=1 (→ `sharedViewEventsHead`); the
+// toast pipeline uses this separate channel. Defaults to null so all
+// other tests keep getting the empty-page reply (no spurious toasts).
+let sharedViewEventsToastPoll:
+  | { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null }
+  | null = null;
 let sharedViewsRows: Array<Record<string, unknown>> = [];
 // Toggle to make the audit history endpoint return a 500 once, so the
 // component's error branch surfaces. Reset to false in afterEach.
@@ -861,6 +869,24 @@ vi.mock("@/lib/authFetch", () => ({
         processUptimeMs: 0,
       });
     }
+    // Sibling of the default-view-undo sweep-stats card; its
+    // "Staged rows" tile reads `data.totalStagingRows` without an
+    // optional chain, so the catch-all `{}` reply crashes any test
+    // that renders the card long enough for this query to land.
+    if (url.includes("/unhide-undo/sweep-stats")) {
+      return json({
+        sweepIntervalMs: 60_000,
+        undoWindowMs: 5 * 60_000,
+        lastRanAt: null,
+        lastSuccess: null,
+        lastCleared: 0,
+        lastDurationMs: 0,
+        lastError: null,
+        totalStagingRows: 0,
+        oldestExpiresAt: null,
+        processUptimeMs: 0,
+      });
+    }
     // Task #438: serve the dialog's archive list from a dedicated
     // fixture so the diff-fragment tests can pin per-row comparisons.
     // Matched BEFORE the generic `/default-view` branch below since
@@ -964,7 +990,13 @@ vi.mock("@/lib/authFetch", () => ({
       const parsed = new URL(url, "http://x");
       const includeSelf = parsed.searchParams.get("includeSelf");
       if (includeSelf !== "1" && includeSelf !== "true") {
-        return json({ events: [], nextCursor: 0, oldestId: null });
+        return json(
+          sharedViewEventsToastPoll ?? {
+            events: [],
+            nextCursor: 0,
+            oldestId: null,
+          },
+        );
       }
       const beforeId = parsed.searchParams.get("beforeId");
       if (beforeId) {
@@ -1294,6 +1326,7 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #315: reset the audit-history fixtures too.
     sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
     sharedViewEventsOlder = {};
+    sharedViewEventsToastPoll = null;
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
     // Task #524: reset the audit-history/filters fixture so a test
@@ -9642,6 +9675,159 @@ describe("WebhookSubscriptions retention staleness", () => {
     ).toHaveTextContent("Added");
   });
 
+  // ── Task #722: the live realtime toast mirrors the audit-row's
+  // added/cleared transition cue. The toast fires off the events
+  // poll batch when another admin saves an org-scoped shared view we
+  // still have hydrated locally; the local chip is the "prior" and
+  // the incoming snapshot is the "current". A blank ↔ non-blank flip
+  // must render an "Added"/"Cleared" pill + dimmed sentinel instead
+  // of rendering "any size" identically to "≥10 MB".
+  it("Task #722: realtime shared-view toast renders a Cleared pill + dimmed sentinel when a teammate clears a threshold", async () => {
+    retentionStats = baseRetention();
+    // Local hydrated org chip = the toast's "prior". minMb is set.
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([
+        {
+          name: "Storage rollup",
+          subSort: "rows_desc",
+          minMb: "10",
+          minRows: "",
+          subUrlQuery: "",
+          scope: "org",
+          authorUserId: 2,
+          authorName: "Other",
+        },
+      ]),
+    );
+    // Incoming event = the "current": same sort, minMb cleared.
+    sharedViewEventsToastPoll = {
+      events: [
+        {
+          id: 72,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "rows_desc",
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 72,
+      oldestId: 72,
+    };
+    renderPage();
+
+    await waitFor(() => {
+      const call = toastSpy.mock.calls.find(
+        ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+      );
+      expect(call).toBeDefined();
+    });
+    const arg = toastSpy.mock.calls.find(
+      ([a]) => (a as { title?: string })?.title === "Shared view updated",
+    )![0] as { description: ReactNode };
+    const { getByTestId } = render(arg.description as ReactElement);
+    const diff = getByTestId("text-shared-view-toast-diff-72");
+    const minMbField = within(diff).getByTestId(
+      "text-shared-view-toast-field-minMb-72",
+    );
+    expect(minMbField).toHaveAttribute("data-changed", "true");
+    expect(minMbField).toHaveAttribute("data-transition", "cleared");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-toast-field-minMb-72-prior",
+      ),
+    ).toHaveTextContent("≥10 MB");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-toast-field-minMb-72-transition",
+      ),
+    ).toHaveTextContent("Cleared");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-toast-field-minMb-72-current",
+      ),
+    ).toHaveTextContent("any size");
+  });
+
+  it("Task #722: realtime shared-view toast renders an Added pill + dimmed prior sentinel when a teammate adds a filter", async () => {
+    retentionStats = baseRetention();
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([
+        {
+          name: "Storage rollup",
+          subSort: "rows_desc",
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          scope: "org",
+          authorUserId: 2,
+          authorName: "Other",
+        },
+      ]),
+    );
+    sharedViewEventsToastPoll = {
+      events: [
+        {
+          id: 82,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "rows_desc",
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "errors",
+          },
+        },
+      ],
+      nextCursor: 82,
+      oldestId: 82,
+    };
+    renderPage();
+
+    await waitFor(() => {
+      const call = toastSpy.mock.calls.find(
+        ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+      );
+      expect(call).toBeDefined();
+    });
+    const arg = toastSpy.mock.calls.find(
+      ([a]) => (a as { title?: string })?.title === "Shared view updated",
+    )![0] as { description: ReactNode };
+    const { getByTestId } = render(arg.description as ReactElement);
+    const diff = getByTestId("text-shared-view-toast-diff-82");
+    const urlField = within(diff).getByTestId(
+      "text-shared-view-toast-field-urlQuery-82",
+    );
+    expect(urlField).toHaveAttribute("data-changed", "true");
+    expect(urlField).toHaveAttribute("data-transition", "added");
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-toast-field-urlQuery-82-prior",
+      ),
+    ).toHaveTextContent("any url");
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-toast-field-urlQuery-82-transition",
+      ),
+    ).toHaveTextContent("Added");
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-toast-field-urlQuery-82-current",
+      ),
+    ).toHaveTextContent('url~"errors"');
+  });
+
   // ── Task #445: page-boundary hint on the audit summary line ────────
   // `auditPriorSnapshots` only walks the rows currently in
   // `combinedAuditEvents`, so when the oldest visible event for a
@@ -12682,6 +12868,7 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
     authState.accessToken = null;
     sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
     sharedViewEventsOlder = {};
+    sharedViewEventsToastPoll = null;
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
     // Task #524: reset the audit-history/filters fixture so a pinned

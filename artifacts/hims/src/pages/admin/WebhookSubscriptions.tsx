@@ -4846,9 +4846,16 @@ export default function WebhookSubscriptions() {
             subUrlQuery: localChip.subUrlQuery,
           }
         : null;
-      const changedFields =
+      // Build per-field entries (with added/cleared/changed transition
+      // tags) so the live toast can mirror the audit-row treatment: a
+      // blank ↔ non-blank flip pops with an "Added"/"Cleared" pill and a
+      // dimmed sentinel side instead of rendering "any size" the same as
+      // "≥10 MB".
+      const changedEntries =
         newSnapshot && localSnapshot
-          ? diffSnapshotFields(newSnapshot, localSnapshot)
+          ? buildSnapshotFieldEntries(newSnapshot, localSnapshot).filter(
+              (entry) => entry.changed && entry.priorLabel !== null,
+            )
           : [];
       const baseLine =
         ev.action === "deleted"
@@ -4864,12 +4871,68 @@ export default function WebhookSubscriptions() {
             >
               New filters: {formatSnapshotSummary(newSnapshot)}
             </div>
-            {changedFields.length > 0 && (
+            {changedEntries.length > 0 && (
               <div
-                className="text-xs text-amber-600 dark:text-amber-400"
+                className="text-xs text-amber-600 dark:text-amber-400 flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
                 data-testid={`text-shared-view-toast-diff-${ev.id}`}
               >
-                (changed: {changedFields.join(", ")})
+                <span>changed:</span>
+                {changedEntries.map((entry, idx) => (
+                  <span
+                    key={entry.key}
+                    className="inline-flex flex-wrap items-baseline gap-x-1"
+                    data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}`}
+                    data-changed="true"
+                    data-transition={entry.transition ?? undefined}
+                  >
+                    {idx > 0 && <span aria-hidden="true">·</span>}
+                    {entry.transition === "added" ? (
+                      <span
+                        className="italic text-muted-foreground/60"
+                        data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}-prior`}
+                      >
+                        {entry.priorLabel}
+                      </span>
+                    ) : (
+                      <s
+                        className={
+                          entry.transition === "cleared"
+                            ? "text-muted-foreground"
+                            : "text-muted-foreground/70"
+                        }
+                        data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}-prior`}
+                      >
+                        {entry.priorLabel}
+                      </s>
+                    )}
+                    {entry.transition === "added" ||
+                    entry.transition === "cleared" ? (
+                      <span
+                        className="rounded-sm bg-amber-100 px-1 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+                        data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}-transition`}
+                      >
+                        {entry.transition === "added" ? "Added" : "Cleared"}
+                      </span>
+                    ) : (
+                      <span aria-hidden="true">→</span>
+                    )}
+                    {entry.transition === "cleared" ? (
+                      <span
+                        className="italic text-muted-foreground/60"
+                        data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}-current`}
+                      >
+                        {entry.currentLabel}
+                      </span>
+                    ) : (
+                      <span
+                        className="font-medium text-amber-700 dark:text-amber-300"
+                        data-testid={`text-shared-view-toast-field-${entry.key}-${ev.id}-current`}
+                      >
+                        {entry.currentLabel}
+                      </span>
+                    )}
+                  </span>
+                ))}
               </div>
             )}
           </div>
