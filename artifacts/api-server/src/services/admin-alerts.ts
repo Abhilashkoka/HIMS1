@@ -232,6 +232,88 @@ export interface AdminAlertRow {
   resolvedAt: string | null;
 }
 
+export interface ResolvedAdminAlertRow extends AdminAlertRow {
+  resolvedBy: number | null;
+  resolvedByUsername: string | null;
+}
+
+/**
+ * List resolved (acknowledged) admin alerts so finance/admin leadership can
+ * see "who cleared what, and when" without raw SQL. Pairs the existing
+ * `resolved_at` timestamp with the `resolved_by`/`resolved_by_username`
+ * columns stamped by the dismiss/bulk-dismiss endpoints.
+ *
+ * Tenant scoping mirrors `listActiveAdminAlerts`:
+ *   - `orgId: number` — untagged (`org_id IS NULL`) alerts OR alerts for the
+ *     caller's tenant.
+ *   - `orgId: null` — only untagged alerts (legacy tokens fail closed).
+ *
+ * Optional filters:
+ *   - `kind` — match `payload->>'kind'` (e.g. "ap_invoice_override").
+ *   - `search` — case-insensitive substring match on code, title, or the
+ *     acknowledging username.
+ *   - `limit` / `offset` — pagination (limit clamped 1..200, default 50).
+ *
+ * Ordered most-recently-resolved first. Returns one extra row beyond the
+ * requested page is NOT done here; callers should request `limit + 1` if they
+ * want a cheap "has more" probe, or rely on the returned length.
+ */
+export async function listResolvedAdminAlerts(opts: {
+  orgId: number | null;
+  kind?: string | null;
+  search?: string | null;
+  limit?: number;
+  offset?: number;
+}): Promise<ResolvedAdminAlertRow[]> {
+  await ensureTable();
+  const limitRaw = Number(opts.limit);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 200) : 50;
+  const offsetRaw = Number(opts.offset);
+  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+
+  const orgClause = opts.orgId === null
+    ? sql`AND org_id IS NULL`
+    : sql`AND (org_id IS NULL OR org_id = ${opts.orgId})`;
+
+  const kind = opts.kind && opts.kind.length > 0 ? opts.kind : null;
+  const kindClause = kind !== null ? sql`AND payload->>'kind' = ${kind}` : sql``;
+
+  const search = opts.search && opts.search.trim().length > 0 ? opts.search.trim() : null;
+  const searchClause = search !== null
+    ? sql`AND (code ILIKE ${"%" + search + "%"} OR title ILIKE ${"%" + search + "%"} OR COALESCE(resolved_by_username, '') ILIKE ${"%" + search + "%"})`
+    : sql``;
+
+  const r = await db.execute(sql`
+    SELECT code, title, severity, payload, status, org_id,
+           first_raised_at, last_seen_at, resolved_at,
+           resolved_by, resolved_by_username
+      FROM admin_alerts
+     WHERE status = 'resolved' AND resolved_at IS NOT NULL
+       ${orgClause}
+       ${kindClause}
+       ${searchClause}
+     ORDER BY resolved_at DESC
+     LIMIT ${limit} OFFSET ${offset}
+  `);
+
+  return r.rows.map(row => {
+    const x = row as Record<string, unknown>;
+    return {
+      code: String(x.code),
+      title: String(x.title),
+      severity: String(x.severity),
+      payload: (x.payload as Record<string, unknown>) ?? {},
+      status: String(x.status),
+      orgId: x.org_id == null ? null : Number(x.org_id),
+      firstRaisedAt: new Date(x.first_raised_at as string | Date).toISOString(),
+      lastSeenAt: new Date(x.last_seen_at as string | Date).toISOString(),
+      resolvedAt: x.resolved_at ? new Date(x.resolved_at as string | Date).toISOString() : null,
+      resolvedBy: x.resolved_by == null ? null : Number(x.resolved_by),
+      resolvedByUsername: x.resolved_by_username == null ? null : String(x.resolved_by_username),
+    };
+  });
+}
+
 /**
  * List active admin alerts.
  *

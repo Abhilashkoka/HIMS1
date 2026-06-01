@@ -7,6 +7,7 @@ import { authenticateToken, requireAuth, requireRole } from "../middleware/auth"
 import {
   ADMIN_ALERTS_CHANNEL,
   listActiveAdminAlerts,
+  listResolvedAdminAlerts,
   resolveAdminAlert,
   resolveAdminAlertsBulk,
 } from "../services/admin-alerts";
@@ -167,6 +168,44 @@ router.get(
       const smtpConfigured = isEmailConfigured();
       const entries = await listAdminAlertDigestLog(limit);
       res.json({ smtpConfigured, entries });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+// Acknowledged-alert history: lists resolved alerts (with who cleared them
+// and when) so finance leadership can audit "who acknowledged what" — most
+// usefully ap_invoice_override alerts — without raw SQL. Tenant-scoped the
+// same way as the active list and dismiss endpoints.
+router.get(
+  "/notifications/admin-alerts/history",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const u = (req as unknown as { user?: { orgId?: number; org_id?: number } }).user;
+      const orgIdRaw = u?.orgId ?? u?.org_id;
+      const orgId: number | null = typeof orgIdRaw === "number" && Number.isFinite(orgIdRaw) ? orgIdRaw : null;
+
+      const kind = typeof req.query.kind === "string" && req.query.kind.length > 0 ? req.query.kind : null;
+      const search = typeof req.query.search === "string" && req.query.search.length > 0 ? req.query.search : null;
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 200) : 50;
+      const offsetRaw = Number(req.query.offset);
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+
+      // Fetch one extra row to cheaply signal whether another page exists.
+      const rows = await listResolvedAdminAlerts({
+        orgId,
+        kind,
+        search,
+        limit: limit + 1,
+        offset,
+      });
+      const hasMore = rows.length > limit;
+      const entries = hasMore ? rows.slice(0, limit) : rows;
+      res.json({ entries, limit, offset, hasMore });
     } catch (e: unknown) {
       const err = e as Error;
       res.status(500).json({ error: err.message });

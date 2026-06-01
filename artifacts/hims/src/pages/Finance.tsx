@@ -79,7 +79,7 @@ function downloadCsv(filename: string, headers: string[], rows: any[][]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "digest-history" | "override-digest" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "digest-history" | "ack-history" | "override-digest" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -93,6 +93,7 @@ export default function Finance() {
     { id: "purchase-inv", label: "Purchase Invoices" },
     { id: "override-history", label: "Override History" },
     { id: "digest-history", label: "Digest History" },
+    { id: "ack-history", label: "Acknowledged History" },
     { id: "override-digest", label: "Override Digest" },
     { id: "vendor-pay", label: "Vendor Payments" },
     { id: "payroll", label: "Payroll" },
@@ -125,6 +126,7 @@ export default function Finance() {
       {tab === "purchase-inv" && <PurchaseInvoicesTab />}
       {tab === "override-history" && <OverrideHistoryTab />}
       {tab === "digest-history" && <DigestHistoryTab />}
+      {tab === "ack-history" && <AckHistoryTab />}
       {tab === "override-digest" && <OverrideDigestSettingsTab />}
       {tab === "vendor-pay" && <VendorPaymentsTab />}
       {tab === "payroll" && <PayrollTab />}
@@ -1914,6 +1916,181 @@ function DigestHistoryTab() {
       </div>
     );
   }
+
+interface AckAlertEntry {
+  code: string;
+  title: string;
+  severity: string;
+  payload: Record<string, any>;
+  resolvedAt: string | null;
+  resolvedBy: number | null;
+  resolvedByUsername: string | null;
+}
+
+const ACK_PAGE_SIZE = 25;
+
+function AckHistoryTab() {
+  const [kind, setKind] = useState<string>("ap_invoice_override");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+
+  // Debounce the free-text search so we aren't refetching on every keystroke.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(0);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const qs = new URLSearchParams();
+  if (kind) qs.set("kind", kind);
+  if (search) qs.set("search", search);
+  qs.set("limit", String(ACK_PAGE_SIZE));
+  qs.set("offset", String(page * ACK_PAGE_SIZE));
+
+  const { data, loading, error, reload } = useFetch<{
+    entries: AckAlertEntry[];
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  }>(`/api/notifications/admin-alerts/history?${qs.toString()}`, [qs.toString()]);
+
+  const entries = data?.entries ?? [];
+  const hasMore = data?.hasMore ?? false;
+
+  const severityBadge = (s: string) => {
+    const m: Record<string, string> = {
+      critical: "bg-red-100 text-red-800",
+      warning: "bg-amber-100 text-amber-800",
+      info: "bg-blue-100 text-blue-800",
+    };
+    return m[s] || "bg-gray-100 text-gray-700";
+  };
+
+  return (
+    <div className="space-y-4" data-testid="ack-history-tab">
+      <div className="bg-blue-50 border border-blue-200 rounded p-3">
+        <p className="text-sm text-blue-900 font-medium">Acknowledged alert history</p>
+        <p className="text-xs text-blue-800">
+          A permanent audit trail of admin alerts that were cleared — most usefully three-way-match
+          invoice overrides — showing who acknowledged each one and when. Scoped to your organisation.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2 items-end">
+        <div>
+          <label className="block text-xs text-gray-500">Type</label>
+          <select
+            value={kind}
+            onChange={(e) => { setKind(e.target.value); setPage(0); }}
+            className="border rounded px-2 py-1 text-sm min-w-[200px]"
+            data-testid="ack-history-kind"
+          >
+            <option value="ap_invoice_override">Invoice overrides</option>
+            <option value="">All alert types</option>
+          </select>
+        </div>
+        <div className="flex-1 min-w-[200px]">
+          <label className="block text-xs text-gray-500">Search</label>
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Code, title, or who acknowledged…"
+            className="border rounded px-2 py-1 text-sm w-full"
+            data-testid="ack-history-search"
+          />
+        </div>
+        <button
+          onClick={() => { setKind("ap_invoice_override"); setSearchInput(""); setSearch(""); setPage(0); }}
+          className="px-3 py-1.5 text-sm bg-gray-100 rounded"
+        >
+          Reset
+        </button>
+        <button
+          onClick={() => reload()}
+          disabled={loading}
+          className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
+        >
+          Refresh
+        </button>
+      </div>
+
+      {loading && <p className="text-sm text-gray-400">Loading...</p>}
+      {error && <p className="text-sm text-red-600">{error}</p>}
+
+      {data && (
+        <div className="bg-white border rounded-lg overflow-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-gray-50">
+              <tr className="text-xs text-gray-500 uppercase">
+                <th className="px-3 py-2">Acknowledged</th>
+                <th className="px-3 py-2">By</th>
+                <th className="px-3 py-2">Severity</th>
+                <th className="px-3 py-2">Alert</th>
+                <th className="px-3 py-2">Code</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((r) => (
+                <tr key={r.code} className="border-b align-top" data-testid={`ack-history-row-${r.code}`}>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {r.resolvedAt ? new Date(r.resolvedAt).toLocaleString("en-IN") : "—"}
+                  </td>
+                  <td className="px-3 py-2">
+                    {r.resolvedByUsername
+                      ? <span className="font-medium">{r.resolvedByUsername}</span>
+                      : r.resolvedBy
+                        ? <span className="text-gray-600">User #{r.resolvedBy}</span>
+                        : <span className="text-gray-400 italic">system</span>}
+                  </td>
+                  <td className="px-3 py-2">
+                    <span className={`inline-block px-2 py-0.5 rounded text-xs ${severityBadge(r.severity)}`}>
+                      {r.severity}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2">{r.title}</td>
+                  <td className="px-3 py-2 font-mono text-[11px] text-gray-500 break-all">{r.code}</td>
+                </tr>
+              ))}
+              {entries.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-3 py-6 text-center text-gray-400">
+                    No acknowledged alerts found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {(page > 0 || hasMore) && (
+        <div className="flex items-center justify-between">
+          <button
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page === 0 || loading}
+            className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
+            data-testid="ack-history-prev"
+          >
+            Previous
+          </button>
+          <span className="text-xs text-gray-500">Page {page + 1}</span>
+          <button
+            onClick={() => setPage((p) => p + 1)}
+            disabled={!hasMore || loading}
+            className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
+            data-testid="ack-history-next"
+          >
+            Next
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface OverrideDigestSettings {
   enabled: boolean;
