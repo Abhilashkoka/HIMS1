@@ -626,7 +626,7 @@ function SuppliersTab() {
     else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save supplier"); } }
   };
 
-  const downloadAllOverrides = async () => {
+  const downloadAllOverrides = async (format: "csv" | "xlsx" = "csv") => {
     setOverrideExportError(null);
     if (overrideRange.from_date && overrideRange.to_date && overrideRange.from_date > overrideRange.to_date) {
       setOverrideExportError("'From' date must be on or before 'To' date.");
@@ -637,7 +637,7 @@ function SuppliersTab() {
       const qs = new URLSearchParams();
       if (overrideRange.from_date) qs.set("from_date", overrideRange.from_date);
       if (overrideRange.to_date) qs.set("to_date", overrideRange.to_date);
-      qs.set("format", "csv");
+      qs.set("format", format);
       const resp = await authFetch(`${API}/api/finance/reports/override-history?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -652,7 +652,7 @@ function SuppliersTab() {
       a.href = url;
       const fromTag = overrideRange.from_date || "all";
       const toTag = overrideRange.to_date || "all";
-      a.download = `all-supplier-overrides-${fromTag}-to-${toTag}.csv`;
+      a.download = `all-supplier-overrides-${fromTag}-to-${toTag}.${format}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -681,7 +681,7 @@ function SuppliersTab() {
       {showOverrideExport && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
           <p className="text-sm text-amber-900 font-medium">Consolidated override export</p>
-          <p className="text-xs text-amber-800">Downloads one CSV with every three-way-match override across all suppliers in the selected date range. Columns: supplier, invoice reference, amount, approver, reason, timestamp.</p>
+          <p className="text-xs text-amber-800">Downloads one file (CSV or Excel) with every three-way-match override across all suppliers in the selected date range. Columns: supplier, invoice reference, amount, approver, reason, timestamp.</p>
           <div className="flex flex-wrap gap-2 items-end">
             <div>
               <label className="block text-xs text-amber-900">From</label>
@@ -692,10 +692,16 @@ function SuppliersTab() {
               <input type="date" value={overrideRange.to_date} onChange={e => setOverrideRange({ ...overrideRange, to_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
             </div>
             <button
-              onClick={downloadAllOverrides}
+              onClick={() => downloadAllOverrides("csv")}
               disabled={overrideExporting}
               className="px-3 py-1.5 text-sm bg-amber-700 text-white rounded disabled:opacity-50">
               {overrideExporting ? "Exporting…" : "Download CSV"}
+            </button>
+            <button
+              onClick={() => downloadAllOverrides("xlsx")}
+              disabled={overrideExporting}
+              className="px-3 py-1.5 text-sm bg-amber-700 text-white rounded disabled:opacity-50">
+              {overrideExporting ? "Exporting…" : "Download Excel"}
             </button>
           </div>
           {overrideExportError && <p className="text-sm text-red-600">{overrideExportError}</p>}
