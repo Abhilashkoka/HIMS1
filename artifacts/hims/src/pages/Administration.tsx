@@ -1967,7 +1967,7 @@ function AlertDigestTab() {
             data-testid="input-digest-immediate-threshold"
           />
           <p className="text-xs text-muted-foreground">
-            When an AP three-way-match override is approved on an invoice whose total exceeds this amount, finance leads receive an email immediately instead of waiting for the next digest. Set to <strong>0</strong> to disable the immediate email and rely on the digest only. Recipients reuse the digest&rsquo;s finance-lead and additional-recipient lists.
+            When an AP three-way-match override is approved on an invoice whose total exceeds this amount, finance leads receive an email immediately instead of waiting for the next digest. Set to <strong>0</strong> to disable the immediate email and rely on the digest only. Recipients reuse the digest&rsquo;s finance-lead and additional-recipient lists. This threshold is <strong>specific to your organisation</strong> &mdash; other orgs set their own.
           </p>
         </div>
 

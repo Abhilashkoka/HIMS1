@@ -26,7 +26,6 @@ import {
   getDigestSettings,
   updateDigestSettings,
 } from "../services/admin-alert-digest";
-import * as emailMod from "../services/email";
 
 /**
  * Multi-org isolation guarantees for the weekly override digest.
@@ -260,7 +259,6 @@ describe("finance override digest configurable extra recipients", () => {
 
 describe("sendImmediateOverrideEmail threshold gating", () => {
   let originalThreshold = 0;
-  const sendMailMock = vi.mocked(emailMod.sendMail);
 
   function ctxFor(branchId: number, orgId: number, total: number) {
     return {
@@ -279,16 +277,20 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
   }
 
   beforeAll(async () => {
-    const cur = await getDigestSettings();
+    const cur = await getDigestSettings(orgAId);
     originalThreshold = cur.immediateEmailThreshold;
   });
 
   afterAll(async () => {
-    await updateDigestSettings({ immediateEmailThreshold: originalThreshold });
+    await updateDigestSettings(
+      { immediateEmailThreshold: originalThreshold },
+      undefined,
+      orgAId,
+    );
   });
 
   it("does not send when threshold is 0 (feature disabled)", async () => {
-    await updateDigestSettings({ immediateEmailThreshold: 0 });
+    await updateDigestSettings({ immediateEmailThreshold: 0 }, undefined, orgAId);
     sendMailMock.mockClear();
     const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 999_999_999));
     expect(r.status).toBe("skipped_threshold_disabled");
@@ -296,7 +298,11 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
   });
 
   it("does not send when total is at or below threshold", async () => {
-    await updateDigestSettings({ immediateEmailThreshold: 100_000 });
+    await updateDigestSettings(
+      { immediateEmailThreshold: 100_000 },
+      undefined,
+      orgAId,
+    );
     sendMailMock.mockClear();
     const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 100_000));
     expect(r.status).toBe("skipped_below_threshold");
@@ -304,7 +310,11 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
   });
 
   it("sends to org-A finance leads only when total exceeds threshold", async () => {
-    await updateDigestSettings({ immediateEmailThreshold: 50_000 });
+    await updateDigestSettings(
+      { immediateEmailThreshold: 50_000 },
+      undefined,
+      orgAId,
+    );
     sendMailMock.mockClear();
     const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 200_000));
     expect(r.status).toBe("sent");
@@ -318,16 +328,51 @@ describe("sendImmediateOverrideEmail threshold gating", () => {
   });
 
   it("includes configured extra recipients on the immediate email", async () => {
-    await updateDigestSettings({
-      immediateEmailThreshold: 50_000,
-      extraRecipients: ["watch@example.com"],
-    });
+    await updateDigestSettings(
+      {
+        immediateEmailThreshold: 50_000,
+        extraRecipients: ["watch@example.com"],
+      },
+      undefined,
+      orgAId,
+    );
     sendMailMock.mockClear();
     const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 200_000));
     expect(r.status).toBe("sent");
     const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
     expect(call.to).toContain("watch@example.com");
-    await updateDigestSettings({ extraRecipients: [] });
+    await updateDigestSettings({ extraRecipients: [] }, undefined, orgAId);
+  });
+
+  it("uses each org's own threshold independently", async () => {
+    // org A: high threshold (only very large overrides fire); org B: low.
+    await updateDigestSettings(
+      { immediateEmailThreshold: 500_000 },
+      undefined,
+      orgAId,
+    );
+    await updateDigestSettings(
+      { immediateEmailThreshold: 10_000 },
+      undefined,
+      orgBId,
+    );
+
+    // A 100k override is BELOW org A's threshold → no immediate email.
+    sendMailMock.mockClear();
+    const a = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 100_000));
+    expect(a.status).toBe("skipped_below_threshold");
+    expect(a.threshold).toBe(500_000);
+    expect(sendMailMock).not.toHaveBeenCalled();
+
+    // The same 100k override in org B is ABOVE org B's threshold → sends,
+    // and only to org-B finance leads.
+    sendMailMock.mockClear();
+    const b = await sendImmediateOverrideEmail(ctxFor(branchBId, orgBId, 100_000));
+    expect(b.status).toBe("sent");
+    expect(b.threshold).toBe(10_000);
+    const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
+    expect(call.to).toContain(userBEmail.toLowerCase());
+    expect(call.to).not.toContain(userAEmail.toLowerCase());
   });
 
   it("does not fire a second immediate email when the same override is re-approved", async () => {

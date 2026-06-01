@@ -2,3 +2,4 @@
 - [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.
 - [Immediate override-email per-invoice log](immediate-override-email-log.md) — high-value override-email outcomes persisted per invoice (latest-wins); global "feature off" states not stored; ensure table before JOIN.
 - [HIMS e2e SSE connection starvation](hims-e2e-sse-connection-starvation.md) — post-load fetch hangs on HTTP/1.1 when SSE streams saturate the 6-conn pool; abort unneeded streams in the spec.
+- [Per-org override email threshold](digest-threshold-per-org.md) — high-value finance override email threshold is per-org (parallel table) with singleton fallback; global digest fields stay on the singleton.

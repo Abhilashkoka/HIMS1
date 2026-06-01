@@ -208,12 +208,72 @@ function ensureSettingsTable(): Promise<void> {
         VALUES (1, TRUE, 'daily', ${seedHour}, 0, 1, 'UTC')
         ON CONFLICT (id) DO NOTHING
       `);
+      // Per-org override of the high-value immediate-email threshold. The
+      // rest of the digest settings (cadence, recipients, opt-out list)
+      // remain global on the singleton row above because they describe
+      // ops/admin mailing behaviour that isn't tenant-specific, but the
+      // threshold is — a 1-lakh override is routine for a tertiary
+      // hospital yet exceptional for a small clinic, so each org picks
+      // its own. A row here OVERRIDES the singleton's
+      // `immediate_email_threshold` for that org; orgs without a row fall
+      // back to the singleton value (which therefore acts as the global
+      // default for every tenant).
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS admin_alert_digest_org_thresholds (
+          org_id                    INTEGER PRIMARY KEY,
+          immediate_email_threshold NUMERIC(18,2) NOT NULL DEFAULT 0,
+          updated_at                TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      // One-time migration: seed org 1 (the historical default tenant)
+      // from the singleton's current threshold so existing deployments
+      // keep their configured high-value behaviour after the switch to
+      // per-org thresholds. ON CONFLICT DO NOTHING keeps this idempotent.
+      await db.execute(sql`
+        INSERT INTO admin_alert_digest_org_thresholds (org_id, immediate_email_threshold)
+        SELECT 1, immediate_email_threshold
+          FROM admin_alert_digest_settings WHERE id = 1
+        ON CONFLICT (org_id) DO NOTHING
+      `);
     })().catch(err => {
       settingsTableReady = null;
       throw err;
     });
   }
   return settingsTableReady;
+}
+
+/**
+ * The org used when a caller doesn't supply one (legacy tokens, internal
+ * callers, single-tenant installs). Mirrors `ADMIN_ORG_ID_FALLBACK` in the
+ * admin routes so reads/writes land on the historical default tenant.
+ */
+const DEFAULT_ORG_ID = 1;
+
+function normalizeOrgId(orgId: number | null | undefined): number {
+  return typeof orgId === "number" && Number.isFinite(orgId) && orgId > 0
+    ? Math.floor(orgId)
+    : DEFAULT_ORG_ID;
+}
+
+/**
+ * Read an org's per-org high-value threshold override, or `null` when the
+ * org has no row yet (caller should fall back to the global/singleton
+ * default). `orgId` is normalised to the default tenant when absent.
+ */
+async function readOrgThreshold(
+  orgId: number | null | undefined,
+): Promise<number | null> {
+  await ensureSettingsTable();
+  const r = await db.execute(sql`
+    SELECT immediate_email_threshold
+      FROM admin_alert_digest_org_thresholds
+     WHERE org_id = ${normalizeOrgId(orgId)}
+  `);
+  const row = r.rows[0] as
+    | { immediate_email_threshold: string | number | null }
+    | undefined;
+  return row ? normalizeThreshold(row.immediate_email_threshold) : null;
 }
 
 /**
@@ -237,6 +297,13 @@ function ensureAuditTable(): Promise<void> {
           changes         JSONB NOT NULL DEFAULT '{}'::jsonb,
           created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+      `);
+      // Org context for the edit. Nullable for rows written before per-org
+      // thresholds existed. Now that the threshold is per-org, this records
+      // which tenant a given change applied to.
+      await db.execute(sql`
+        ALTER TABLE admin_alert_digest_settings_audit
+          ADD COLUMN IF NOT EXISTS org_id INTEGER
       `);
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS admin_alert_digest_settings_audit_created_idx
@@ -377,7 +444,17 @@ function rowToSettings(row: SettingsRow): DigestSettings {
   };
 }
 
-export async function getDigestSettings(): Promise<DigestSettings> {
+/**
+ * Load the digest settings. Cadence, recipients and the opt-out list are
+ * global (read off the singleton row). The `immediateEmailThreshold` is
+ * resolved per-org: when `orgId` is supplied and that org has its own
+ * threshold override it wins, otherwise the singleton value is returned as
+ * the global default. Omitting `orgId` (legacy callers) yields the global
+ * default threshold, preserving the historical single-tenant behaviour.
+ */
+export async function getDigestSettings(
+  orgId?: number | null,
+): Promise<DigestSettings> {
   await ensureSettingsTable();
   const r = await db.execute(sql`
     SELECT enabled, frequency, hour_of_day, minute_of_hour, day_of_week,
@@ -386,23 +463,27 @@ export async function getDigestSettings(): Promise<DigestSettings> {
       FROM admin_alert_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
-  if (!row) {
-    return {
-      enabled: true,
-      frequency: "daily",
-      hourOfDay: defaultHourFromEnv(),
-      minuteOfHour: 0,
-      dayOfWeek: 1,
-      timezone: "UTC",
-      lastSentAt: null,
-      lastPeriodId: null,
-      updatedAt: null,
-      extraRecipients: [],
-      excludedRecipients: [],
-      immediateEmailThreshold: 0,
-    };
+  const base: DigestSettings = row
+    ? rowToSettings(row)
+    : {
+        enabled: true,
+        frequency: "daily",
+        hourOfDay: defaultHourFromEnv(),
+        minuteOfHour: 0,
+        dayOfWeek: 1,
+        timezone: "UTC",
+        lastSentAt: null,
+        lastPeriodId: null,
+        updatedAt: null,
+        extraRecipients: [],
+        excludedRecipients: [],
+        immediateEmailThreshold: 0,
+      };
+  if (orgId != null) {
+    const perOrg = await readOrgThreshold(orgId);
+    if (perOrg != null) base.immediateEmailThreshold = perOrg;
   }
-  return rowToSettings(row);
+  return base;
 }
 
 /**
@@ -435,8 +516,10 @@ export async function getDigestExcludedRecipients(): Promise<string[]> {
  * narrow helper so the override approval handler can stay decoupled
  * from the rest of the digest settings shape.
  */
-export async function getImmediateOverrideEmailThreshold(): Promise<number> {
-  const s = await getDigestSettings();
+export async function getImmediateOverrideEmailThreshold(
+  orgId?: number | null,
+): Promise<number> {
+  const s = await getDigestSettings(orgId);
   return s.immediateEmailThreshold;
 }
 
@@ -504,9 +587,15 @@ function digestSettingsDiff(
 export async function updateDigestSettings(
   patch: DigestSettingsUpdate,
   actor?: DigestSettingsActor,
+  orgId?: number | null,
 ): Promise<DigestSettings> {
   await ensureSettingsTable();
-  const current = await getDigestSettings();
+  // Resolve the org whose threshold this save targets. Global fields
+  // (cadence/recipients/opt-out) always land on the singleton; only the
+  // threshold is per-org. `current` is read with the same org so the diff
+  // compares against that org's effective threshold, not the global one.
+  const targetOrgId = normalizeOrgId(orgId);
+  const current = await getDigestSettings(targetOrgId);
 
   const next: DigestSettings = {
     ...current,
@@ -581,6 +670,10 @@ export async function updateDigestSettings(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Global fields live on the singleton. The threshold is intentionally
+    // NOT written here anymore — it's per-org (see the upsert below). The
+    // singleton's `immediate_email_threshold` column is left untouched so
+    // it keeps serving as the global default for orgs without an override.
     await client.query(
       `UPDATE admin_alert_digest_settings
          SET enabled = $1,
@@ -591,7 +684,6 @@ export async function updateDigestSettings(
              timezone = $6,
              extra_recipients = $7::text[],
              excluded_recipients = $8::text[],
-             immediate_email_threshold = $9::numeric,
              updated_at = NOW()
        WHERE id = 1`,
       [
@@ -603,17 +695,37 @@ export async function updateDigestSettings(
         next.timezone,
         next.extraRecipients,
         next.excludedRecipients,
-        next.immediateEmailThreshold,
       ],
     );
+    // Persist the per-org threshold override only when the caller actually
+    // sent one, so a settings-only save (e.g. toggling enabled) doesn't
+    // materialise an override row for the org.
+    if (patch.immediateEmailThreshold !== undefined) {
+      await client.query(
+        `INSERT INTO admin_alert_digest_org_thresholds
+           (org_id, immediate_email_threshold, updated_at)
+         VALUES ($1, $2::numeric, NOW())
+         ON CONFLICT (org_id) DO UPDATE
+           SET immediate_email_threshold = EXCLUDED.immediate_email_threshold,
+               updated_at = NOW()`,
+        [targetOrgId, next.immediateEmailThreshold],
+      );
+    }
     // Only write an audit row when at least one audited field actually
-    // changed so a no-op Save doesn't clutter the history.
+    // changed so a no-op Save doesn't clutter the history. The org context
+    // is recorded so a per-org threshold change is attributable.
     if (hasChange && resolved) {
       await client.query(
         `INSERT INTO admin_alert_digest_settings_audit
-           (actor_user_id, actor_email, actor_name, changes)
-         VALUES ($1, $2, $3, $4::jsonb)`,
-        [resolved.userId, resolved.email, resolved.name, JSON.stringify(diff)],
+           (actor_user_id, actor_email, actor_name, org_id, changes)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [
+          resolved.userId,
+          resolved.email,
+          resolved.name,
+          targetOrgId,
+          JSON.stringify(diff),
+        ],
       );
     }
     await client.query("COMMIT");
@@ -624,7 +736,7 @@ export async function updateDigestSettings(
     client.release();
   }
 
-  return await getDigestSettings();
+  return await getDigestSettings(targetOrgId);
 }
 
 interface ResolvedActor {
@@ -667,6 +779,8 @@ export interface DigestSettingsAuditEntry {
   actorUserId: number | null;
   actorEmail: string | null;
   actorName: string | null;
+  /** Org the change applied to. Null for rows written before per-org thresholds. */
+  actorOrgId: number | null;
   changes: DigestSettingsDiff;
   createdAt: string;
 }
@@ -699,7 +813,7 @@ export async function listDigestSettingsAudit(
   const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
   const safeOffset = Math.max(0, Math.floor(offset));
   const r = await db.execute(sql`
-    SELECT id, actor_user_id, actor_email, actor_name, changes, created_at
+    SELECT id, actor_user_id, actor_email, actor_name, org_id, changes, created_at
       FROM admin_alert_digest_settings_audit
      ORDER BY created_at DESC, id DESC
      LIMIT ${safeLimit} OFFSET ${safeOffset}
@@ -710,6 +824,7 @@ export async function listDigestSettingsAudit(
       actor_user_id: number | null;
       actor_email: string | null;
       actor_name: string | null;
+      org_id: number | null;
       changes: DigestSettingsDiff | string | null;
       created_at: string | Date;
     };
@@ -726,6 +841,7 @@ export async function listDigestSettingsAudit(
       actorUserId: x.actor_user_id == null ? null : Number(x.actor_user_id),
       actorEmail: x.actor_email,
       actorName: x.actor_name,
+      actorOrgId: x.org_id == null ? null : Number(x.org_id),
       changes,
       createdAt,
     };

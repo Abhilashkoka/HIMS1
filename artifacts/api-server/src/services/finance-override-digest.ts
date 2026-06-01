@@ -1778,7 +1778,11 @@ export async function sendImmediateOverrideEmail(
 
   let threshold = 0;
   try {
-    threshold = await getImmediateOverrideEmailThreshold();
+    // Per-org high-value threshold: a 1-lakh override is routine for a
+    // tertiary hospital but exceptional for a small clinic, so each org
+    // sets its own. Falls back to the global default when the invoice's
+    // org has no override configured.
+    threshold = await getImmediateOverrideEmailThreshold(ctx.orgId);
   } catch (e) {
     console.error("[Finance Override Immediate] Failed to read threshold:", e);
     return done({ status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 });

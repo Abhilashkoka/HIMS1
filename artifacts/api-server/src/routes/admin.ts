@@ -1100,9 +1100,12 @@ const adminOnly: RequestHandler[] = [
   requireRole("org_admin", "super_admin"),
 ];
 
-router.get("/admin/alert-digest-settings", ...adminOnly, async (_req, res) => {
+router.get("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
   try {
-    const s = await getDigestSettings();
+    // The high-value override threshold is per-org; cadence/recipients are
+    // global. Scope the read to the admin's current org so they see (and
+    // later edit) their own tenant's threshold.
+    const s = await getDigestSettings(adminOrgId(req));
     res.json(s);
   } catch (err) { dbError(res, err); }
 });
@@ -1152,6 +1155,9 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
         immediateEmailThreshold?: number;
       },
       { userId: req.user?.userId ?? null, username: req.user?.username ?? null },
+      // The threshold edit lands on the admin's current org; global fields
+      // (cadence/recipients) still write to the shared singleton row.
+      adminOrgId(req),
     );
     // When the admin edited the "Additional recipients" list, attach a
     // per-entry validation report so the UI can show "N saved, M skipped"
