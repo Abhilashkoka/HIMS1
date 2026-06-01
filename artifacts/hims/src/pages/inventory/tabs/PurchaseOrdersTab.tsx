@@ -1,5 +1,6 @@
 import { authFetch } from '@/lib/authFetch';
 import { useState } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -8,13 +9,14 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 import { Textarea } from '@/components/ui/textarea';
-import { Plus, Search, IndianRupee, CheckCircle, XCircle, Eye, Download, ArrowLeft, FileCheck, X } from 'lucide-react';
+import { Plus, Search, IndianRupee, CheckCircle, XCircle, Eye, Download, ArrowLeft, FileCheck, X, AlertTriangle } from 'lucide-react';
 import { BarcodeScanner } from '@/components/BarcodeScanner';
 
 import { API, useFetch, fmtCurrency, StatusBadge } from '../_shared';
 function PurchaseOrdersTab() {
   const [statusFilter, setStatusFilter] = useState("all");
   const { data: pos = [] } = useFetch<any[]>(["inv-pos", statusFilter], `/inventory/purchase-orders${statusFilter !== "all" ? `?status=${statusFilter}` : ""}`);
+  const { user } = useAuth();
   const { data: vendors = [] } = useFetch<any[]>(["inv-vendors"], "/inventory/vendors");
   const { data: allItems = [] } = useFetch<any[]>(["inv-items-all"], "/inventory/items");
   const { data: branches = [] } = useFetch<any[]>(["branches-list"], "/inventory/branches");
@@ -37,6 +39,7 @@ function PurchaseOrdersTab() {
   const [approvalComments, setApprovalComments] = useState("");
   const [rejectedReason, setRejectedReason] = useState("");
   const [deliveryQtys, setDeliveryQtys] = useState<Record<number, number>>({});
+  const [budgetGateResult, setBudgetGateResult] = useState<any>(null);
 
   const approveDeptId = view === "detail" && detailPo?.status === "draft" ? (detailPo?.departmentId ?? null) : null;
   const approveBranchId = view === "detail" && detailPo?.status === "draft" ? (detailPo?.branchId ?? null) : null;
@@ -58,7 +61,11 @@ function PurchaseOrdersTab() {
 
   const patchMutation = useMutation({
     mutationFn: (payload: { id: number; data: any }) => authFetch(`${API}/inventory/purchase-orders/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); qc.invalidateQueries({ queryKey: ["inv-po-approval-audit", selectedId] }); setDetailPo(null); setView("list"); },
+    onSuccess: (data: any) => {
+      if (data?.budgetGate === "blocked") { setBudgetGateResult(data); return; }
+      if (data?.budgetGate === "warning" && data.requiresAck) { setBudgetGateResult(data); return; }
+      qc.invalidateQueries({ queryKey: ["inv-pos"] }); qc.invalidateQueries({ queryKey: ["inv-po-approval-audit", selectedId] }); setDetailPo(null); setView("list"); setBudgetGateResult(null);
+    },
   });
 
   const deliveryMutation = useMutation({
@@ -146,9 +153,20 @@ function PurchaseOrdersTab() {
     setView("detail");
   };
 
-  const handleApprove = () => {
+  const handleApprove = (budgetOverride = false, budgetWarningAck = false) => {
     if (!detailPo) return;
-    patchMutation.mutate({ id: detailPo.id, data: { status: "approved", approvedBy: "Admin", approvalComments: approvalComments || undefined } });
+    const data: any = {
+      status: "approved",
+      approvedBy: user?.fullName || "Admin",
+      approvalComments: approvalComments || undefined,
+      budgetOverride,
+      budgetWarningAck,
+    };
+    if (budgetOverride) {
+      data.budgetOverrideBy = user?.fullName || user?.username;
+      data.budgetOverrideRole = user?.role;
+    }
+    patchMutation.mutate({ id: detailPo.id, data });
   };
 
   const handleReject = () => {
@@ -500,6 +518,61 @@ function PurchaseOrdersTab() {
           </div>
         )}
 
+        {budgetGateResult && budgetGateResult.budgetGate === "blocked" && (
+          <div className="bg-red-50 border border-red-300 rounded-lg p-4">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="h-5 w-5 text-red-600 mt-0.5 flex-shrink-0" />
+              <div className="flex-1">
+                <h4 className="text-sm font-semibold text-red-800">Budget Exceeded — Approval Blocked</h4>
+                <p className="text-xs text-red-700 mt-1">{budgetGateResult.message}</p>
+                <div className="mt-2 space-y-1">
+                  {(budgetGateResult.blocks || []).map((b: any, i: number) => (
+                    <p key={i} className="text-xs text-red-700">• {b.budgetHead}: {b.utilization.toFixed(1)}% utilized</p>
+                  ))}
+                  {(budgetGateResult.warnings || []).map((w: any, i: number) => (
+                    <p key={i} className="text-xs text-amber-700">• {w.budgetHead}: {w.utilization.toFixed(1)}% utilized (warning)</p>
+                  ))}
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" variant="destructive" className="h-7 text-xs" onClick={() => handleApprove(true)} disabled={patchMutation.isPending}>
+                    Override (Org Admin)
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setBudgetGateResult(null)} disabled={patchMutation.isPending}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {budgetGateResult && budgetGateResult.budgetGate === "warning" && (
+          <div className="bg-yellow-50 border border-yellow-300 rounded-lg p-4">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="h-5 w-5 text-yellow-600 mt-0.5 flex-shrink-0" />
+              <div className="flex-1">
+                <h4 className="text-sm font-semibold text-yellow-800">Budget Warning — Confirm Approval</h4>
+                <p className="text-xs text-yellow-700 mt-1">{budgetGateResult.message}</p>
+                <div className="mt-2 space-y-1">
+                  {(budgetGateResult.warnings || []).map((w: any, i: number) => (
+                    <p key={i} className="text-xs text-yellow-700">• {w.budgetHead}: {w.utilization.toFixed(1)}% utilized</p>
+                  ))}
+                </div>
+                {budgetGateResult.requiresAck && (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" className="h-7 text-xs bg-yellow-600 hover:bg-yellow-700 text-white" onClick={() => handleApprove(false, true)} disabled={patchMutation.isPending}>
+                      {patchMutation.isPending ? "Approving..." : "Approve anyway"}
+                    </Button>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setBudgetGateResult(null)} disabled={patchMutation.isPending}>
+                      Cancel
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {detailPo.status === "draft" && (
           <div className="space-y-3 border-t pt-4">
             <h4 className="text-sm font-semibold">Approval / Rejection</h4>
@@ -517,7 +590,7 @@ function PurchaseOrdersTab() {
               <Button variant="destructive" onClick={handleReject} disabled={!rejectedReason || patchMutation.isPending}>
                 <XCircle className="h-3.5 w-3.5 mr-1" />Reject
               </Button>
-              <Button onClick={handleApprove} disabled={patchMutation.isPending}>
+              <Button onClick={() => handleApprove(false)} disabled={patchMutation.isPending}>
                 <CheckCircle className="h-3.5 w-3.5 mr-1" />{patchMutation.isPending ? "Processing..." : "Approve PO"}
               </Button>
             </div>
