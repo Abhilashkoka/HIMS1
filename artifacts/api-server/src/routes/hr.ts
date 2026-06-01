@@ -483,6 +483,7 @@ router.post("/hr/attendance", requireAuth, requireRbac("hr",null,null,"create"),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    if (!(await assertHrConfigInScope(req, res, "hr_shifts", body.data.shiftId))) return;
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
     const [row] = await db.insert(hrAttendanceTable).values({ ...body.data, branchId }).returning();
@@ -780,6 +781,7 @@ router.post("/hr/recruitment", requireAuth, requireRbac("hr",null,null,"create")
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    if (!(await assertHrConfigInScope(req, res, "hr_designations", body.data.designationId))) return;
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
     const [row] = await db.insert(hrRecruitmentTable).values({ ...body.data, branchId }).returning();
@@ -792,8 +794,13 @@ router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edi
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const scope = resolveRequestBranchScope(req);
-    const { branchId: _ignoredBranchId, ...patch } = req.body ?? {};
-    const [row] = await db.update(hrRecruitmentTable).set(patch)
+    const allowedFields = ["title","departmentId","designationId","positions","employmentType","description","requirements","salaryRange","postedBy","closingDate","status"];
+    const updates: Record<string, any> = {};
+    for (const f of allowedFields) if (f in (req.body ?? {})) updates[f] = req.body[f];
+    if ("designationId" in updates) {
+      if (!(await assertHrConfigInScope(req, res, "hr_designations", updates.designationId))) return;
+    }
+    const [row] = await db.update(hrRecruitmentTable).set(updates)
       .where(and(eq(hrRecruitmentTable.id, id), branchScopeWhere(hrRecruitmentTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
