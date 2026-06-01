@@ -776,6 +776,63 @@ function defaultPayloadJsonFor(eventType: string): string {
   return JSON.stringify(defaultPayloadFor(eventType), null, 2);
 }
 
+// Task #760 — remember the exact test-payload bytes an admin last sent
+// from the "Send test" dialog, keyed per (admin, subscription, event
+// type). The "Send test" dialog (Task #147) otherwise reloads the
+// canned per-event sample every time, so an admin iterating against a
+// partner endpoint loses the MRN / bill-number tweaks they keep
+// re-typing on each open. We persist to localStorage so the draft
+// survives closing the dialog and reloading the page.
+//
+// The key is scoped per user.id so two admins sharing a tenant (and
+// browser) don't clobber each other's drafts, and per subscription +
+// event type so each (endpoint, event) debug loop keeps its own draft.
+// A null userId (not yet loaded) yields no key, so reads fall back to
+// the canonical default and writes are no-ops rather than landing in a
+// shared bucket.
+const TEST_PAYLOAD_KEY_PREFIX = "hims.webhookTestPayload";
+function testPayloadKeyFor(
+  userId: number | null | undefined,
+  subscriptionId: number,
+  eventType: string,
+): string | null {
+  if (userId == null) return null;
+  return `${TEST_PAYLOAD_KEY_PREFIX}.${userId}.${subscriptionId}.${eventType}`;
+}
+function readPersistedTestPayload(
+  userId: number | null | undefined,
+  subscriptionId: number,
+  eventType: string,
+): string | null {
+  const key = testPayloadKeyFor(userId, subscriptionId, eventType);
+  if (!key) return null;
+  return readLS(key);
+}
+function writePersistedTestPayload(
+  userId: number | null | undefined,
+  subscriptionId: number,
+  eventType: string,
+  value: string | null,
+): void {
+  const key = testPayloadKeyFor(userId, subscriptionId, eventType);
+  if (!key) return;
+  writeLS(key, value);
+}
+// Resolve the textarea contents to show for a given subscription +
+// event type: the admin's last-sent draft if one is persisted,
+// otherwise the canonical per-event default sample.
+function resolveTestPayloadText(
+  userId: number | null | undefined,
+  subscriptionId: number | null | undefined,
+  eventType: string,
+): string {
+  if (subscriptionId != null) {
+    const saved = readPersistedTestPayload(userId, subscriptionId, eventType);
+    if (saved != null && saved !== "") return saved;
+  }
+  return defaultPayloadJsonFor(eventType);
+}
+
 // Wrapper around `<img>` that warms an in-memory image cache so chip-
 // row photos paint instantly on revisits (Task #927). Extracted because
 // hooks can't be called inside the `liveEditors.map(...)` callback.
@@ -11412,6 +11469,9 @@ export default function WebhookSubscriptions() {
       branchId: number | null;
       eventType: string;
       payload: Record<string, unknown>;
+      // Raw textarea bytes to persist as the admin's draft on success.
+      // Present only for the custom-send path; omitted for "Send default".
+      persistText?: string;
     }) => {
       const body: Record<string, unknown> = {
         eventType: vars.eventType,
@@ -11425,8 +11485,21 @@ export default function WebhookSubscriptions() {
         { method: "POST", body: JSON.stringify(body) },
       );
     },
-    onSuccess: (out) => {
+    onSuccess: (out, vars) => {
       qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      // Task #760 — remember the exact bytes the admin sent so the next
+      // open of this dialog for the same (subscription, event type)
+      // resumes their draft instead of the canned default. Only persist
+      // the custom-send path (which carries persistText); the legacy
+      // "Send default" quick action leaves any saved draft untouched.
+      if (vars.persistText != null) {
+        writePersistedTestPayload(
+          user?.id,
+          vars.sub.id,
+          vars.eventType,
+          vars.persistText,
+        );
+      }
       setTestTarget(null);
       toast({
         title: "Test event sent",
@@ -11443,18 +11516,29 @@ export default function WebhookSubscriptions() {
     const firstEvent = events[0] ?? "ping.test";
     setTestBranch(sub.branch_id == null ? "" : String(sub.branch_id));
     setTestEventType(firstEvent);
-    setTestPayloadText(defaultPayloadJsonFor(firstEvent));
+    // Task #760 — resume the admin's last-sent draft for this
+    // (subscription, event type) if one is persisted, else the default.
+    setTestPayloadText(resolveTestPayloadText(user?.id, sub.id, firstEvent));
     setTestPayloadError(null);
     setTestTarget(sub);
   }
 
-  // Replace the textarea with the new event's default only when the
-  // user hasn't customised the body, to avoid clobbering their edits.
+  // Swap the textarea to the new event's resolved body (the admin's
+  // saved draft for that event if any, else the default) only when the
+  // current textarea still matches what we loaded for the current event,
+  // to avoid clobbering unsaved edits.
   function onChangeTestEventType(next: string) {
-    const stillDefault = testPayloadText === defaultPayloadJsonFor(testEventType);
+    const currentResolved = resolveTestPayloadText(
+      user?.id,
+      testTarget?.id,
+      testEventType,
+    );
+    const untouched = testPayloadText === currentResolved;
     setTestEventType(next);
-    if (stillDefault) {
-      setTestPayloadText(defaultPayloadJsonFor(next));
+    if (untouched) {
+      setTestPayloadText(
+        resolveTestPayloadText(user?.id, testTarget?.id, next),
+      );
       setTestPayloadError(null);
     }
   }
@@ -11494,6 +11578,9 @@ export default function WebhookSubscriptions() {
       branchId: testBranch === "" ? null : Number(testBranch),
       eventType: testEventType,
       payload: parsed,
+      // Persist the exact bytes (not the re-serialised parse) so the
+      // admin's formatting and edits are restored verbatim next time.
+      persistText: testPayloadText,
     });
   }
 
@@ -24451,12 +24538,23 @@ export default function WebhookSubscriptions() {
                   variant="ghost"
                   size="sm"
                   onClick={() => {
+                    // Task #760 — wipe back to the canonical default and
+                    // forget any saved draft for this (subscription,
+                    // event type) so a later open starts fresh too.
+                    if (testTarget) {
+                      writePersistedTestPayload(
+                        user?.id,
+                        testTarget.id,
+                        testEventType,
+                        null,
+                      );
+                    }
                     setTestPayloadText(defaultPayloadJsonFor(testEventType));
                     setTestPayloadError(null);
                   }}
                   disabled={sendTest.isPending}
                   data-testid="button-reset-test-payload"
-                  title="Replace the textarea with the default sample for the selected event."
+                  title="Replace the textarea with the default sample for the selected event and forget the saved draft."
                 >
                   Reset to default
                 </Button>
