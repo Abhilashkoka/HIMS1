@@ -459,6 +459,7 @@ router.post(
           error: e.message,
           code: e.code,
           unknownEvents: e.unknownEvents,
+          suggestions: e.suggestions,
           docsUrl: e.docsUrl,
         });
         return;
@@ -2263,6 +2264,7 @@ router.patch(
           error: e.message,
           code: e.code,
           unknownEvents: e.unknownEvents,
+          suggestions: e.suggestions,
           docsUrl: e.docsUrl,
         });
         return;

@@ -94,6 +94,8 @@ import {
   UnknownWebhookEventError,
   RetiredWebhookEventError,
   WEBHOOK_EVENTS_DOCS_PATH,
+  levenshteinDistance,
+  suggestClosestEventName,
 } from "../services/public-api/webhooks";
 import { ALL_WEBHOOK_EVENT_NAMES } from "../services/public-api/webhook-events";
 
@@ -148,6 +150,66 @@ describe("createSubscription unknown-event validation", () => {
       docsUrl: WEBHOOK_EVENTS_DOCS_PATH,
     });
     expect(subs).toHaveLength(0);
+  });
+
+  it("suggests the closest catalogue name for a near typo", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patiet.created"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.suggestions).toEqual({ "patiet.created": "patient.created" });
+    expect(err.message).toContain("did you mean patient.created?");
+  });
+
+  it("returns no suggestion for an unrelated bogus name", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["completely.bogus"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.suggestions).toEqual({ "completely.bogus": null });
+    expect(err.message).not.toContain("did you mean");
+  });
+
+  it("builds a per-name suggestion map for a mixed list", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patiet.created", "completely.bogus", "vist.created"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.suggestions).toEqual({
+      "patiet.created": "patient.created",
+      "completely.bogus": null,
+      "vist.created": "visit.created",
+    });
   });
 
   it("error message names the offender and points at the docs", async () => {
@@ -331,6 +393,24 @@ describe("POST /api/public-api/webhooks unknown-event response", () => {
     expect(res.body.docsUrl).toBe(WEBHOOK_EVENTS_DOCS_PATH);
     expect(res.body.error).toContain("patiet.created");
     expect(res.body.error).toContain(WEBHOOK_EVENTS_DOCS_PATH);
+    expect(res.body.suggestions).toEqual({ "patiet.created": "patient.created" });
+    expect(subs).toHaveLength(0);
+  });
+
+  it("includes a per-name suggestions map (typo + bogus) in the response", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patiet.created", "completely.bogus"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("unknown_webhook_event");
+    expect(res.body.suggestions).toEqual({
+      "patiet.created": "patient.created",
+      "completely.bogus": null,
+    });
     expect(subs).toHaveLength(0);
   });
 
@@ -399,6 +479,32 @@ describe("POST /api/public-api/webhooks unknown-event response", () => {
       { event: "billing.paid",   canonical: "bill.paid" },
     ]);
     expect(subs).toHaveLength(0);
+  });
+});
+
+describe("suggestion helpers", () => {
+  it("levenshteinDistance computes edit distance", () => {
+    expect(levenshteinDistance("patiet.created", "patient.created")).toBe(1);
+    expect(levenshteinDistance("abc", "abc")).toBe(0);
+    expect(levenshteinDistance("", "abc")).toBe(3);
+    expect(levenshteinDistance("kitten", "sitting")).toBe(3);
+  });
+
+  it("suggestClosestEventName returns the nearest catalogue name within distance", () => {
+    expect(suggestClosestEventName("patiet.created")).toBe("patient.created");
+    expect(suggestClosestEventName("vist.created")).toBe("visit.created");
+    expect(suggestClosestEventName("bil.paid")).toBe("bill.paid");
+  });
+
+  it("suggestClosestEventName returns null when nothing is close enough", () => {
+    expect(suggestClosestEventName("completely.bogus")).toBeNull();
+    expect(suggestClosestEventName("zzzzzzzzzz")).toBeNull();
+  });
+
+  it("exact catalogue names are within distance 0 of themselves", () => {
+    for (const name of ALL_WEBHOOK_EVENT_NAMES) {
+      expect(suggestClosestEventName(name)).toBe(name);
+    }
   });
 });
 

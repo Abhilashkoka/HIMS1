@@ -15,19 +15,107 @@ const KNOWN_WEBHOOK_EVENT_NAMES: ReadonlySet<string> = new Set<string>([
   "*",
 ]);
 
+/**
+ * Maximum Levenshtein (edit) distance at which a catalogue entry is
+ * considered a plausible "did you mean…?" for an unknown event name.
+ * Two keeps the suggestion tight — `patiet.created` -> `patient.created`
+ * (distance 1) lands, but `completely.bogus` stays unmatched rather
+ * than being mapped to some superficially similar but wrong event.
+ */
+const SUGGESTION_MAX_DISTANCE = 2;
+
+/**
+ * Classic iterative Levenshtein edit distance between two strings.
+ * Used to find the nearest catalogue entry for an unknown event name
+ * so the 400 response can carry a "did you mean…?" suggestion. Pure /
+ * allocation-light (single rolling row); the inputs here are short
+ * event names so cost is negligible.
+ */
+export function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  let prev = new Array<number>(b.length + 1);
+  let curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        prev[j]! + 1, // deletion
+        curr[j - 1]! + 1, // insertion
+        prev[j - 1]! + cost, // substitution
+      );
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length]!;
+}
+
+/**
+ * Find the closest catalogue event name to `name` within
+ * `SUGGESTION_MAX_DISTANCE` edits, or `null` if nothing is close
+ * enough. Ties on distance are broken by catalogue order (the first
+ * matching entry in `ALL_WEBHOOK_EVENT_NAMES`) so the suggestion is
+ * deterministic. The wildcard `*` is never suggested — it is not a
+ * thing a partner would have meant to type.
+ */
+export function suggestClosestEventName(name: string): string | null {
+  let best: string | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of ALL_WEBHOOK_EVENT_NAMES) {
+    const d = levenshteinDistance(name, candidate);
+    if (d < bestDistance) {
+      best = candidate;
+      bestDistance = d;
+    }
+  }
+  return bestDistance <= SUGGESTION_MAX_DISTANCE ? best : null;
+}
+
+/**
+ * Build the `unknownName -> suggestion | null` map for a list of
+ * unknown event names. Each entry gets its nearest catalogue match (or
+ * `null` when nothing is within `SUGGESTION_MAX_DISTANCE`).
+ */
+export function buildEventSuggestions(
+  unknownEvents: readonly string[],
+): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const e of unknownEvents) {
+    out[e] = suggestClosestEventName(e);
+  }
+  return out;
+}
+
 /** Subscribe attempt referenced one or more event names not in the catalogue. */
 export class UnknownWebhookEventError extends Error {
   readonly code = "unknown_webhook_event" as const;
   readonly unknownEvents: readonly string[];
+  /**
+   * Per-unknown-name "did you mean…?" hints: maps each entry in
+   * `unknownEvents` to the closest catalogue name within a small edit
+   * distance, or `null` when nothing is close enough. Lets partners
+   * fix a typo (`patiet.created` -> `patient.created`) without scrolling
+   * the docs.
+   */
+  readonly suggestions: Readonly<Record<string, string | null>>;
   readonly docsUrl: string;
   constructor(unknownEvents: readonly string[]) {
+    const suggestions = buildEventSuggestions(unknownEvents);
+    const hintParts = unknownEvents
+      .map((e) => (suggestions[e] ? `${e} (did you mean ${suggestions[e]}?)` : null))
+      .filter((p): p is string => p !== null);
+    const hint = hintParts.length > 0 ? ` ${hintParts.join("; ")}.` : "";
     super(
-      `Unknown webhook event name(s): ${unknownEvents.join(", ")}. ` +
+      `Unknown webhook event name(s): ${unknownEvents.join(", ")}.${hint} ` +
       `See the published catalogue at ${WEBHOOK_EVENTS_DOCS_PATH} ` +
       `for the list of supported events.`,
     );
     this.name = "UnknownWebhookEventError";
     this.unknownEvents = unknownEvents;
+    this.suggestions = suggestions;
     this.docsUrl = WEBHOOK_EVENTS_DOCS_PATH;
   }
 }
