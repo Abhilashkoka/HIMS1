@@ -38,7 +38,9 @@ import {
   hrSeparationsTable, hrClearanceItemsTable, hrFnfSettlementsTable,
   hrAppraisalCyclesTable, hrKrasTable, hrAppraisalsTable,
   departmentsTable,
+  authBranchesTable,
 } from "@workspace/db";
+import type { AnyColumn } from "drizzle-orm";
 
 const router = Router();
 const validId = (v: unknown) => paramId(v);
@@ -301,6 +303,78 @@ router.patch("/hr/designations/:id", requireAuth, requireRbac("hr",null,null,"ed
       .where(and(eq(hrDesignationsTable.id, id), branchScopeWhere(hrDesignationsTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Designation not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// ─── Shared catalog usage counts ───
+// Show admins how many records (and which branches) reference a shared HR
+// catalog entry (designation / leave type / shift) before they retire or
+// rename it. Counts are filtered to the caller's branch scope: org/super
+// admins (scope === null) see every branch; branch-scoped users only see
+// usage within their own branch(es). The per-branch breakdown lets an org
+// admin spot which branches would be affected by a change.
+async function respondCatalogUsage(
+  req: any, res: any,
+  catalogTable: any, catalogBranchCol: any,
+  refTable: any, refFkCol: any, refBranchCol: any,
+  label: string,
+) {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
+  // The catalog row must be visible to the caller (shared NULL rows + own
+  // branch rows), otherwise deny existence — matching the list endpoints.
+  const [cat] = await db.select({ id: catalogTable.id }).from(catalogTable)
+    .where(and(eq(catalogTable.id, id), branchScopeWhereNullable(catalogBranchCol, scope)));
+  if (!cat) { res.status(404).json({ error: "Not found" }); return; }
+  const conds: any[] = [eq(refFkCol, id)];
+  const sCond = branchScopeWhere(refBranchCol, scope);
+  if (sCond) conds.push(sCond);
+  const rows = await db.select({
+    branchId: refBranchCol,
+    branchName: authBranchesTable.name,
+    count: sql<number>`count(*)::int`,
+  }).from(refTable)
+    .leftJoin(authBranchesTable, eq(refBranchCol, authBranchesTable.id))
+    .where(and(...conds))
+    .groupBy(refBranchCol, authBranchesTable.name)
+    .orderBy(desc(sql`count(*)`));
+  const total = rows.reduce((s, r) => s + Number(r.count ?? 0), 0);
+  res.json({
+    label,
+    total,
+    byBranch: rows.map(r => ({
+      branchId: r.branchId,
+      branchName: r.branchName ?? "Unassigned",
+      count: Number(r.count ?? 0),
+    })),
+  });
+}
+
+router.get("/hr/designations/:id/usage", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    await respondCatalogUsage(req, res,
+      hrDesignationsTable, hrDesignationsTable.branchId,
+      hrEmployeesTable, hrEmployeesTable.designationId, hrEmployeesTable.branchId,
+      "employees");
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/hr/leave-types/:id/usage", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    await respondCatalogUsage(req, res,
+      hrLeaveTypesTable, hrLeaveTypesTable.branchId,
+      hrLeavesTable, hrLeavesTable.leaveTypeId, hrLeavesTable.branchId,
+      "leaves");
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/hr/shifts/:id/usage", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
+  try {
+    await respondCatalogUsage(req, res,
+      hrShiftsTable, hrShiftsTable.branchId,
+      hrAttendanceTable, hrAttendanceTable.shiftId, hrAttendanceTable.branchId,
+      "attendance records");
   } catch (err) { dbError(res, err); }
 });
 

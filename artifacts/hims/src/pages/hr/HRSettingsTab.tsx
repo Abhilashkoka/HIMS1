@@ -7,12 +7,90 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Plus, Building2, Globe2, Pencil } from "lucide-react";
+import { Plus, Building2, Globe2, Pencil, Users } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
 function useFetch<T>(key: string[], url: string) {
   return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => r.json()) });
+}
+
+type UsageBranch = { branchId: number | null; branchName: string; count: number };
+type UsageResponse = { label: string; total: number; byBranch: UsageBranch[] };
+
+// Shows "Used by N <label>" for a shared HR catalog row. Org/super admins can
+// click it to open a per-branch breakdown of which branches reference the entry.
+function UsageBadge({ kind, id, isAdmin }: { kind: "designations" | "leave-types" | "shifts"; id: number; isAdmin: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { data, isLoading, isError } = useQuery<UsageResponse>({
+    queryKey: ["hr-usage", kind, id],
+    queryFn: async () => {
+      const r = await authFetch(`${API}/hr/${kind}/${id}/usage`);
+      if (!r.ok) throw new Error(`${r.status}`);
+      return r.json();
+    },
+  });
+
+  if (isError) {
+    return <span className="text-xs text-muted-foreground">Usage unavailable</span>;
+  }
+
+  if (isLoading || !data) {
+    return <span className="text-xs text-muted-foreground">…</span>;
+  }
+
+  const text = `Used by ${data.total} ${data.label}`;
+  const badgeClass = data.total === 0
+    ? "bg-slate-100 text-slate-500"
+    : "bg-emerald-50 text-emerald-700";
+
+  if (!isAdmin) {
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${badgeClass}`}>
+        <Users className="h-3 w-3" /> {text}
+      </span>
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:ring-1 hover:ring-emerald-300 ${badgeClass}`}
+          title="View per-branch breakdown"
+        >
+          <Users className="h-3 w-3" /> {text}
+        </button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Branch usage</DialogTitle></DialogHeader>
+        <p className="text-xs text-muted-foreground -mt-2 mb-1">
+          {data.total === 0
+            ? "No branches reference this entry yet — safe to retire or rename."
+            : `Referenced by ${data.total} ${data.label} across ${data.byBranch.length} ${data.byBranch.length === 1 ? "branch" : "branches"}.`}
+        </p>
+        {data.byBranch.length > 0 && (
+          <div className="border rounded-lg overflow-hidden">
+            <table className="w-full text-sm">
+              <thead><tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="text-left py-2 px-3 font-medium">Branch</th>
+                <th className="text-right py-2 px-3 font-medium">{data.label}</th>
+              </tr></thead>
+              <tbody>
+                {data.byBranch.map((b, i) => (
+                  <tr key={b.branchId ?? `none-${i}`} className="border-t">
+                    <td className="py-2 px-3">{b.branchName}</td>
+                    <td className="py-2 px-3 text-right font-medium">{b.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function ScopeBadge({ branchId }: { branchId: number | null }) {
@@ -162,17 +240,19 @@ function DesignationsPanel({ isAdmin }: { isAdmin: boolean }) {
             <th className="text-left py-2 px-3 font-medium">Category</th>
             <th className="text-left py-2 px-3 font-medium">Level</th>
             <th className="text-left py-2 px-3 font-medium">Scope</th>
+            <th className="text-left py-2 px-3 font-medium">Usage</th>
             <th className="text-left py-2 px-3 font-medium">Status</th>
             <th className="text-right py-2 px-3 font-medium">Actions</th>
           </tr></thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={6} className="text-center py-8 text-muted-foreground">No designations yet.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={7} className="text-center py-8 text-muted-foreground">No designations yet.</td></tr>}
             {rows.map((d: any) => (
               <tr key={d.id} className={`border-t hover:bg-muted/20 ${d.isActive ? "" : "opacity-60"}`}>
                 <td className="py-2 px-3 font-medium">{d.title}</td>
                 <td className="py-2 px-3 text-muted-foreground">{d.category || "--"}</td>
                 <td className="py-2 px-3 text-muted-foreground">{d.level ?? "--"}</td>
                 <td className="py-2 px-3"><ScopeBadge branchId={d.branchId} /></td>
+                <td className="py-2 px-3"><UsageBadge kind="designations" id={d.id} isAdmin={isAdmin} /></td>
                 <td className="py-2 px-3"><StatusBadge isActive={d.isActive} /></td>
                 <td className="py-2 px-3">
                   <RowActions row={d} isAdmin={isAdmin} pending={toggleMutation.isPending}
@@ -320,11 +400,12 @@ function LeaveTypesPanel({ isAdmin }: { isAdmin: boolean }) {
             <th className="text-left py-2 px-3 font-medium">Paid</th>
             <th className="text-left py-2 px-3 font-medium">Carry Fwd</th>
             <th className="text-left py-2 px-3 font-medium">Scope</th>
+            <th className="text-left py-2 px-3 font-medium">Usage</th>
             <th className="text-left py-2 px-3 font-medium">Status</th>
             <th className="text-right py-2 px-3 font-medium">Actions</th>
           </tr></thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={8} className="text-center py-8 text-muted-foreground">No leave types yet.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={9} className="text-center py-8 text-muted-foreground">No leave types yet.</td></tr>}
             {rows.map((l: any) => (
               <tr key={l.id} className={`border-t hover:bg-muted/20 ${l.isActive ? "" : "opacity-60"}`}>
                 <td className="py-2 px-3 font-medium">{l.name}</td>
@@ -333,6 +414,7 @@ function LeaveTypesPanel({ isAdmin }: { isAdmin: boolean }) {
                 <td className="py-2 px-3 text-muted-foreground">{l.isPaid ? "Yes" : "No"}</td>
                 <td className="py-2 px-3 text-muted-foreground">{l.carryForward ? "Yes" : "No"}</td>
                 <td className="py-2 px-3"><ScopeBadge branchId={l.branchId} /></td>
+                <td className="py-2 px-3"><UsageBadge kind="leave-types" id={l.id} isAdmin={isAdmin} /></td>
                 <td className="py-2 px-3"><StatusBadge isActive={l.isActive} /></td>
                 <td className="py-2 px-3">
                   <RowActions row={l} isAdmin={isAdmin} pending={toggleMutation.isPending}
@@ -460,11 +542,12 @@ function ShiftsPanel({ isAdmin }: { isAdmin: boolean }) {
             <th className="text-left py-2 px-3 font-medium">Break</th>
             <th className="text-left py-2 px-3 font-medium">Night</th>
             <th className="text-left py-2 px-3 font-medium">Scope</th>
+            <th className="text-left py-2 px-3 font-medium">Usage</th>
             <th className="text-left py-2 px-3 font-medium">Status</th>
             <th className="text-right py-2 px-3 font-medium">Actions</th>
           </tr></thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={8} className="text-center py-8 text-muted-foreground">No shifts yet.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={9} className="text-center py-8 text-muted-foreground">No shifts yet.</td></tr>}
             {rows.map((s: any) => (
               <tr key={s.id} className={`border-t hover:bg-muted/20 ${s.isActive ? "" : "opacity-60"}`}>
                 <td className="py-2 px-3 font-medium">{s.name}</td>
@@ -473,6 +556,7 @@ function ShiftsPanel({ isAdmin }: { isAdmin: boolean }) {
                 <td className="py-2 px-3 text-muted-foreground">{s.breakMinutes ?? "--"}</td>
                 <td className="py-2 px-3 text-muted-foreground">{s.isNightShift ? "Yes" : "No"}</td>
                 <td className="py-2 px-3"><ScopeBadge branchId={s.branchId} /></td>
+                <td className="py-2 px-3"><UsageBadge kind="shifts" id={s.id} isAdmin={isAdmin} /></td>
                 <td className="py-2 px-3"><StatusBadge isActive={s.isActive} /></td>
                 <td className="py-2 px-3">
                   <RowActions row={s} isAdmin={isAdmin} pending={toggleMutation.isPending}
