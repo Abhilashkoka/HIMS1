@@ -989,6 +989,28 @@ router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",n
         [String(doctorId), String(appointment_date)]
       );
 
+      // Re-lock the SOURCE appointment and re-check its status under the row
+      // lock. The status read at the top of the handler happened outside the
+      // transaction, so two concurrent reschedules of the same source could
+      // both pass it and each create a new appointment (double-booking the
+      // patient). Locking the source row here serializes them: the first to
+      // commit flips status to 'rescheduled', the second sees the new status
+      // and bails out with a clean 409.
+      const lockedSource = await client.query(
+        "SELECT status FROM opd_appointments WHERE id = $1 FOR UPDATE",
+        [id]
+      );
+      if (!lockedSource.rows[0]) {
+        await client.query("ROLLBACK");
+        res.status(404).json({ error: "Appointment not found" });
+        return;
+      }
+      if (!["booked", "confirmed"].includes(lockedSource.rows[0].status)) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "Appointment is no longer in a reschedulable state" });
+        return;
+      }
+
       await client.query(
         `SELECT id FROM opd_appointments 
          WHERE doctor_id = $1 AND appointment_date = $2 AND slot_start = $3 
