@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { ArrowRight, Bell, Loader2, X } from "lucide-react";
+import { ArrowRight, Bell, Loader2, RotateCcw, X } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -30,6 +30,11 @@ interface AdminAlert {
   firstRaisedAt: string;
   lastSeenAt: string;
   resolvedAt: string | null;
+}
+
+interface ResolvedAdminAlert extends AdminAlert {
+  resolvedBy: number | null;
+  resolvedByUsername: string | null;
 }
 
 function severityClasses(sev: string): string {
@@ -101,6 +106,11 @@ export function NotificationBell() {
   const [bulkDismissing, setBulkDismissing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState(false);
+  const [showResolved, setShowResolved] = useState(false);
+  const [resolved, setResolved] = useState<ResolvedAdminAlert[]>([]);
+  const [resolvedLoading, setResolvedLoading] = useState(false);
+  const [resolvedError, setResolvedError] = useState<string | null>(null);
+  const [reopening, setReopening] = useState<Record<string, boolean>>({});
   const mounted = useRef(true);
   const [, navigate] = useLocation();
   const { toast } = useToast();
@@ -387,6 +397,57 @@ export function NotificationBell() {
     }
   };
 
+  const loadResolved = useCallback(async () => {
+    if (!isAdmin) return;
+    setResolvedLoading(true);
+    setResolvedError(null);
+    try {
+      const res = await authFetch(`${API}/notifications/admin-alerts/resolved`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Request failed (${res.status})`);
+      }
+      const data = await res.json();
+      if (!mounted.current) return;
+      setResolved(Array.isArray(data.alerts) ? data.alerts : []);
+    } catch (e) {
+      if (!mounted.current) return;
+      setResolvedError(e instanceof Error ? e.message : "Failed to load resolved alerts");
+    } finally {
+      if (mounted.current) setResolvedLoading(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (showResolved) void loadResolved();
+  }, [showResolved, loadResolved]);
+
+  const reopen = async (code: string) => {
+    setReopening(prev => ({ ...prev, [code]: true }));
+    setResolvedError(null);
+    try {
+      const res = await authFetch(
+        `${API}/notifications/admin-alerts/${encodeURIComponent(code)}/reopen`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Re-open failed (${res.status})`);
+      }
+      // Remove from the resolved list and refresh the active inbox so the
+      // re-opened alert reappears at the top of the bell.
+      setResolved(prev => prev.filter(a => a.code !== code));
+      void load();
+    } catch (e) {
+      setResolvedError(e instanceof Error ? e.message : "Failed to re-open alert");
+    } finally {
+      setReopening(prev => {
+        const { [code]: _omit, ...rest } = prev;
+        return rest;
+      });
+    }
+  };
+
   const allVisibleSelected = useMemo(
     () => alerts.length > 0 && alerts.every(a => selected.has(a.code)),
     [alerts, selected],
@@ -427,15 +488,27 @@ export function NotificationBell() {
             <span className="text-sm font-semibold">Admin Alerts</span>
             {loading && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            Refresh
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className={cn("h-7 px-2 text-xs", showResolved && "bg-accent")}
+              onClick={() => setShowResolved(v => !v)}
+              aria-pressed={showResolved}
+              data-testid="notification-toggle-resolved"
+            >
+              {showResolved ? "Hide dismissed" : "Recently dismissed"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              Refresh
+            </Button>
+          </div>
         </div>
 
         {count > 0 && (
@@ -487,6 +560,96 @@ export function NotificationBell() {
         {error && (
           <div className="px-3 py-2 text-xs text-red-600 border-b bg-red-500/5">
             {error}
+          </div>
+        )}
+
+        {showResolved && (
+          <div data-testid="notification-resolved-section" className="border-b bg-muted/10">
+            <div className="flex items-center justify-between px-3 py-1.5">
+              <span className="text-xs font-semibold text-muted-foreground">
+                Recently dismissed
+              </span>
+              <div className="flex items-center gap-1">
+                {resolvedLoading && (
+                  <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => void loadResolved()}
+                  disabled={resolvedLoading}
+                  data-testid="notification-resolved-refresh"
+                >
+                  Refresh
+                </Button>
+              </div>
+            </div>
+            {resolvedError && (
+              <div className="px-3 py-2 text-xs text-red-600 bg-red-500/5">
+                {resolvedError}
+              </div>
+            )}
+            {resolved.length === 0 && !resolvedLoading ? (
+              <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                No recently dismissed alerts.
+              </div>
+            ) : (
+              <ScrollArea className="max-h-56">
+                <ul className="divide-y">
+                  {resolved.map(alert => (
+                    <li
+                      key={alert.code}
+                      className="px-3 py-2"
+                      data-testid={`notification-resolved-${alert.code}`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span
+                          className={cn(
+                            "mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium uppercase tracking-wide flex-shrink-0",
+                            severityClasses(alert.severity),
+                          )}
+                        >
+                          {alert.severity}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium leading-snug break-words text-muted-foreground">
+                            {alert.title}
+                          </p>
+                          <p className="mt-1 text-[10px] text-muted-foreground">
+                            Dismissed
+                            {alert.resolvedByUsername
+                              ? ` by ${alert.resolvedByUsername}`
+                              : ""}
+                            {alert.resolvedAt
+                              ? ` · ${new Date(alert.resolvedAt).toLocaleString()}`
+                              : ""}
+                          </p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs flex-shrink-0"
+                          onClick={() => void reopen(alert.code)}
+                          disabled={!!reopening[alert.code]}
+                          aria-label={`Re-open ${alert.title}`}
+                          data-testid={`notification-reopen-${alert.code}`}
+                        >
+                          {reopening[alert.code] ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <>
+                              <RotateCcw className="h-3 w-3 mr-1" />
+                              Re-open
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </ScrollArea>
+            )}
           </div>
         )}
 

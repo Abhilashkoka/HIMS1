@@ -7,7 +7,9 @@ import { authenticateToken, requireAuth, requireRole } from "../middleware/auth"
 import {
   ADMIN_ALERTS_CHANNEL,
   listActiveAdminAlerts,
+  listRecentlyResolvedAdminAlerts,
   listResolvedAdminAlerts,
+  reopenAdminAlert,
   resolveAdminAlert,
   resolveAdminAlertsBulk,
 } from "../services/admin-alerts";
@@ -293,6 +295,56 @@ router.post(
         dismissed,
         count: dismissed.length,
       });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+// Recently resolved alerts: lets an admin find an alert that was cleared by
+// mistake (e.g. via the "select all" bulk dismiss) so they can re-open it.
+// Tenant-scoped exactly like the active list so org-tagged finance data
+// never leaks across tenants.
+router.get(
+  "/notifications/admin-alerts/resolved",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const { orgId } = callerScope(req);
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined;
+      const hoursRaw = Number(req.query.withinHours);
+      const withinHours = Number.isFinite(hoursRaw) && hoursRaw > 0 ? hoursRaw : undefined;
+      const alerts = await listRecentlyResolvedAdminAlerts({ orgId, limit, withinHours });
+      res.json({ alerts });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+// Re-open a resolved alert that was acknowledged by mistake, flipping it
+// back to active so it returns to the inbox. Tenant scope mirrors the
+// dismiss endpoints — an admin can only re-open their own tenant's (or
+// untagged) alerts.
+router.post(
+  "/notifications/admin-alerts/:code/reopen",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.code ?? "");
+      if (!code) {
+        res.status(400).json({ error: "Alert code is required" });
+        return;
+      }
+      const { orgId, resolvedBy } = callerScope(req);
+      const reopened = await reopenAdminAlert(code, {
+        orgId,
+        reopenedBy: resolvedBy,
+      });
+      res.json({ message: reopened ? "Alert re-opened" : "No resolved alert to re-open", reopened });
     } catch (e: unknown) {
       const err = e as Error;
       res.status(500).json({ error: err.message });
