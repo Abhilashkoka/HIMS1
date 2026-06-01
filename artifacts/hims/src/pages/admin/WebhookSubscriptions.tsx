@@ -59,6 +59,11 @@ import type {
   SharedViewPresenceEditor,
 } from "./webhook-subscriptions/types";
 import { SaveViewDialog } from "./webhook-subscriptions/SaveViewDialog";
+import { SubscriptionHistoryDialog } from "./webhook-subscriptions/SubscriptionHistoryDialog";
+import {
+  dateInputToBoundary,
+  HISTORY_DATE_PRESETS,
+} from "./webhook-subscriptions/auditHistoryDates";
 import {
   AuditFiltersRemoteClearChip,
   useAuditFiltersRemoteClearChip,
@@ -168,7 +173,7 @@ function readPersistedPurgerBaseline(
 // unchanged.
 const NO_TICK_MIN_THRESHOLD_MS = 5 * 60_000;
 
-interface Subscription {
+export interface Subscription {
   id: number;
   url: string;
   branch_id: number | null;
@@ -287,7 +292,7 @@ interface DeliveryAuditRow {
 // One row per saved edit, surfaced in the per-subscription History
 // dialog. previous_*/new_* are populated by the server even for
 // fields that didn't change so the diff renderer can show context.
-interface SubscriptionAuditRow {
+export interface SubscriptionAuditRow {
   id: number;
   action: string;
   previous_url: string | null;
@@ -302,110 +307,6 @@ interface SubscriptionAuditRow {
 }
 
 interface Branch { id: number; name: string }
-
-// Task #481 / #529 — convert an HTML <input type="date"> value
-// (YYYY-MM-DD) into the inclusive start-of-day or end-of-day ISO
-// timestamp the shared-view audit endpoints expect on
-// `afterCreatedAt` / `beforeCreatedAt`. Returns null for empty /
-// structurally invalid input so the query builder can simply omit
-// the param.
-//
-// The boundary is computed in the admin's LOCAL timezone (00:00:00
-// and 23:59:59.999 local) and then serialised as a UTC ISO instant
-// via `Date.prototype.toISOString()`. This is what an admin
-// typically means when they pick "2026-05-20" — "everything that
-// happened on the 20th in my day". Both the typed inputs and the
-// Task #529 quick-pick presets flow through this single converter,
-// so the panel query and the Download-CSV export always see the
-// exact same window. The wire format is still UTC ISO 8601, so the
-// server side (which compares against `created_at` UTC timestamps)
-// needs no changes.
-function dateInputToBoundary(value: string, edge: "start" | "end"): string | null {
-  if (typeof value !== "string") return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
-  if (!m) return null;
-  const y = Number(m[1]);
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return null;
-  // `new Date(y, mo-1, d, h, m, s, ms)` builds the instant in LOCAL
-  // time; `.toISOString()` then converts it to the equivalent UTC
-  // wire format. E.g. for UTC+05:30 (Asia/Kolkata), the start of
-  // 2026-05-20 serialises to 2026-05-19T18:30:00.000Z — the actual
-  // UTC instant at which the admin's day began.
-  const local = edge === "start"
-    ? new Date(y, mo - 1, d, 0, 0, 0, 0)
-    : new Date(y, mo - 1, d, 23, 59, 59, 999);
-  const ms = local.getTime();
-  if (!Number.isFinite(ms)) return null;
-  return local.toISOString();
-}
-
-// Task #529 — quick-pick presets for the shared-view audit date
-// filter. The presets compute YYYY-MM-DD values using the admin's
-// LOCAL timezone (so "Last 7 days" feels like the last seven local
-// calendar days, not a UTC window that's shifted by hours for admins
-// outside UTC). The resulting YYYY-MM-DD strings flow through the
-// existing `dateInputToBoundary` helper above, which turns them into
-// UTC start-of-day / end-of-day ISO timestamps before the request
-// goes out — matching how typed values are normalised so two admins
-// in different timezones still get the same compliance pack.
-function formatLocalDateInputValue(d: Date): string {
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, "0");
-  const da = String(d.getDate()).padStart(2, "0");
-  return `${y}-${mo}-${da}`;
-}
-
-type HistoryDatePresetId = "last7" | "last30" | "quarter" | "ytd";
-interface HistoryDatePreset {
-  id: HistoryDatePresetId;
-  label: string;
-  // Returns inclusive {fromDate, toDate} as YYYY-MM-DD in local time.
-  compute: (now: Date) => { fromDate: string; toDate: string };
-}
-const HISTORY_DATE_PRESETS: readonly HistoryDatePreset[] = [
-  {
-    id: "last7",
-    label: "Last 7 days",
-    compute: (now) => {
-      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const from = new Date(to);
-      // 7 days inclusive of today → subtract 6 to span a 7-day window.
-      from.setDate(from.getDate() - 6);
-      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
-    },
-  },
-  {
-    id: "last30",
-    label: "Last 30 days",
-    compute: (now) => {
-      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const from = new Date(to);
-      from.setDate(from.getDate() - 29);
-      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
-    },
-  },
-  {
-    id: "quarter",
-    label: "This quarter",
-    compute: (now) => {
-      const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
-      const from = new Date(now.getFullYear(), quarterStartMonth, 1);
-      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
-    },
-  },
-  {
-    id: "ytd",
-    label: "Year to date",
-    compute: (now) => {
-      const from = new Date(now.getFullYear(), 0, 1);
-      const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      return { fromDate: formatLocalDateInputValue(from), toDate: formatLocalDateInputValue(to) };
-    },
-  },
-] as const;
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return authFetch(`${API}${url}`, init).then(async (r) => {
@@ -11303,15 +11204,10 @@ export default function WebhookSubscriptions() {
     enabled: detailId !== null,
   });
 
-  // History dialog target + its audit-row query.
+  // History dialog target. The dialog (SubscriptionHistoryDialog) owns
+  // its own audit query, filters, and pagination state, keyed by the
+  // target id so it resets cleanly between subscriptions.
   const [historyTarget, setHistoryTarget] = useState<Subscription | null>(null);
-  const historyQuery = useQuery<{ rows: SubscriptionAuditRow[] }>({
-    queryKey: ["public-api-webhook-subscription-audit", historyTarget?.id ?? null],
-    queryFn: () => jsonFetch<{ rows: SubscriptionAuditRow[] }>(
-      `/public-api/webhooks/${historyTarget!.id}/audit`,
-    ),
-    enabled: historyTarget !== null,
-  });
 
   // Edit dialog (Task #392). State is held outside the dialog markup so
   // the inputs can be pre-seeded from a row before the dialog renders
@@ -24438,181 +24334,13 @@ export default function WebhookSubscriptions() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Per-subscription edit history (actor + before/after diff). */}
-      <Dialog
-        open={historyTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setHistoryTarget(null);
-        }}
-      >
-        <DialogContent className="max-w-2xl" data-testid="dialog-subscription-history">
-          <DialogHeader>
-            <DialogTitle>Edit history</DialogTitle>
-            <DialogDescription>
-              Every saved change to this subscription's URL, event types, or active flag.
-              Newest first. Up to the last 200 edits.
-            </DialogDescription>
-          </DialogHeader>
-          {historyTarget ? (
-            <div
-              className="text-xs text-muted-foreground font-mono break-all"
-              data-testid="text-history-subscription-url"
-            >
-              {historyTarget.url}
-            </div>
-          ) : null}
-          <div className="mt-2 max-h-[60vh] overflow-y-auto pr-1">
-            {historyQuery.isLoading ? (
-              <p
-                className="text-xs text-muted-foreground"
-                data-testid="text-subscription-history-loading"
-              >
-                Loading history...
-              </p>
-            ) : historyQuery.error ? (
-              <p
-                className="text-xs text-destructive"
-                data-testid="text-subscription-history-error"
-              >
-                {(historyQuery.error as Error).message}
-              </p>
-            ) : (historyQuery.data?.rows.length ?? 0) === 0 ? (
-              <p
-                className="text-xs text-muted-foreground"
-                data-testid="text-subscription-history-empty"
-              >
-                No edits recorded for this subscription yet.
-              </p>
-            ) : (
-              <ul
-                className="space-y-2"
-                data-testid="list-subscription-history"
-              >
-                {historyQuery.data!.rows.map((a) => {
-                  const actor = a.actor_name
-                    ?? (a.actor_user_id != null
-                      ? `User #${a.actor_user_id}`
-                      : "system");
-                  const urlChanged =
-                    a.previous_url !== null &&
-                    a.new_url !== null &&
-                    a.previous_url !== a.new_url;
-                  const prevEvents = a.previous_event_types ?? [];
-                  const newEvents = a.new_event_types ?? [];
-                  const eventsChanged =
-                    prevEvents.length !== newEvents.length ||
-                    prevEvents.some((e, i) => e !== newEvents[i]);
-                  const activeChanged =
-                    a.previous_active !== null &&
-                    a.new_active !== null &&
-                    a.previous_active !== a.new_active;
-                  return (
-                    <li
-                      key={a.id}
-                      className="rounded-md border bg-muted/30 p-2 text-xs"
-                      data-testid={`row-subscription-history-${a.id}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <Badge variant="secondary" className="text-[10px]">
-                          Edited
-                        </Badge>
-                        <span className="text-[10px] text-muted-foreground tabular-nums">
-                          {new Date(a.created_at).toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-muted-foreground">
-                        by{" "}
-                        <span
-                          className="font-medium text-foreground"
-                          data-testid={`text-subscription-history-actor-${a.id}`}
-                        >
-                          {actor}
-                        </span>
-                      </div>
-                      {urlChanged ? (
-                        <div
-                          className="mt-1.5"
-                          data-testid={`row-subscription-history-url-${a.id}`}
-                        >
-                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                            URL
-                          </div>
-                          <div className="font-mono break-all line-through text-muted-foreground">
-                            {a.previous_url}
-                          </div>
-                          <div className="font-mono break-all text-foreground">
-                            {a.new_url}
-                          </div>
-                        </div>
-                      ) : null}
-                      {eventsChanged ? (
-                        <div
-                          className="mt-1.5"
-                          data-testid={`row-subscription-history-events-${a.id}`}
-                        >
-                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                            Event types
-                          </div>
-                          <div className="flex flex-wrap gap-1 mt-0.5">
-                            {prevEvents.map((e) => (
-                              <Badge
-                                key={`p-${e}`}
-                                variant="outline"
-                                className="text-[10px] line-through text-muted-foreground"
-                              >
-                                {e}
-                              </Badge>
-                            ))}
-                          </div>
-                          <div className="flex flex-wrap gap-1 mt-1">
-                            {newEvents.map((e) => (
-                              <Badge
-                                key={`n-${e}`}
-                                variant="outline"
-                                className="text-[10px]"
-                              >
-                                {e}
-                              </Badge>
-                            ))}
-                          </div>
-                        </div>
-                      ) : null}
-                      {activeChanged ? (
-                        <div
-                          className="mt-1.5"
-                          data-testid={`row-subscription-history-active-${a.id}`}
-                        >
-                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                            Active
-                          </div>
-                          <div className="font-mono">
-                            <span className="line-through text-muted-foreground">
-                              {a.previous_active ? "true" : "false"}
-                            </span>
-                            {" → "}
-                            <span className="text-foreground">
-                              {a.new_active ? "true" : "false"}
-                            </span>
-                          </div>
-                        </div>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => setHistoryTarget(null)}
-              data-testid="button-close-subscription-history"
-            >
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Per-subscription edit history: actor + date filters, CSV
+          export, and "load older" pagination. The dialog owns its own
+          audit query + paging state (keyed by target id). */}
+      <SubscriptionHistoryDialog
+        target={historyTarget}
+        onClose={() => setHistoryTarget(null)}
+      />
 
       <Dialog open={testTarget !== null} onOpenChange={(open) => { if (!open) setTestTarget(null); }}>
         <DialogContent data-testid="dialog-send-test" className="max-w-2xl">

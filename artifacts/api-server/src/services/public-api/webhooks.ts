@@ -2953,10 +2953,48 @@ export interface SubscriptionAuditRow {
   created_at: string;
 }
 
+// Hard ceiling on a single subscription-audit page. The History
+// dialog pages through edits with "Load older" so it never asks for
+// more than this at once, and the CSV export caps at
+// SUBSCRIPTION_AUDIT_CSV_MAX_ROWS below. Keeps any single query from
+// materialising an unbounded result set on a noisy webhook that has
+// racked up thousands of edits.
+export const SUBSCRIPTION_AUDIT_MAX_PAGE = 200;
+// Default page size when the caller doesn't specify a limit. Mirrors
+// the shared-view audit panel's HISTORY_PAGE_SIZE so the two history
+// surfaces page identically.
+export const SUBSCRIPTION_AUDIT_DEFAULT_PAGE = 50;
+// Upper bound on a CSV export. The export honours the same actor/date
+// filters as the on-screen list, but we still cap the row count so a
+// "download everything" click on a chatty webhook can't stream an
+// unbounded file. Comfortably larger than any realistic compliance
+// window an admin would actually review by eye.
+export const SUBSCRIPTION_AUDIT_CSV_MAX_ROWS = 10_000;
+
+/**
+ * Optional filters + cursor pagination for {@link listSubscriptionAudit}.
+ *   - `actorUserId` narrows to edits made by one user.
+ *   - `afterCreatedAt` / `beforeCreatedAt` bound the window (inclusive)
+ *     against the row's `created_at`.
+ *   - `beforeId` is the "load older" cursor: only rows with a smaller
+ *     id than this are returned. Ids are BIGSERIAL and monotonic with
+ *     creation order, so `id <` is a stable cursor that matches the
+ *     `created_at DESC, id DESC` ordering.
+ *   - `limit` caps the page (clamped to SUBSCRIPTION_AUDIT_MAX_PAGE).
+ */
+export interface ListSubscriptionAuditOptions {
+  actorUserId?: number | null;
+  afterCreatedAt?: Date | null;
+  beforeCreatedAt?: Date | null;
+  beforeId?: number | null;
+  limit?: number | null;
+}
+
 export async function listSubscriptionAudit(
   orgId: number,
   subscriptionId: number,
   branchScope?: number[] | null,
+  options?: ListSubscriptionAuditOptions,
 ): Promise<SubscriptionAuditRow[] | null> {
   await bootstrapWebhooks();
   if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) return null;
@@ -2964,6 +3002,30 @@ export async function listSubscriptionAudit(
   // GET /webhooks/:id and out-of-scope probes get the same 404.
   const sub = await getSubscription(orgId, subscriptionId, branchScope);
   if (!sub) return null;
+
+  const actorUserId = options?.actorUserId;
+  const actorClause =
+    actorUserId != null && Number.isInteger(actorUserId)
+      ? sql`AND a.actor_user_id = ${actorUserId}`
+      : sql``;
+  const afterClause = options?.afterCreatedAt
+    ? sql`AND a.created_at >= ${options.afterCreatedAt.toISOString()}`
+    : sql``;
+  const beforeClause = options?.beforeCreatedAt
+    ? sql`AND a.created_at <= ${options.beforeCreatedAt.toISOString()}`
+    : sql``;
+  const beforeId = options?.beforeId;
+  const cursorClause =
+    beforeId != null && Number.isInteger(beforeId) && beforeId > 0
+      ? sql`AND a.id < ${beforeId}`
+      : sql``;
+
+  const rawLimit = options?.limit;
+  const limit =
+    rawLimit != null && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.floor(rawLimit), SUBSCRIPTION_AUDIT_MAX_PAGE)
+      : SUBSCRIPTION_AUDIT_DEFAULT_PAGE;
+
   const r = await db.execute(sql`
     SELECT a.id, a.action,
            a.previous_url, a.new_url,
@@ -2976,10 +3038,49 @@ export async function listSubscriptionAudit(
     LEFT JOIN auth_users u ON u.id = a.actor_user_id
     WHERE a.subscription_id = ${subscriptionId}
       AND a.org_id = ${orgId}
+      ${actorClause}
+      ${afterClause}
+      ${beforeClause}
+      ${cursorClause}
     ORDER BY a.created_at DESC, a.id DESC
-    LIMIT 200
+    LIMIT ${limit}
   `);
   return (r as unknown as { rows: SubscriptionAuditRow[] }).rows;
+}
+
+/**
+ * Distinct actors who have ever edited a single subscription, used to
+ * populate the actor dropdown in the History dialog's filter bar.
+ * RBAC mirrors {@link listSubscriptionAudit} — returns null (→ 404)
+ * when the subscription is out of the caller's scope. System edits
+ * (null actor_user_id) are excluded since there's nothing to filter
+ * by; the dialog offers an explicit "All actors" reset instead.
+ */
+export interface SubscriptionAuditActor {
+  actor_user_id: number;
+  actor_name: string | null;
+}
+
+export async function listSubscriptionAuditActors(
+  orgId: number,
+  subscriptionId: number,
+  branchScope?: number[] | null,
+): Promise<SubscriptionAuditActor[] | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) return null;
+  const sub = await getSubscription(orgId, subscriptionId, branchScope);
+  if (!sub) return null;
+  const r = await db.execute(sql`
+    SELECT DISTINCT a.actor_user_id,
+           COALESCE(u.full_name, u.username) AS actor_name
+    FROM webhook_subscription_audit a
+    LEFT JOIN auth_users u ON u.id = a.actor_user_id
+    WHERE a.subscription_id = ${subscriptionId}
+      AND a.org_id = ${orgId}
+      AND a.actor_user_id IS NOT NULL
+    ORDER BY actor_name ASC NULLS LAST, a.actor_user_id ASC
+  `);
+  return (r as unknown as { rows: SubscriptionAuditActor[] }).rows;
 }
 
 /**

@@ -1,0 +1,1 @@
+- [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.

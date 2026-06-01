@@ -62,6 +62,10 @@ import {
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
   listSubscriptionAudit,
+  listSubscriptionAuditActors,
+  SUBSCRIPTION_AUDIT_MAX_PAGE,
+  SUBSCRIPTION_AUDIT_DEFAULT_PAGE,
+  SUBSCRIPTION_AUDIT_CSV_MAX_ROWS,
   recordFilterRescueEvent,
   getTopFilterRescueCombos,
   getFilterRescueComboTimeseries,
@@ -313,6 +317,20 @@ function parseIsoDateParam(raw: unknown): Date | undefined {
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return undefined;
   return new Date(ms);
+}
+
+// Parse an `actorUserId` query param off the webhook audit endpoints.
+// Returns `undefined` for missing/empty/non-positive-integer values so
+// the route can spread `...(actorUserId !== undefined ? {...} : {})`
+// into the service options without a null branch — a malformed value
+// degrades to "no actor filter" rather than 400ing the History dialog.
+function parseActorUserIdParam(raw: unknown): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n <= 0) return undefined;
+  return n;
 }
 
 // ── Partner-facing docs (markdown) ────────────────────────────────────────
@@ -2697,9 +2715,93 @@ router.get(
   }
 );
 
+// Distinct actors who have edited one subscription — populates the
+// actor dropdown in the History dialog's filter bar. RBAC matches the
+// audit endpoint below. Registered before `/:id/audit` so the more
+// specific `/:id/audit/actors` path is matched first.
+router.get(
+  "/public-api/webhooks/:id/audit/actors",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const actors = await listSubscriptionAuditActors(
+      orgIdOf(req), Number(req.params.id), scope,
+    );
+    if (actors === null) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ actors });
+  },
+);
+
+// CSV export of a subscription's edit history, honouring the same
+// actor/date filters as the on-screen list. Reuses listSubscriptionAudit
+// (and therefore the same RBAC) with a generous row cap so a noisy
+// webhook can't stream an unbounded download. Registered before
+// `/:id/audit` for the same most-specific-first reason as the actors
+// route above (the literal `.csv` suffix keeps it distinct anyway).
+router.get(
+  "/public-api/webhooks/:id/audit.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const id = Number(req.params.id);
+    const scope = resolveRequestBranchScope(req);
+    const actorUserId = parseActorUserIdParam(req.query.actorUserId);
+    const afterCreatedAt = parseIsoDateParam(req.query.afterCreatedAt);
+    const beforeCreatedAt = parseIsoDateParam(req.query.beforeCreatedAt);
+    const rows = await listSubscriptionAudit(orgIdOf(req), id, scope, {
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+      ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
+      limit: SUBSCRIPTION_AUDIT_CSV_MAX_ROWS,
+    });
+    if (rows === null) { res.status(404).json({ error: "not_found" }); return; }
+    const csvEscape = (val: unknown) => {
+      const s = String(val ?? "");
+      if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    };
+    const headers = [
+      "id", "action", "actor", "timestamp",
+      "previous_url", "new_url",
+      "previous_event_types", "new_event_types",
+      "previous_active", "new_active",
+    ];
+    const lines = [headers.join(",")];
+    for (const a of rows) {
+      const actor = a.actor_name
+        ?? (a.actor_user_id != null ? `User #${a.actor_user_id}` : "system");
+      lines.push([
+        a.id, a.action, actor, a.created_at,
+        a.previous_url ?? "",
+        a.new_url ?? "",
+        (a.previous_event_types ?? []).join(" "),
+        (a.new_event_types ?? []).join(" "),
+        a.previous_active == null ? "" : a.previous_active ? "true" : "false",
+        a.new_active == null ? "" : a.new_active ? "true" : "false",
+      ].map(csvEscape).join(","));
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="subscription-${id}-history.csv"`,
+    );
+    // Prepend a UTF-8 BOM so Excel on Windows auto-detects UTF-8 and
+    // doesn't garble non-Latin actor names (mirrors the delivery
+    // audit.csv export).
+    res.send("\uFEFF" + lines.join("\n"));
+  },
+);
+
 // Per-edit audit trail for a single subscription. RBAC matches GET
 // /webhooks/:id; the service returns null when out of scope so we
-// 404 without leaking existence.
+// 404 without leaking existence. Supports actor/date filtering and
+// cursor pagination ("load older" via `beforeId`) so admins can page
+// through a noisy webhook's full edit history instead of a flat cap.
 router.get(
   "/public-api/webhooks/:id/audit",
   requireAuth,
@@ -2707,11 +2809,39 @@ router.get(
   async (req, res, next) => {
     if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
     const scope = resolveRequestBranchScope(req);
-    const rows = await listSubscriptionAudit(
-      orgIdOf(req), Number(req.params.id), scope,
-    );
+    const actorUserId = parseActorUserIdParam(req.query.actorUserId);
+    const afterCreatedAt = parseIsoDateParam(req.query.afterCreatedAt);
+    const beforeCreatedAt = parseIsoDateParam(req.query.beforeCreatedAt);
+    const beforeIdRaw = typeof req.query.beforeId === "string" ? Number(req.query.beforeId) : NaN;
+    const beforeId = Number.isInteger(beforeIdRaw) && beforeIdRaw > 0 ? beforeIdRaw : undefined;
+    const limitRaw = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.min(Math.floor(limitRaw), SUBSCRIPTION_AUDIT_MAX_PAGE)
+      : SUBSCRIPTION_AUDIT_DEFAULT_PAGE;
+    const rows = await listSubscriptionAudit(orgIdOf(req), Number(req.params.id), scope, {
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+      ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
+      ...(beforeId !== undefined ? { beforeId } : {}),
+      limit,
+    });
     if (rows === null) { res.status(404).json({ error: "not_found" }); return; }
-    res.json({ rows });
+    // `oldestId` is the cursor the client passes back as `beforeId` to
+    // fetch the next older page; `hasMore` is true when the page came
+    // back full (so there may be older rows). Echo the applied filters
+    // so the dialog can flag any the server dropped.
+    const oldestId = rows.length > 0 ? rows[rows.length - 1]!.id : null;
+    res.json({
+      rows,
+      oldestId,
+      hasMore: rows.length === limit,
+      pageSize: limit,
+      appliedFilters: {
+        actorUserId: actorUserId ?? null,
+        afterCreatedAt: afterCreatedAt ? afterCreatedAt.toISOString() : null,
+        beforeCreatedAt: beforeCreatedAt ? beforeCreatedAt.toISOString() : null,
+      },
+    });
   },
 );
 
