@@ -2,6 +2,7 @@ import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { buildSupplierOptions } from "@/lib/finance-utils";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -1545,11 +1546,7 @@ function OverrideHistoryTab() {
   const { data: approvers } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/approvers");
   const { data: branches } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/branches");
   const supplierOptions = useMemo(
-    () => (suppliers || []).map((s: any) => ({
-      value: String(s.id),
-      label: s.supplier_name,
-      hint: s.supplier_code,
-    })),
+    () => buildSupplierOptions(suppliers),
     [suppliers],
   );
   const branchOptions = useMemo(
