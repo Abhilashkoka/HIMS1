@@ -64,7 +64,9 @@ import {
 import {
   getFinanceOverrideDigestSettings,
   updateFinanceOverrideDigestSettings,
+  listRecentFinanceOverrideDigestSendsPerBranch,
 } from "../services/finance-override-digest";
+import { computeNextTriggerAt } from "../services/admin-alert-digest-schedule";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
@@ -1286,10 +1288,24 @@ router.get(
   "/admin/finance-override-digest-settings",
   requireAuth,
   requireRbac("finance", null, null, "view"),
-  async (_req, res) => {
+  async (req, res) => {
     try {
       const s = await getFinanceOverrideDigestSettings();
-      res.json({ ...s, smtpConfigured: isEmailConfigured() });
+      // Strictly-future next fire time computed from the saved cadence. Null
+      // when the digest is disabled (the UI renders this as "paused").
+      const nextSend = computeNextTriggerAt(s, new Date());
+      const scope = resolveRequestBranchScope(req);
+      const recentSends = await listRecentFinanceOverrideDigestSendsPerBranch({
+        orgId: req.user?.orgId ?? null,
+        branchScope: scope,
+        limit: 50,
+      });
+      res.json({
+        ...s,
+        smtpConfigured: isEmailConfigured(),
+        nextSendAt: nextSend ? nextSend.toISOString() : null,
+        recentSends,
+      });
     } catch (err) { dbError(res, err); }
   },
 );

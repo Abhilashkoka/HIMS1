@@ -1175,6 +1175,98 @@ export interface BranchDigestResult {
     }));
   }
 
+  /**
+   * Wire shape for the "most recent send per branch" summary surfaced on the
+   * Override Digest settings tab. One row per branch, carrying the latest
+   * actual email delivery (status = 'sent') for that branch.
+   */
+  export interface RecentBranchDigestSend {
+    branchId: number;
+    branchName: string | null;
+    branchCode: string | null;
+    sentAt: string;
+    recipientCount: number;
+    overrideCount: number;
+  }
+
+  export interface ListRecentFinanceOverrideDigestSendsOpts {
+    /** Caller's org_id; rows from other orgs are excluded via branch join. */
+    orgId: number | null;
+    /** Branch ids the caller may see. `null` means no branch filter. */
+    branchScope: number[] | null;
+    /** 1..200, default 50. */
+    limit?: number;
+  }
+
+  /**
+   * Return the most recent *actual send* (status = 'sent') per branch, newest
+   * first. Skipped runs ("no overrides", "already sent", etc.) are excluded so
+   * the "Last sent" section reflects emails that genuinely went out.
+   *
+   * Tenant isolation mirrors `listFinanceOverrideDigestLog`: org-scoped via the
+   * `auth_branches` join (hard-deleted branches still surfaced) and further
+   * narrowed to the caller's `branchScope`.
+   */
+  export async function listRecentFinanceOverrideDigestSendsPerBranch(
+    opts: ListRecentFinanceOverrideDigestSendsOpts,
+  ): Promise<RecentBranchDigestSend[]> {
+    await ensureLogTable();
+    const safeLimit = Math.min(Math.max(1, Math.floor(opts.limit ?? 50)), 200);
+
+    const tbl = await db.execute(sql`
+      SELECT 1 FROM information_schema.tables WHERE table_name='auth_branches'
+    `);
+    const hasBranches = tbl.rows.length > 0;
+    const orgCol = hasBranches
+      ? await db.execute(sql`
+          SELECT 1 FROM information_schema.columns
+           WHERE table_name='auth_branches' AND column_name='org_id'
+        `)
+      : { rows: [] as unknown[] };
+    const hasOrg = orgCol.rows.length > 0;
+
+    const params: any[] = [];
+    let p = 1;
+    let q = `SELECT DISTINCT ON (l.branch_id)
+                    l.branch_id, l.sent_at, l.recipient_count, l.override_count,
+                    ${hasBranches ? "b.name AS branch_name, b.code AS branch_code" : "NULL::text AS branch_name, NULL::text AS branch_code"}
+               FROM finance_override_digest_log l`;
+    if (hasBranches) {
+      q += ` LEFT JOIN auth_branches b ON b.id = l.branch_id`;
+    }
+    q += ` WHERE l.status = 'sent'`;
+    if (hasBranches && hasOrg && opts.orgId != null) {
+      params.push(opts.orgId);
+      q += ` AND (b.org_id = $${p++} OR b.id IS NULL)`;
+    }
+    if (opts.branchScope !== null) {
+      if (opts.branchScope.length === 0) {
+        q += ` AND FALSE`;
+      } else {
+        const placeholders = opts.branchScope.map(() => `$${p++}`);
+        params.push(...opts.branchScope);
+        q += ` AND l.branch_id = ANY(ARRAY[${placeholders.join(",")}]::int[])`;
+      }
+    }
+    // DISTINCT ON requires the branch_id to lead the ORDER BY; the outer query
+    // then re-sorts the de-duplicated rows by recency for display.
+    q += ` ORDER BY l.branch_id, l.sent_at DESC`;
+    q = `SELECT * FROM (${q}) latest ORDER BY latest.sent_at DESC LIMIT ${safeLimit}`;
+
+    const r = await pool.query(q, params);
+    return r.rows.map((row: any) => ({
+      branchId: Number(row.branch_id),
+      branchName: row.branch_name ?? null,
+      branchCode: row.branch_code ?? null,
+      sentAt:
+        row.sent_at instanceof Date
+          ? row.sent_at.toISOString()
+          : String(row.sent_at),
+      recipientCount: Number(row.recipient_count) || 0,
+      overrideCount: Number(row.override_count) || 0,
+    }));
+  }
+
   interface RunBranchOpts {
   periodId: string | null;
   windowFrom: Date;

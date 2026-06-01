@@ -46,6 +46,27 @@ function formatDateTime(d: string) {
   return dt.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+// Format an ISO instant in an explicit IANA timezone (e.g. the cadence the
+// admin picked for the override digest), including a short tz label.
+function formatDateTimeInZone(iso: string, tz: string) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return "";
+  try {
+    return dt.toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: tz,
+      timeZoneName: "short",
+    });
+  } catch {
+    return formatDateTime(iso);
+  }
+}
+
 function escapeHtml(v: any): string {
   if (v === null || v === undefined) return "";
   return String(v)
@@ -2092,6 +2113,15 @@ function AckHistoryTab() {
   );
 }
 
+interface OverrideDigestRecentSend {
+  branchId: number;
+  branchName: string | null;
+  branchCode: string | null;
+  sentAt: string;
+  recipientCount: number;
+  overrideCount: number;
+}
+
 interface OverrideDigestSettings {
   enabled: boolean;
   hourOfDay: number;
@@ -2101,6 +2131,10 @@ interface OverrideDigestSettings {
   emailEmptyWeeks: boolean;
   updatedAt: string | null;
   smtpConfigured?: boolean;
+  /** Strictly-future next fire time (ISO), or null when the digest is paused. */
+  nextSendAt?: string | null;
+  /** Most recent actual send per branch, newest first. */
+  recentSends?: OverrideDigestRecentSend[];
 }
 
 const DIGEST_TIMEZONES = [
@@ -2346,6 +2380,66 @@ function OverrideDigestSettingsTab() {
             </>
           )}
         </p>
+
+        <div
+          className="rounded border border-blue-100 bg-blue-50 px-3 py-2 text-sm"
+          data-testid="override-digest-next-send"
+        >
+          <span className="font-medium text-blue-900">Next scheduled send: </span>
+          {!merged.enabled ? (
+            <span className="text-gray-600">
+              Paused — enable the digest to resume the schedule.
+            </span>
+          ) : dirty ? (
+            <span className="text-gray-600">
+              Save your changes to see the updated next send time.
+            </span>
+          ) : merged.nextSendAt ? (
+            <span className="text-blue-900">
+              {formatDateTimeInZone(merged.nextSendAt, merged.timezone)}
+              <span className="text-gray-600">
+                {" "}
+                (your local time: {formatDateTime(merged.nextSendAt)})
+              </span>
+            </span>
+          ) : (
+            <span className="text-gray-600">Not scheduled.</span>
+          )}
+        </div>
+
+        <div className="space-y-1" data-testid="override-digest-last-sent">
+          <h4 className="text-sm font-medium text-gray-700">Last sent</h4>
+          {merged.recentSends && merged.recentSends.length > 0 ? (
+            <ul className="text-xs text-gray-600 space-y-1">
+              {merged.recentSends.map(s => (
+                <li
+                  key={s.branchId}
+                  className="flex flex-wrap items-baseline gap-x-2"
+                >
+                  <span className="font-medium text-gray-800">
+                    {s.branchName ?? `Branch #${s.branchId}`}
+                    {s.branchCode ? ` (${s.branchCode})` : ""}
+                  </span>
+                  <span>{formatDateTime(s.sentAt)}</span>
+                  <span className="text-gray-400">·</span>
+                  <span>
+                    {s.recipientCount} recipient
+                    {s.recipientCount === 1 ? "" : "s"}
+                  </span>
+                  <span className="text-gray-400">·</span>
+                  <span>
+                    {s.overrideCount} override
+                    {s.overrideCount === 1 ? "" : "s"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-gray-500">
+              No digest emails have been sent yet.
+            </p>
+          )}
+        </div>
 
         {saveMsg && <p className="text-sm text-emerald-700">{saveMsg}</p>}
         {saveErr && <p className="text-sm text-red-600">{saveErr}</p>}
