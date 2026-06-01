@@ -1,0 +1,32 @@
+---
+name: HIMS e2e SSE connection starvation
+description: Why a post-load fetch hangs forever in HIMS admin e2e tests on HTTP/1.1, and how to fix it
+---
+
+The Webhook Subscriptions admin page (and the global NotificationBell in the
+admin shell) open several long-lived EventSource/SSE streams at once
+(subscriptions/stream, saved-views/events/stream, audit-history/filters/stream,
+notifications/admin-alerts/stream).
+
+**Symptom:** In a Playwright e2e against the dev/preview server (HTTP/1.1), an
+ordinary fetch issued *after* the page loads (e.g. the per-subscription audit
+GET behind the History dialog) hangs forever — the React Query stays in its
+loading branch and never resolves/errors. A plain node `fetch` to the *same*
+URL returns in ~13ms, which makes it look like a backend bug. It is not: the
+server + vite proxy are fine.
+
+**Root cause:** The browser caps concurrent connections per origin at ~6 over
+HTTP/1.1. The persistent SSE sockets consume the pool, so the new fetch can't
+get a socket. Confirmed via in-page diag: `navigator.serviceWorker.controller`
+is null (rules out the PWA service worker), yet an in-page `fetch(...audit)`
+times out while node fetch is instant.
+
+**Why:** Production serves these over multiplexed HTTP/2 so there's no
+starvation; the bug only manifests in the HTTP/1.1 dev/test stack.
+
+**How to apply:** In the spec, `page.route(...).abort()` the SSE streams the
+test does NOT need, keeping only the one under test (e.g. subscriptions/stream
+for realtime-invalidation assertions). Do this before `page.goto`. This frees
+the connection pool for the post-load fetch. Don't chase it as a server bug and
+don't rely on waitForResponse(status===200) on the audit endpoint — prefer
+UI-state assertions (loading→empty/list) which also read cleaner.
