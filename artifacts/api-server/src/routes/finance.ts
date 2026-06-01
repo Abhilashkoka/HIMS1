@@ -619,6 +619,7 @@ async function bootstrapFinanceTables() {
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_by INTEGER;
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS override_at TIMESTAMP;
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) DEFAULT 'manual';
+      ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS reversal_journal_entry_id INTEGER REFERENCES fin_journal_entries(id);
     `);
 
     // Task #159: link bank statement rows to the journal entry they settle.
@@ -2725,6 +2726,160 @@ async function postPurchaseInvoiceJournal(
 
   return entryId;
 }
+
+// ─── Void an approved purchase invoice and reverse its AP journal ──────────
+// Mirror of the supplier-side posting done on approval: approving an invoice
+// posts a balanced AP journal (Dr Inventory/ITC, Cr Accounts Payable) and links
+// it via fin_purchase_invoices.journal_entry_id. Voiding must post the mirror
+// reversing journal (Cr Inventory/ITC, Dr Accounts Payable) in the SAME
+// transaction so an approved-then-voided invoice never leaves a phantom AP
+// liability on the books. The reversing entry shares period_id + branch_id with
+// the original journal, and its id is stamped back onto the invoice via
+// reversal_journal_entry_id. A second void is rejected (status is no longer
+// 'approved'). Follows the vendor-payment /void pattern.
+router.post("/finance/purchase-invoices/:id/void", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+  const client = await pool.connect();
+  let inTxn = false;
+  try {
+    const { orgId, branchId: callerBranchId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_purchase_invoices", id))) return;
+    const reason = (req.body?.reason || "").toString().trim();
+    if (!reason || reason.length < 5) return res.status(400).json({ error: "Reason is required (min 5 characters)" });
+
+    await client.query("BEGIN");
+    inTxn = true;
+    const lockRes = await client.query(
+      `SELECT * FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2 FOR UPDATE`,
+      [id, orgId],
+    );
+    if (lockRes.rows.length === 0) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(404).json({ error: "Not found" });
+    }
+    const invoice = lockRes.rows[0];
+    // Revalidate org + branch scope on the locked row (close TOCTOU window
+    // between ensureFinanceBranchAllowed and the FOR UPDATE lock).
+    if (Number(invoice.org_id) !== Number(orgId)) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(404).json({ error: "Not found" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), invoice.branch_id)) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    // Only an approved invoice carries an AP journal to reverse. A second void
+    // attempt sees status='cancelled' here and is rejected with 400.
+    if (invoice.status !== "approved") {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Only approved invoices can be voided" });
+    }
+    if (!invoice.journal_entry_id) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Invoice has no linked journal entry" });
+    }
+    // Refuse to void once payments have been recorded against the invoice: the
+    // payment journals would also need reversing. Operator must unwind those
+    // first (mirrors the vendor-payment /void settled-advance guard).
+    if (Number(invoice.amount_paid || 0) > 0.01) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({
+        error: `Cannot void: ${Number(invoice.amount_paid).toFixed(2)} has already been paid against this invoice. Reverse the payments first.`,
+      });
+    }
+
+    const orig = await client.query(`SELECT * FROM fin_journal_entries WHERE id=$1`, [invoice.journal_entry_id]);
+    if (orig.rows.length === 0 || orig.rows[0].status !== "posted") {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Linked journal entry is not in a reversible state" });
+    }
+    const origLines = await client.query(
+      `SELECT * FROM fin_journal_lines WHERE journal_entry_id=$1 ORDER BY line_number`,
+      [invoice.journal_entry_id],
+    );
+
+    // The reversing journal shares period_id + branch_id with the original AP
+    // journal (and therefore the invoice).
+    const periodId = orig.rows[0].period_id ?? invoice.period_id ?? null;
+    if (!periodId) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "No financial period to post the reversing journal" });
+    }
+    const revBranchId = orig.rows[0].branch_id ?? invoice.branch_id ?? callerBranchId;
+
+    // Reverse account balances using the original line direction (swap dr/cr).
+    for (const l of origLines.rows) {
+      const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+      if (acct.rows.length === 0) continue;
+      const t = acct.rows[0].account_type;
+      const debit = Number(l.debit_amount || 0);
+      const credit = Number(l.credit_amount || 0);
+      const origChange = ["asset", "expense"].includes(t) ? (debit - credit) : (credit - debit);
+      await client.query(
+        `UPDATE fin_account_master SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [origChange, l.account_id],
+      );
+    }
+
+    const invoiceRef = invoice.invoice_number || invoice.system_reference || `#${invoice.id}`;
+    const revNumber = await getNextEntryNumber(orgId, revBranchId ?? 0);
+    const revRes = await client.query(
+      `INSERT INTO fin_journal_entries
+         (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
+          total_debit, total_credit, status, source_module, source_id, is_reversal,
+          prepared_by, approved_by, posted_at, created_by)
+       VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'posted','purchase_invoice_void',$9,true,$10,$10,NOW(),$10)
+       RETURNING id`,
+      [
+        orgId, revBranchId, revNumber, periodId, orig.rows[0].entry_type,
+        `Reversal of ${orig.rows[0].entry_number}: voided purchase invoice ${invoiceRef} (${reason})`,
+        orig.rows[0].total_debit, orig.rows[0].total_credit, invoice.id, userId,
+      ],
+    );
+    const revId = revRes.rows[0].id;
+    for (const l of origLines.rows) {
+      await client.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [revId, l.line_number, l.account_id, l.credit_amount, l.debit_amount, `Reversal: ${l.narration || ""}`],
+      );
+    }
+    await client.query(
+      `UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`,
+      [revId, invoice.journal_entry_id],
+    );
+
+    const updated = await client.query(
+      `UPDATE fin_purchase_invoices
+          SET status='cancelled', reversal_journal_entry_id=$1,
+              amount_outstanding=0, updated_by=$2, updated_at=NOW(),
+              notes = COALESCE(notes,'') || E'\nVoided: ' || $3
+        WHERE id=$4 AND org_id=$5
+        RETURNING *`,
+      [revId, userId, reason, id, orgId],
+    );
+
+    await client.query("COMMIT");
+    inTxn = false;
+
+    await logAuditTrail(req, {
+      entityType: "purchase_invoice",
+      entityId: id,
+      action: "void",
+      changeReason: reason,
+      metadata: { reversed_journal_entry_id: invoice.journal_entry_id, reversal_journal_entry_id: revId },
+    }).catch((e: any) => { console.error("[Finance] audit log failed:", e?.message); });
+
+    res.json({ ...updated.rows[0], reversal_journal_entry_id: revId });
+  } catch (e: any) {
+    if (inTxn) { try { await client.query("ROLLBACK"); } catch {} }
+    const status = e?.statusCode || 500;
+    res.status(status).json({ error: e.message, details: e.details });
+  } finally {
+    client.release();
+  }
+});
 
 router.get("/finance/purchase-invoices/:id/items", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {

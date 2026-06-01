@@ -852,3 +852,167 @@ describe("Purchase invoice approval: supplier-side journal posting (Task #157)",
     expect(Number(inv.rows[0].journal_entry_id)).toBe(Number(firstJe));
   });
 });
+
+describe("Purchase invoice void: AP journal reversal (Task #157)", () => {
+  async function netApBalance(jeIds: number[]): Promise<number> {
+    if (jeIds.length === 0) return 0;
+    const r = await pool.query(
+      `SELECT COALESCE(SUM(jl.credit_amount - jl.debit_amount), 0) AS net
+         FROM fin_journal_lines jl
+         JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE am.account_code = '2101'
+          AND jl.journal_entry_id = ANY($1::int[])`,
+      [jeIds],
+    );
+    return Number(r.rows[0].net);
+  }
+
+  it("approve → void posts a mirrored reversing journal and nets AP back to zero", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(ok.status).toBe(200);
+    const origJe = Number(ok.body.journal_entry_id);
+    expect(origJe).toBeGreaterThan(0);
+
+    // After approval the AP credit is sitting on the books.
+    expect(await netApBalance([origJe])).toBeCloseTo(500, 2);
+
+    const voided = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/void`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "Invoice raised in error, voiding" });
+    expect(voided.status).toBe(200);
+    expect(voided.body.status).toBe("cancelled");
+    const revId = Number(voided.body.reversal_journal_entry_id);
+    expect(revId).toBeGreaterThan(0);
+
+    // Net AP across the original + reversing entry is back to zero.
+    expect(await netApBalance([origJe, revId])).toBeCloseTo(0, 2);
+
+    // Reversal stamped back on the invoice; original journal marked reversed.
+    const inv = await pool.query(
+      `SELECT status, journal_entry_id, reversal_journal_entry_id FROM fin_purchase_invoices WHERE id=$1`,
+      [invId],
+    );
+    expect(inv.rows[0].status).toBe("cancelled");
+    expect(Number(inv.rows[0].journal_entry_id)).toBe(origJe);
+    expect(Number(inv.rows[0].reversal_journal_entry_id)).toBe(revId);
+
+    const origRow = await pool.query(`SELECT status FROM fin_journal_entries WHERE id=$1`, [origJe]);
+    expect(origRow.rows[0].status).toBe("reversed");
+
+    // The reversing entry mirrors the original: a reversal flag, the void
+    // source module, and the same period_id + branch_id as the invoice.
+    const rev = await pool.query(
+      `SELECT is_reversal, source_module, source_id, period_id, branch_id, total_debit, total_credit
+         FROM fin_journal_entries WHERE id=$1`,
+      [revId],
+    );
+    expect(rev.rows[0].is_reversal).toBe(true);
+    expect(rev.rows[0].source_module).toBe("purchase_invoice_void");
+    expect(Number(rev.rows[0].source_id)).toBe(invId);
+    expect(Number(rev.rows[0].branch_id)).toBe(branchId);
+    expect(Number(rev.rows[0].total_debit)).toBeCloseTo(500, 2);
+    expect(Number(rev.rows[0].total_credit)).toBeCloseTo(500, 2);
+
+    const invRow = await pool.query(`SELECT period_id, branch_id FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    expect(Number(rev.rows[0].period_id)).toBe(Number(invRow.rows[0].period_id));
+    expect(Number(rev.rows[0].branch_id)).toBe(Number(invRow.rows[0].branch_id));
+
+    // The reversing lines flip debit/credit relative to the original.
+    const origLines = await pool.query<JournalLineRow>(
+      `SELECT am.account_code, jl.debit_amount, jl.credit_amount
+         FROM fin_journal_lines jl JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE jl.journal_entry_id=$1 ORDER BY jl.line_number`,
+      [origJe],
+    );
+    const revLines = await pool.query<JournalLineRow>(
+      `SELECT am.account_code, jl.debit_amount, jl.credit_amount
+         FROM fin_journal_lines jl JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE jl.journal_entry_id=$1 ORDER BY jl.line_number`,
+      [revId],
+    );
+    const origAp = origLines.rows.find(l => l.account_code === "2101")!;
+    const revAp = revLines.rows.find(l => l.account_code === "2101")!;
+    expect(Number(origAp.credit_amount)).toBeCloseTo(500, 2);
+    expect(Number(revAp.debit_amount)).toBeCloseTo(500, 2);
+    expect(Number(revAp.credit_amount)).toBeCloseTo(0, 2);
+  });
+
+  it("rejects a second void attempt with 400 and posts no duplicate reversal", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+    await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+
+    const first = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/void`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "First void, correct" });
+    expect(first.status).toBe(200);
+
+    const second = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/void`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "Second void attempt should fail" });
+    expect(second.status).toBe(400);
+
+    const reversals = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM fin_journal_entries
+        WHERE source_module='purchase_invoice_void' AND source_id=$1`,
+      [invId],
+    );
+    expect(reversals.rows[0].n).toBe(1);
+  });
+
+  it("rejects voiding a non-approved (draft) invoice with 400", async () => {
+    const invId = await createInvoice({
+      poId: null, threeWay: false, total: "300",
+      lines: [{ poItemId: null, itemId, qty: 6, price: "50" }],
+    });
+    const r = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/void`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "Trying to void a draft" });
+    expect(r.status).toBe(400);
+
+    const inv = await pool.query(`SELECT status FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    expect(inv.rows[0].status).toBe("draft");
+  });
+
+  it("requires a reason of at least 5 characters", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+    await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    const r = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/void`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "x" });
+    expect(r.status).toBe(400);
+
+    const inv = await pool.query(`SELECT status FROM fin_purchase_invoices WHERE id=$1`, [invId]);
+    expect(inv.rows[0].status).toBe("approved");
+  });
+});
