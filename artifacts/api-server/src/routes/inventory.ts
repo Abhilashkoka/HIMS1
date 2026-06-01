@@ -1908,6 +1908,18 @@ router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
       });
     }
 
+    // Idempotency guard (same class as task #96 for PO approval): the budget is
+    // charged exactly once per GRN. The status guard above blocks re-approving a
+    // "complete" GRN, but the budget insert and the status="complete" update are
+    // not in one transaction, so a partial failure could leave a charged GRN in a
+    // non-complete state and let a retry double-charge. Skip the budget write if a
+    // utilization row already exists for (referenceType="GRN", referenceId=grn.id).
+    const existingGrnUtil = await db.select().from(budgetUtilizationTable).where(and(
+      eq(budgetUtilizationTable.referenceType, "GRN"),
+      eq(budgetUtilizationTable.referenceId, grn.id),
+    ));
+    const grnAlreadyCharged = existingGrnUtil.length > 0;
+
     if (grn.poId) {
       const [po] = await db.select().from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, grn.poId));
       if (po && po.indentId) {
@@ -1926,7 +1938,7 @@ router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
 
           const delta = grnAmount - (existingPoUtil.length > 0 ? poAmount : 0);
 
-          if (delta !== 0) {
+          if (!grnAlreadyCharged && delta !== 0) {
             const allocations = await db.select().from(budgetAllocationsTable).where(and(
               eq(budgetAllocationsTable.departmentId, indent.departmentId),
               eq(budgetAllocationsTable.financialYear, fy),
@@ -1949,7 +1961,7 @@ router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
           }
         }
       }
-    } else if (!grn.poId && grn.branchId) {
+    } else if (!grnAlreadyCharged && !grn.poId && grn.branchId) {
       const grnAmount = parseFloat(grn.invoiceAmount || "0");
       if (grnAmount > 0) {
         const now = new Date();
