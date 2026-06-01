@@ -25,7 +25,34 @@ router.use("/billing/engine", requireAuth);
 (async () => {
   try {
     await pool.query(`ALTER TABLE patient_bills ADD COLUMN IF NOT EXISTS referral_partner_id INT`);
-  } catch {}
+    // Null out orphan rows so ADD CONSTRAINT below can succeed, then install
+    // an FK so a direct INSERT cannot bypass the route-handler check. Mirrors
+    // the OPD appointments referral_partner_id hardening.
+    await pool.query(`
+      UPDATE patient_bills
+         SET referral_partner_id = NULL
+       WHERE referral_partner_id IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM referral_partners rp WHERE rp.id = patient_bills.referral_partner_id
+         )
+    `);
+    await pool.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'patient_bills_referral_partner_fk'
+        ) THEN
+          ALTER TABLE patient_bills
+            ADD CONSTRAINT patient_bills_referral_partner_fk
+            FOREIGN KEY (referral_partner_id) REFERENCES referral_partners(id)
+            ON DELETE SET NULL;
+        END IF;
+      END $$
+    `);
+  } catch (err: any) {
+    console.error("[billing-engine] referral_partner_id FK setup failed:", {
+      code: err?.code, message: err?.message, detail: err?.detail
+    });
+  }
 })();
 
 const CONCESSION_LIMITS: Record<string, { percent: number; amount: number }> = {
@@ -501,6 +528,25 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     // — null/legacy branch_id rows are exposed to all scoped readers.
     const billBranchId = resolveBillBranchId(req, res);
     if (billBranchId === null) return;
+
+    // Validate referral partner up-front so the bill is rejected (not silently
+    // persisted with a broken tag) when the referenced partner does not exist
+    // or is inactive. An FK backstops a direct INSERT, but this gives a clear
+    // 404/400 instead of a 500 constraint violation.
+    if (referralPartnerId != null) {
+      const refCheck = await pool.query(
+        "SELECT id, is_active FROM referral_partners WHERE id = $1",
+        [referralPartnerId]
+      );
+      if (!refCheck.rows[0]) {
+        res.status(404).json({ error: "Referral partner not found", field: "referralPartnerId" });
+        return;
+      }
+      if (refCheck.rows[0].is_active === false) {
+        res.status(400).json({ error: "Referral partner is inactive", field: "referralPartnerId" });
+        return;
+      }
+    }
 
     // Shared helper does line-totals + bill-number + INSERT +
     // emitBillingPosted; OPD-side effects (visit auto-link, referral
