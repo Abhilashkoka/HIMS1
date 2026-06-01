@@ -293,6 +293,19 @@ let sharedViewEventsOlder: Record<string, { events: SharedViewEventDTO[]; nextCu
 let sharedViewEventsToastPoll:
   | { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null }
   | null = null;
+// Task #721: per-test fixture for the realtime shared-view *toast*
+// pipeline — the non-includeSelf `/saved-views/events` poll that
+// `useSavedViewEvents` drives. Distinct from `sharedViewEventsHead`
+// (the includeSelf=1 audit-panel feed). Defaults to an empty batch so
+// existing tests don't fire the realtime toast; the toast tests
+// override it and force a refetch to deliver the batch deterministically.
+// When `sharedViewEventsToastPoll` is left null, the non-includeSelf
+// poll falls through to this fixture (see the `/saved-views/events`
+// mock branch), so Task #721 and Task #722 tests coexist.
+let sharedViewEventsPoll: { events: SharedViewEventDTO[]; nextCursor: number } = {
+  events: [],
+  nextCursor: 0,
+};
 let sharedViewsRows: Array<Record<string, unknown>> = [];
 // Toggle to make the audit history endpoint return a 500 once, so the
 // component's error branch surfaces. Reset to false in afterEach.
@@ -869,10 +882,15 @@ vi.mock("@/lib/authFetch", () => ({
         processUptimeMs: 0,
       });
     }
-    // Sibling of the default-view-undo sweep-stats card; its
+    // Sibling of the default-view-undo sweep-stats card; the bulk-unhide
+    // undo-staging sub-card fetches its own `/unhide-undo/sweep-stats`
+    // endpoint (distinct from the default-view sweep above). Its
     // "Staged rows" tile reads `data.totalStagingRows` without an
-    // optional chain, so the catch-all `{}` reply crashes any test
-    // that renders the card long enough for this query to land.
+    // optional chain, so without this branch the request fell through to
+    // the catch-all `{}` (truthy but lacking `totalStagingRows`) and
+    // crashed on `data.totalStagingRows.toLocaleString()` once any test
+    // let the query resolve. Serve a well-typed payload matching the
+    // default-view sweep shape.
     if (url.includes("/unhide-undo/sweep-stats")) {
       return json({
         sweepIntervalMs: 60_000,
@@ -990,13 +1008,13 @@ vi.mock("@/lib/authFetch", () => ({
       const parsed = new URL(url, "http://x");
       const includeSelf = parsed.searchParams.get("includeSelf");
       if (includeSelf !== "1" && includeSelf !== "true") {
-        return json(
-          sharedViewEventsToastPoll ?? {
-            events: [],
-            nextCursor: 0,
-            oldestId: null,
-          },
-        );
+        // Realtime toast pipeline poll. Task #722 tests override
+        // `sharedViewEventsToastPoll`; when that is left null, Task #721
+        // tests' `sharedViewEventsPoll` (empty by default) is served
+        // instead. Either way the toast tests deliver an events batch
+        // through the same cursor/dedupe path the SSE-triggered refetch
+        // uses in production.
+        return json(sharedViewEventsToastPoll ?? sharedViewEventsPoll);
       }
       const beforeId = parsed.searchParams.get("beforeId");
       if (beforeId) {
@@ -1326,7 +1344,11 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #315: reset the audit-history fixtures too.
     sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
     sharedViewEventsOlder = {};
+    // Reset both realtime toast poll fixtures so a toast test (Task #722
+    // via `sharedViewEventsToastPoll`, Task #721 via `sharedViewEventsPoll`)
+    // doesn't leak its events batch into the next test's mount.
     sharedViewEventsToastPoll = null;
+    sharedViewEventsPoll = { events: [], nextCursor: 0 };
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
     // Task #524: reset the audit-history/filters fixture so a test
@@ -3477,6 +3499,178 @@ describe("WebhookSubscriptions retention staleness", () => {
     } finally {
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  it("Task #721: realtime shared-view toast renders the snapshot summary AND a (changed: ...) diff line when another admin's pushed update diverges from the locally-hydrated org chip", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Locally-hydrated org chip (the diff baseline). The toast's
+    // changed-fields line is computed against the matching org-scope
+    // chip already on screen, so this must be loaded before the
+    // realtime batch lands — which is why we wait for it below.
+    sharedViewsRows = [
+      {
+        name: "Big writes",
+        scope: "org",
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        authorUserId: 9,
+        authorName: "Alex Author",
+        pinned: false,
+        hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+
+    vi.useRealTimers();
+    const { qc } = renderPage();
+
+    // Wait for the org chip to hydrate so the toast's local snapshot
+    // lookup has authoritative data when the batch is processed.
+    await screen.findByTestId("chip-saved-view-Big writes");
+
+    // Now stage the realtime push: another admin bumped the size
+    // threshold from ≥10 MB to ≥25 MB. Force a refetch so the events
+    // flow through the same cursor/dedupe/toast pipeline the SSE
+    // trigger uses in production.
+    sharedViewEventsPoll = {
+      events: [
+        {
+          id: 31,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Big writes",
+          action: "updated",
+          createdAt: new Date(NOW - 30_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "25",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 31,
+    };
+    await act(async () => {
+      await qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-shared-view-events", 1],
+      });
+    });
+
+    // The "Shared view updated" toast should have fired with a JSX
+    // description carrying both the summary and the diff line.
+    await waitFor(() => {
+      const call = toastSpy.mock.calls.find(
+        ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+      );
+      expect(call).toBeDefined();
+    });
+    const updatedCall = toastSpy.mock.calls.find(
+      ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+    )!;
+    const arg = updatedCall[0] as { title: string; description: ReactNode };
+
+    const { getByTestId, queryByTestId } = render(arg.description as ReactElement);
+    const summary = getByTestId("text-shared-view-toast-summary-31");
+    // Mirrors SNAPSHOT_FIELD_DESCRIPTORS' format() output for the
+    // pushed snapshot above.
+    expect(summary).toHaveTextContent(
+      "New filters: sort: bytes_desc · ≥25 MB · any rows · any url",
+    );
+    const diff = queryByTestId("text-shared-view-toast-diff-31");
+    expect(diff).not.toBeNull();
+    // Only minMb diverges from the hydrated chip; the other three
+    // fields match, so they MUST NOT appear in the diff.
+    expect(diff).toHaveTextContent("(changed: minMb)");
+  });
+
+  it("Task #721: realtime shared-view toast renders the snapshot summary but OMITS the diff line when the pushed update matches the locally-hydrated org chip", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Locally-hydrated org chip whose four shared-view fields exactly
+    // match the snapshot the realtime push will carry.
+    sharedViewsRows = [
+      {
+        name: "Big writes",
+        scope: "org",
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        authorUserId: 9,
+        authorName: "Alex Author",
+        pinned: false,
+        hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+
+    vi.useRealTimers();
+    const { qc } = renderPage();
+
+    await screen.findByTestId("chip-saved-view-Big writes");
+
+    sharedViewEventsPoll = {
+      events: [
+        {
+          id: 42,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Big writes",
+          action: "updated",
+          createdAt: new Date(NOW - 30_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 42,
+    };
+    await act(async () => {
+      await qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-shared-view-events", 1],
+      });
+    });
+
+    await waitFor(() => {
+      const call = toastSpy.mock.calls.find(
+        ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+      );
+      expect(call).toBeDefined();
+    });
+    const updatedCall = toastSpy.mock.calls.find(
+      ([arg]) => (arg as { title?: string })?.title === "Shared view updated",
+    )!;
+    const arg = updatedCall[0] as { title: string; description: ReactNode };
+
+    const { getByTestId, queryByTestId } = render(arg.description as ReactElement);
+    const summary = getByTestId("text-shared-view-toast-summary-42");
+    expect(summary).toHaveTextContent(
+      "New filters: sort: bytes_desc · ≥10 MB · any rows · any url",
+    );
+    // No field diverges from the hydrated chip, so the diff line must
+    // be absent entirely.
+    expect(queryByTestId("text-shared-view-toast-diff-42")).toBeNull();
   });
 
   it("reorders saved views via keyboard drag (Space pickup, ArrowDown, Space drop) and announces position changes", async () => {
