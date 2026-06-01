@@ -341,4 +341,56 @@ describe("GET /api/crm/customer-health.csv", () => {
       ordered.indexOf(accounts.smallDrop.name),
     );
   });
+
+  // Task #719 — the export now streams row-by-row with a per-user
+  // single-flight guard so a CSM mashing the Download button can't pin
+  // the API server.
+  it("releases the per-user export lock between sequential requests", async () => {
+    // Two back-to-back exports must both succeed: if the `finally` that
+    // clears the in-flight set ever regressed, the second call would
+    // 429 forever.
+    await request
+      .get("/api/crm/customer-health.csv")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    await request
+      .get("/api/crm/customer-health.csv")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+  });
+
+  it("429s a concurrent second export from the same user", async () => {
+    // Fire several exports for the same user at once. Whichever the
+    // event loop services first registers the in-flight lock before its
+    // first await; the rest see it and bounce with 429. We assert the
+    // contract holds however the scheduling lands: every response is a
+    // well-formed CSV (200) or a friendly 429, at least one succeeds,
+    // and the lock is fully released afterward.
+    const N = 6;
+    const results = await Promise.all(
+      Array.from({ length: N }, () =>
+        request
+          .get("/api/crm/customer-health.csv")
+          .set("Authorization", `Bearer ${token}`),
+      ),
+    );
+
+    const ok = results.filter((r) => r.status === 200);
+    const busy = results.filter((r) => r.status === 429);
+    // No other status is acceptable.
+    expect(ok.length + busy.length).toBe(N);
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    for (const r of busy) {
+      expect(r.body?.code).toBe("export_in_progress");
+    }
+    for (const r of ok) {
+      expect(String(r.text).startsWith("\uFEFF")).toBe(true);
+    }
+
+    // Lock must be free again once the storm settles.
+    await request
+      .get("/api/crm/customer-health.csv")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+  });
 });

@@ -1700,10 +1700,78 @@ router.get("/crm/customer-health", async (req, res) => {
  *   account, account_number, owner, current_score, grade, churn_risk,
  *   biggest_mover_subscore, biggest_mover_delta, last_computed_at
  */
-const CUSTOMER_HEALTH_CSV_MAX_ROWS = 10000;
+// Safety-net ceiling on a single export. The route streams rows straight
+// to the response so peak memory no longer scales with row count, but we
+// still cap the total so a pathological filter (or a future "all
+// branches" toggle) can't hold a DB cursor open indefinitely. In
+// practice no real org gets anywhere near this.
+const CUSTOMER_HEALTH_CSV_MAX_ROWS = 50000;
+// Rows pulled per DB round-trip while streaming. Small enough that only
+// one batch is ever resident in memory at a time, large enough that the
+// per-batch query overhead stays negligible.
+const CUSTOMER_HEALTH_CSV_BATCH_SIZE = 500;
+
+// Per-user single-flight guard. A CSV export is the heaviest read this
+// service does; letting one user fire several in parallel (e.g. a CSM
+// double-clicking Download in frustration) can pin the API server. We
+// allow at most one in-flight export per user and 429 the rest. Keyed by
+// auth user id — distinct users can still export concurrently. This is
+// per-process; with multiple replicas a user could in theory get one
+// export per replica, which is an acceptable bound for this guard.
+const customerHealthCsvInFlight = new Set<number>();
 
 router.get("/crm/customer-health.csv", async (req, res) => {
   const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const userId = req.user!.userId;
+
+  if (customerHealthCsvInFlight.has(userId)) {
+    res.status(429).json({
+      error:
+        "An export is already running. Please wait for it to finish before starting another.",
+      code: "export_in_progress",
+    });
+    return;
+  }
+  customerHealthCsvInFlight.add(userId);
+
+  try {
+    await streamCustomerHealthCsv(req, res, orgId);
+  } catch (err) {
+    logger.error(
+      { err, orgId, userId },
+      "[CRM CustomerHealth] CSV export failed",
+    );
+    // If we've already started streaming we can't change the status code
+    // or send a JSON error body — the client has a partial file. Tear the
+    // socket down so the download is registered as failed (truncated)
+    // rather than silently completing with missing rows.
+    if (res.headersSent) {
+      res.destroy(err instanceof Error ? err : new Error(String(err)));
+    } else {
+      res.status(500).json({ error: "Failed to export customer health CSV" });
+    }
+  } finally {
+    customerHealthCsvInFlight.delete(userId);
+  }
+});
+
+/**
+ * Streams the customer-health CSV row-by-row. Rows are fetched from the DB
+ * in fixed-size batches and written straight to the response, so peak
+ * memory stays flat regardless of how many accounts match the filter.
+ *
+ * The "biggest mover" column needs each account's *previous* snapshot
+ * (second-most-recent). Rather than a second pass that loads every
+ * historical snapshot for every matched account into memory (the old
+ * fan-out), we join the previous snapshot inline via `prevSnap` and select
+ * its sub-scores alongside the latest ones — one row carries everything
+ * the mover calc needs.
+ */
+async function streamCustomerHealthCsv(
+  req: Request,
+  res: Response,
+  orgId: number,
+): Promise<void> {
   const search = String(req.query.search ?? "").trim();
   const risk = String(req.query.risk ?? "").trim();
   const grade = String(req.query.grade ?? "").trim();
@@ -1716,7 +1784,6 @@ router.get("/crm/customer-health.csv", async (req, res) => {
   const minDrop = Number.isFinite(rawMinDrop) && rawMinDrop > 0
     ? Math.min(Math.floor(rawMinDrop), 100)
     : 0;
-  const wantsBiggestDrop = sortByBiggestDrop || minDrop > 0;
 
   const actor: CrmActor = {
     userId: req.user!.userId,
@@ -1799,82 +1866,65 @@ router.get("/crm/customer-health.csv", async (req, res) => {
     when 'low' then 3
     else 4 end`;
 
-  const rowsQueryBase = db
-    .select({
-      accountId: crmAccountsTable.id,
-      accountName: crmAccountsTable.accountName,
-      accountNumber: crmAccountsTable.accountCode,
-      ownerId: crmAccountsTable.assignedTo,
-      ownerName: authUsersTable.fullName,
-      compositeScore: crmAccountHealthScoresTable.compositeScore,
-      scoreGrade: crmAccountHealthScoresTable.scoreGrade,
-      churnRisk: crmAccountHealthScoresTable.churnRisk,
-      computedAt: crmAccountHealthScoresTable.computedAt,
-      usageScore: crmAccountHealthScoresTable.usageScore,
-      paymentScore: crmAccountHealthScoresTable.paymentScore,
-      supportScore: crmAccountHealthScoresTable.supportScore,
-      engagementScore: crmAccountHealthScoresTable.engagementScore,
-      npsScore: crmAccountHealthScoresTable.npsScore,
-    })
-    .from(crmAccountsTable)
-    .innerJoin(
-      crmAccountHealthScoresTable,
-      eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
-    )
-    .leftJoin(authUsersTable, and(
-      eq(authUsersTable.id, crmAccountsTable.assignedTo),
-      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
-    ))
-    .$dynamic();
-
-  const rowsQuery = wantsBiggestDrop
-    ? rowsQueryBase.leftJoin(prevSnap, prevJoinCond)
-    : rowsQueryBase;
-
+  // Stable, fully-deterministic ordering. The account id tiebreaker is
+  // required for correct keyset-free OFFSET batching: without a unique
+  // final sort key, rows that tie on the earlier keys could shuffle
+  // between batches and be skipped or duplicated across page boundaries.
   const orderClauses: SQL[] = sortByBiggestDrop
     ? [
         dropOrder === "asc" ? asc(biggestDropPts) : desc(biggestDropPts),
         asc(riskOrder),
         asc(crmAccountHealthScoresTable.compositeScore),
         desc(crmAccountHealthScoresTable.computedAt),
+        asc(crmAccountsTable.id),
       ]
     : [
         asc(riskOrder),
         asc(crmAccountHealthScoresTable.compositeScore),
         desc(crmAccountHealthScoresTable.computedAt),
+        asc(crmAccountsTable.id),
       ];
 
-  const rows = await rowsQuery
-    .where(where)
-    .orderBy(...orderClauses)
-    .limit(CUSTOMER_HEALTH_CSV_MAX_ROWS);
-
-  // Second pass to fetch the previous snapshot per account so the
-  // biggest-mover column matches what the dashboard's "Biggest weekly
-  // change" cell shows. Reuses the same helper as the JSON route so
-  // "previous" is defined identically (second-most-recent snapshot).
-  let previousByAccount: ReturnType<typeof buildPreviousSnapshotMap> = new Map();
-  if (rows.length > 0) {
-    const accountIds = rows.map(r => r.accountId);
-    const allSnapshots = await db
+  // The previous snapshot is now always joined (the mover column needs
+  // it for every row), and its sub-scores are selected inline so we never
+  // have to re-load history in a second pass.
+  const buildBatch = (limit: number, offset: number) =>
+    db
       .select({
-        accountId: crmAccountHealthScoresTable.accountId,
-        score: crmAccountHealthScoresTable.compositeScore,
+        accountId: crmAccountsTable.id,
+        accountName: crmAccountsTable.accountName,
+        accountNumber: crmAccountsTable.accountCode,
+        ownerId: crmAccountsTable.assignedTo,
+        ownerName: authUsersTable.fullName,
+        compositeScore: crmAccountHealthScoresTable.compositeScore,
+        scoreGrade: crmAccountHealthScoresTable.scoreGrade,
+        churnRisk: crmAccountHealthScoresTable.churnRisk,
         computedAt: crmAccountHealthScoresTable.computedAt,
         usageScore: crmAccountHealthScoresTable.usageScore,
         paymentScore: crmAccountHealthScoresTable.paymentScore,
         supportScore: crmAccountHealthScoresTable.supportScore,
         engagementScore: crmAccountHealthScoresTable.engagementScore,
         npsScore: crmAccountHealthScoresTable.npsScore,
+        prevUsageScore: prevSnap.usageScore,
+        prevPaymentScore: prevSnap.paymentScore,
+        prevSupportScore: prevSnap.supportScore,
+        prevEngagementScore: prevSnap.engagementScore,
+        prevNpsScore: prevSnap.npsScore,
       })
-      .from(crmAccountHealthScoresTable)
-      .where(and(
-        eq(crmAccountHealthScoresTable.orgId, orgId),
-        inArray(crmAccountHealthScoresTable.accountId, accountIds),
+      .from(crmAccountsTable)
+      .innerJoin(
+        crmAccountHealthScoresTable,
+        eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
+      )
+      .leftJoin(authUsersTable, and(
+        eq(authUsersTable.id, crmAccountsTable.assignedTo),
+        or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
       ))
-      .orderBy(desc(crmAccountHealthScoresTable.computedAt));
-    previousByAccount = buildPreviousSnapshotMap(allSnapshots);
-  }
+      .leftJoin(prevSnap, prevJoinCond)
+      .where(where)
+      .orderBy(...orderClauses)
+      .limit(limit)
+      .offset(offset);
 
   // RFC 4180 escaping + formula-injection neutralisation for *untrusted*
   // string fields (account names, owner names, account numbers — any
@@ -1916,9 +1966,67 @@ router.get("/crm/customer-health.csv", async (req, res) => {
     "Biggest Mover Delta",
     "Last Computed At",
   ];
-  const lines: string[] = [headers.join(",")];
-  for (const r of rows) {
-    const prev = previousByAccount.get(r.accountId) ?? null;
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="customer-health-${stamp}.csv"`,
+  );
+
+  // Helper that respects backpressure: when the OS socket buffer fills up,
+  // res.write returns false and we wait for "drain" before queuing more.
+  // This is what keeps a slow client from forcing us to buffer the whole
+  // file in the Node send queue (which would defeat the streaming).
+  const writeChunk = (chunk: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const onError = (e: Error) => {
+        res.off("error", onError);
+        reject(e);
+      };
+      res.once("error", onError);
+      const ok = res.write(chunk, (err) => {
+        if (err) return; // surfaced via the "error" listener
+      });
+      if (ok) {
+        res.off("error", onError);
+        resolve();
+      } else {
+        res.once("drain", () => {
+          res.off("error", onError);
+          resolve();
+        });
+      }
+    });
+
+  const formatRow = (r: {
+    accountName: string | null;
+    accountNumber: string | null;
+    ownerName: string | null;
+    ownerId: number | null;
+    compositeScore: number | null;
+    scoreGrade: string | null;
+    churnRisk: string | null;
+    computedAt: Date | string | null;
+    usageScore: number | null;
+    paymentScore: number | null;
+    supportScore: number | null;
+    engagementScore: number | null;
+    npsScore: number | null;
+    prevUsageScore: number | null;
+    prevPaymentScore: number | null;
+    prevSupportScore: number | null;
+    prevEngagementScore: number | null;
+    prevNpsScore: number | null;
+  }): string => {
+    // Treat an all-null previous row (no second snapshot) as "no prev" so
+    // the mover calc yields an empty cell rather than a bogus delta.
+    const hasPrev =
+      r.prevUsageScore !== null ||
+      r.prevPaymentScore !== null ||
+      r.prevSupportScore !== null ||
+      r.prevEngagementScore !== null ||
+      r.prevNpsScore !== null;
     const mover = biggestSubScoreMover(
       {
         usageScore: r.usageScore ?? null,
@@ -1927,13 +2035,13 @@ router.get("/crm/customer-health.csv", async (req, res) => {
         engagementScore: r.engagementScore ?? null,
         npsScore: r.npsScore ?? null,
       },
-      prev
+      hasPrev
         ? {
-            usageScore: prev.usageScore,
-            paymentScore: prev.paymentScore,
-            supportScore: prev.supportScore,
-            engagementScore: prev.engagementScore,
-            npsScore: prev.npsScore,
+            usageScore: r.prevUsageScore,
+            paymentScore: r.prevPaymentScore,
+            supportScore: r.prevSupportScore,
+            engagementScore: r.prevEngagementScore,
+            npsScore: r.prevNpsScore,
           }
         : null,
     );
@@ -1950,7 +2058,7 @@ router.get("/crm/customer-health.csv", async (req, res) => {
         ? `+${mover.delta}`
         : String(mover.delta)
       : "";
-    lines.push([
+    return [
       // User-controlled strings → formula-injection guard.
       csvEscape(r.accountName),
       csvEscape(r.accountNumber ?? ""),
@@ -1964,21 +2072,36 @@ router.get("/crm/customer-health.csv", async (req, res) => {
       csvEscapeSafe(mover ? mover.label : ""),
       csvEscapeSafe(signedDelta),
       csvEscapeSafe(computedIso),
-    ].join(","));
+    ].join(",");
+  };
+
+  // UTF-8 BOM so Excel on Windows auto-detects the encoding when an admin
+  // double-clicks the file, plus the header row. CRLF line endings are the
+  // RFC 4180 default and what every spreadsheet expects.
+  await writeChunk("\uFEFF" + headers.join(",") + "\r\n");
+
+  let written = 0;
+  let offset = 0;
+  for (;;) {
+    const remaining = CUSTOMER_HEALTH_CSV_MAX_ROWS - written;
+    if (remaining <= 0) break;
+    const batchLimit = Math.min(CUSTOMER_HEALTH_CSV_BATCH_SIZE, remaining);
+    const batch = await buildBatch(batchLimit, offset);
+    if (batch.length === 0) break;
+
+    let chunk = "";
+    for (const r of batch) {
+      chunk += formatRow(r) + "\r\n";
+    }
+    await writeChunk(chunk);
+
+    written += batch.length;
+    offset += batch.length;
+    if (batch.length < batchLimit) break;
   }
 
-  // UTF-8 BOM so Excel on Windows auto-detects the encoding when an
-  // admin double-clicks the file. CRLF line endings are the RFC 4180
-  // default and what every spreadsheet expects.
-  const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
-  const stamp = new Date().toISOString().slice(0, 10);
-  res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="customer-health-${stamp}.csv"`,
-  );
-  res.send(csv);
-});
+  res.end();
+}
 
 // ---------------------------------------------------------------------------
 // Customer Health saved views (Task #718)
