@@ -82,6 +82,7 @@ export interface DigestSettings {
 
 let logTableReady: Promise<void> | null = null;
 let settingsTableReady: Promise<void> | null = null;
+let auditTableReady: Promise<void> | null = null;
 
 export interface AdminAlertDigestLogEntry {
   digestDate: string;
@@ -213,6 +214,40 @@ function ensureSettingsTable(): Promise<void> {
     });
   }
   return settingsTableReady;
+}
+
+/**
+ * Per-edit audit trail for the singleton digest settings row. One row is
+ * written on every successful `updateDigestSettings` call where at least
+ * one field actually changed. `changes` holds a JSON diff keyed by the
+ * camelCase field name with `{ from, to }` values so the History panel
+ * can render without reconstructing prior state. The editing user's id,
+ * email and display name are denormalised onto the row so the trail
+ * survives even if the user is later renamed or deactivated.
+ */
+function ensureAuditTable(): Promise<void> {
+  if (!auditTableReady) {
+    auditTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS admin_alert_digest_settings_audit (
+          id              BIGSERIAL PRIMARY KEY,
+          actor_user_id   INTEGER,
+          actor_email     TEXT,
+          actor_name      TEXT,
+          changes         JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS admin_alert_digest_settings_audit_created_idx
+          ON admin_alert_digest_settings_audit (created_at DESC, id DESC)
+      `);
+    })().catch(err => {
+      auditTableReady = null;
+      throw err;
+    });
+  }
+  return auditTableReady;
 }
 
 interface SettingsRow {
@@ -355,8 +390,58 @@ export interface DigestSettingsUpdate {
   immediateEmailThreshold?: number;
 }
 
+/**
+ * Identifies the admin performing the settings change so it can be
+ * recorded on the audit trail. All fields are optional — when no actor
+ * is supplied (e.g. an internal/test caller) the audit row is still
+ * written with null actor columns so the diff isn't lost.
+ */
+export interface DigestSettingsActor {
+  userId?: number | null;
+  username?: string | null;
+}
+
+type DigestFieldChange = { from: unknown; to: unknown };
+export type DigestSettingsDiff = Record<string, DigestFieldChange>;
+
+/**
+ * Audited fields and how to read them off a `DigestSettings`. Order is
+ * the display order used by the History panel. Recipient lists are
+ * compared as sorted, de-duplicated arrays (they're already normalised
+ * on both sides) so re-ordering the same addresses isn't logged as a
+ * change.
+ */
+const AUDITED_FIELDS = [
+  "enabled",
+  "frequency",
+  "hourOfDay",
+  "minuteOfHour",
+  "dayOfWeek",
+  "timezone",
+  "extraRecipients",
+  "excludedRecipients",
+  "immediateEmailThreshold",
+] as const;
+
+function digestSettingsDiff(
+  before: DigestSettings,
+  after: DigestSettings,
+): DigestSettingsDiff {
+  const diff: DigestSettingsDiff = {};
+  for (const field of AUDITED_FIELDS) {
+    const a = before[field];
+    const b = after[field];
+    const changed = Array.isArray(a) || Array.isArray(b)
+      ? JSON.stringify(a) !== JSON.stringify(b)
+      : a !== b;
+    if (changed) diff[field] = { from: a, to: b };
+  }
+  return diff;
+}
+
 export async function updateDigestSettings(
   patch: DigestSettingsUpdate,
+  actor?: DigestSettingsActor,
 ): Promise<DigestSettings> {
   await ensureSettingsTable();
   const current = await getDigestSettings();
@@ -421,34 +506,168 @@ export async function updateDigestSettings(
     throw new Error("immediateEmailThreshold must be a non-negative number");
   }
 
-  // Use pool.query for the TEXT[] update so the array is bound natively.
-  const { pool } = await import("@workspace/db");
-  await pool.query(
-    `UPDATE admin_alert_digest_settings
-       SET enabled = $1,
-           frequency = $2,
-           hour_of_day = $3,
-           minute_of_hour = $4,
-           day_of_week = $5,
-           timezone = $6,
-           extra_recipients = $7::text[],
-           excluded_recipients = $8::text[],
-           immediate_email_threshold = $9::numeric,
-           updated_at = NOW()
-     WHERE id = 1`,
-    [
-      next.enabled,
-      next.frequency,
-      next.hourOfDay,
-      next.minuteOfHour,
-      next.dayOfWeek,
-      next.timezone,
-      next.extraRecipients,
-      next.excludedRecipients,
-      next.immediateEmailThreshold,
-    ],
-  );
+  // Compute the diff and resolve the actor up front (these are reads), so
+  // the settings UPDATE and the audit INSERT can run inside a single
+  // transaction below. Writing the audit row is part of the update
+  // contract: if it fails the whole change is rolled back so we never
+  // persist a settings change that has no accountability trail.
+  const diff = digestSettingsDiff(current, next);
+  const hasChange = Object.keys(diff).length > 0;
+  if (hasChange) await ensureAuditTable();
+  const resolved = hasChange ? await resolveActor(actor) : null;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE admin_alert_digest_settings
+         SET enabled = $1,
+             frequency = $2,
+             hour_of_day = $3,
+             minute_of_hour = $4,
+             day_of_week = $5,
+             timezone = $6,
+             extra_recipients = $7::text[],
+             excluded_recipients = $8::text[],
+             immediate_email_threshold = $9::numeric,
+             updated_at = NOW()
+       WHERE id = 1`,
+      [
+        next.enabled,
+        next.frequency,
+        next.hourOfDay,
+        next.minuteOfHour,
+        next.dayOfWeek,
+        next.timezone,
+        next.extraRecipients,
+        next.excludedRecipients,
+        next.immediateEmailThreshold,
+      ],
+    );
+    // Only write an audit row when at least one audited field actually
+    // changed so a no-op Save doesn't clutter the history.
+    if (hasChange && resolved) {
+      await client.query(
+        `INSERT INTO admin_alert_digest_settings_audit
+           (actor_user_id, actor_email, actor_name, changes)
+         VALUES ($1, $2, $3, $4::jsonb)`,
+        [resolved.userId, resolved.email, resolved.name, JSON.stringify(diff)],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
   return await getDigestSettings();
+}
+
+interface ResolvedActor {
+  userId: number | null;
+  email: string | null;
+  name: string | null;
+}
+
+async function resolveActor(
+  actor?: DigestSettingsActor,
+): Promise<ResolvedActor> {
+  const userId =
+    actor?.userId != null && Number.isInteger(actor.userId)
+      ? actor.userId
+      : null;
+  let email: string | null = null;
+  let name: string | null = null;
+  if (userId != null) {
+    try {
+      const r = await db.execute(sql`
+        SELECT email, full_name, username FROM auth_users WHERE id = ${userId} LIMIT 1
+      `);
+      const row = r.rows[0] as
+        | { email: string | null; full_name: string | null; username: string | null }
+        | undefined;
+      if (row) {
+        email = row.email ? row.email.trim().toLowerCase() : null;
+        name = row.full_name || row.username || null;
+      }
+    } catch {
+      // best-effort; fall through to the username from the token
+    }
+  }
+  if (!name && actor?.username) name = actor.username;
+  return { userId, email, name };
+}
+
+export interface DigestSettingsAuditEntry {
+  id: number;
+  actorUserId: number | null;
+  actorEmail: string | null;
+  actorName: string | null;
+  changes: DigestSettingsDiff;
+  createdAt: string;
+}
+
+/**
+ * Total number of recorded digest-settings changes. Used alongside
+ * `listDigestSettingsAudit` so the History panel can page through the
+ * full trail (knows whether older pages exist).
+ */
+export async function countDigestSettingsAudit(): Promise<number> {
+  await ensureAuditTable();
+  const r = await db.execute(sql`
+    SELECT COUNT(*)::int AS total FROM admin_alert_digest_settings_audit
+  `);
+  const row = r.rows[0] as { total: number | string } | undefined;
+  return row ? Number(row.total) || 0 : 0;
+}
+
+/**
+ * List digest-settings changes, newest first, with offset paging.
+ * `limit` is clamped to 1..100 and `offset` to >= 0. Returns an empty
+ * array when no edits have been recorded yet (or the page is past the
+ * end).
+ */
+export async function listDigestSettingsAudit(
+  limit = 20,
+  offset = 0,
+): Promise<DigestSettingsAuditEntry[]> {
+  await ensureAuditTable();
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const r = await db.execute(sql`
+    SELECT id, actor_user_id, actor_email, actor_name, changes, created_at
+      FROM admin_alert_digest_settings_audit
+     ORDER BY created_at DESC, id DESC
+     LIMIT ${safeLimit} OFFSET ${safeOffset}
+  `);
+  return r.rows.map(row => {
+    const x = row as {
+      id: number | string;
+      actor_user_id: number | null;
+      actor_email: string | null;
+      actor_name: string | null;
+      changes: DigestSettingsDiff | string | null;
+      created_at: string | Date;
+    };
+    const changes =
+      typeof x.changes === "string"
+        ? (JSON.parse(x.changes) as DigestSettingsDiff)
+        : (x.changes ?? {});
+    const createdAt =
+      x.created_at instanceof Date
+        ? x.created_at.toISOString()
+        : new Date(x.created_at).toISOString();
+    return {
+      id: Number(x.id),
+      actorUserId: x.actor_user_id == null ? null : Number(x.actor_user_id),
+      actorEmail: x.actor_email,
+      actorName: x.actor_name,
+      changes,
+      createdAt,
+    };
+  });
 }
 
 /**

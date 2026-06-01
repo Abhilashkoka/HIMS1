@@ -19,7 +19,7 @@ import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
   Check, X, ChevronRight, ChevronDown, Mail, Send, AlertTriangle, Trash2,
-  Copy, RefreshCw, Download,
+  Copy, RefreshCw, Download, History,
 } from "lucide-react";
 import { AdminSubNav } from "@/pages/admin/components/AdminSubNav";
 
@@ -1929,8 +1929,213 @@ function AlertDigestTab() {
             {sendNow.isPending ? "Sending..." : "Send test now"}
           </Button>
         </div>
+
+        <DigestHistoryPanel />
       </CardContent>
     </Card>
+  );
+}
+
+interface DigestAuditChange {
+  from: unknown;
+  to: unknown;
+}
+
+interface DigestAuditEntry {
+  id: number;
+  actorUserId: number | null;
+  actorEmail: string | null;
+  actorName: string | null;
+  changes: Record<string, DigestAuditChange>;
+  createdAt: string;
+}
+
+const DIGEST_FIELD_LABELS: Record<string, string> = {
+  enabled: "Enabled",
+  frequency: "Frequency",
+  hourOfDay: "Hour of day",
+  minuteOfHour: "Minute",
+  dayOfWeek: "Day of week",
+  timezone: "Timezone",
+  extraRecipients: "Additional recipients",
+  excludedRecipients: "Opt-out recipients",
+  immediateEmailThreshold: "Override email threshold",
+};
+
+function formatDigestValue(field: string, value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "(none)" : (value as unknown[]).join(", ");
+  }
+  if (typeof value === "boolean") return value ? "On" : "Off";
+  if (field === "dayOfWeek" && typeof value === "number") {
+    return WEEKDAYS.find((d) => d.value === value)?.label ?? String(value);
+  }
+  return String(value);
+}
+
+function formatDigestActor(entry: DigestAuditEntry): string {
+  if (entry.actorName && entry.actorEmail) {
+    return `${entry.actorName} (${entry.actorEmail})`;
+  }
+  return entry.actorName || entry.actorEmail || "Unknown user";
+}
+
+function formatDigestTimestamp(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+const DIGEST_HISTORY_PAGE_SIZE = 20;
+
+function DigestHistoryPanel() {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const offset = page * DIGEST_HISTORY_PAGE_SIZE;
+  const { data, isLoading, error, refetch, isFetching } = useQuery<{
+    entries: DigestAuditEntry[];
+    total: number;
+    limit: number;
+    offset: number;
+  }>({
+    queryKey: ["admin-alert-digest-audit", offset],
+    queryFn: async () => {
+      const r = await authFetch(
+        `${API}/admin/alert-digest-settings/audit?limit=${DIGEST_HISTORY_PAGE_SIZE}&offset=${offset}`,
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load history (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    enabled: open,
+    retry: false,
+  });
+
+  const entries = data?.entries ?? [];
+  const total = data?.total ?? 0;
+  const rangeStart = total === 0 ? 0 : offset + 1;
+  const rangeEnd = offset + entries.length;
+  const hasOlder = rangeEnd < total;
+  const hasNewer = page > 0;
+
+  return (
+    <div className="rounded-md border bg-muted/30 p-4" data-testid="panel-digest-history">
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <div className="flex items-center justify-between gap-2">
+          <CollapsibleTrigger
+            className="flex items-center gap-1.5 text-sm font-medium text-foreground hover:underline"
+            data-testid="button-toggle-digest-history"
+          >
+            <History className="h-4 w-4" />
+            {open ? "Hide change history" : "Show change history"}
+          </CollapsibleTrigger>
+          {open && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => refetch()}
+              disabled={isFetching}
+              data-testid="button-refresh-digest-history"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            </Button>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground mt-1">
+          Who changed the digest settings (recipients, schedule, opt-out list and thresholds) and when.
+        </p>
+        <CollapsibleContent className="mt-3 space-y-3">
+          {isLoading ? (
+            <div className="h-16 bg-muted animate-pulse rounded" data-testid="loading-digest-history" />
+          ) : error ? (
+            <p className="text-xs text-destructive" data-testid="text-digest-history-error">
+              {error instanceof Error ? error.message : "Could not load history."}
+            </p>
+          ) : entries.length === 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="text-digest-history-empty">
+              No changes recorded yet.
+            </p>
+          ) : (
+            <>
+              <ul className="space-y-3" data-testid="list-digest-history">
+                {entries.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="rounded border bg-background p-3 text-sm"
+                    data-testid={`digest-history-entry-${entry.id}`}
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-medium" data-testid={`digest-history-actor-${entry.id}`}>
+                        {formatDigestActor(entry)}
+                      </span>
+                      <span className="text-xs text-muted-foreground" data-testid={`digest-history-time-${entry.id}`}>
+                        {formatDigestTimestamp(entry.createdAt)}
+                      </span>
+                    </div>
+                    <ul className="mt-2 space-y-1">
+                      {Object.entries(entry.changes).map(([field, change]) => (
+                        <li key={field} className="text-xs text-muted-foreground">
+                          <span className="font-medium text-foreground">
+                            {DIGEST_FIELD_LABELS[field] ?? field}:
+                          </span>{" "}
+                          <span className="line-through opacity-70">
+                            {formatDigestValue(field, change.from)}
+                          </span>{" "}
+                          <ChevronRight className="inline h-3 w-3" />{" "}
+                          <span className="text-foreground">
+                            {formatDigestValue(field, change.to)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span
+                  className="text-xs text-muted-foreground"
+                  data-testid="text-digest-history-range"
+                >
+                  {`Showing ${rangeStart}–${rangeEnd} of ${total}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    disabled={!hasNewer || isFetching}
+                    data-testid="button-digest-history-newer"
+                  >
+                    Newer
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPage((p) => p + 1)}
+                    disabled={!hasOlder || isFetching}
+                    data-testid="button-digest-history-older"
+                  >
+                    Older
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
   );
 }
 

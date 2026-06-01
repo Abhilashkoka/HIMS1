@@ -22,6 +22,8 @@ import {
   updateDigestSettings,
   runAdminAlertDigest,
   previewDigest,
+  listDigestSettingsAudit,
+  countDigestSettingsAudit,
   type DigestFrequency,
 } from "../services/admin-alert-digest";
 import {
@@ -1128,22 +1130,52 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
   const parsed = digestUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
-    const updated = await updateDigestSettings(parsed.data as {
-      enabled?: boolean;
-      frequency?: DigestFrequency;
-      hourOfDay?: number;
-      minuteOfHour?: number;
-      dayOfWeek?: number;
-      timezone?: string;
-      extraRecipients?: string[];
-      excludedRecipients?: string[];
-      immediateEmailThreshold?: number;
-    });
+    const updated = await updateDigestSettings(
+      parsed.data as {
+        enabled?: boolean;
+        frequency?: DigestFrequency;
+        hourOfDay?: number;
+        minuteOfHour?: number;
+        dayOfWeek?: number;
+        timezone?: string;
+        extraRecipients?: string[];
+        excludedRecipients?: string[];
+        immediateEmailThreshold?: number;
+      },
+      { userId: req.user?.userId ?? null, username: req.user?.username ?? null },
+    );
     res.json(updated);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Update failed";
     res.status(400).json({ error: msg });
   }
+});
+
+// Paged read of the digest-settings change history. Restricted to the
+// same org/super admins that can edit the settings. `limit` caps the
+// page size (1..100, default 20) and `offset` (>= 0, default 0) walks
+// back through older entries. The response includes `total` so the UI
+// can show "X–Y of N" and enable/disable the older/newer page buttons.
+const digestAuditQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+}).strict();
+
+router.get("/admin/alert-digest-settings/audit", ...adminOnly, async (req, res) => {
+  const parsed = digestAuditQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const limit = parsed.data.limit ?? 20;
+  const offset = parsed.data.offset ?? 0;
+  try {
+    const [entries, total] = await Promise.all([
+      listDigestSettingsAudit(limit, offset),
+      countDigestSettingsAudit(),
+    ]);
+    res.json({ entries, total, limit, offset });
+  } catch (err) { dbError(res, err); }
 });
 
 router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, res) => {
