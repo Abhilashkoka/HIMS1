@@ -616,6 +616,66 @@ function SuppliersTab() {
   const [overrideExporting, setOverrideExporting] = useState(false);
   const [overrideExportError, setOverrideExportError] = useState<string | null>(null);
 
+  // Column picker for the consolidated override CSV export. Keys must match the
+  // backend COLUMN_DEFS registry in finance.ts (override-history CSV branch).
+  const OVERRIDE_EXPORT_COLUMNS: { key: string; label: string }[] = [
+    { key: "system_reference", label: "Invoice Reference" },
+    { key: "invoice_number", label: "Invoice Number" },
+    { key: "supplier_code", label: "Supplier Code" },
+    { key: "supplier_name", label: "Supplier" },
+    { key: "gstin", label: "GSTIN" },
+    { key: "branch_name", label: "Branch" },
+    { key: "invoice_date", label: "Invoice Date" },
+    { key: "total_amount", label: "Invoice Total" },
+    { key: "breach_value", label: "Breach Value" },
+    { key: "match_status", label: "Match Status" },
+    { key: "approver", label: "Approver" },
+    { key: "override_at", label: "Overridden At" },
+    { key: "override_reason", label: "Override Reason" },
+    { key: "invoice_id", label: "Invoice ID" },
+    { key: "supplier_id", label: "Supplier ID" },
+    { key: "branch_id", label: "Branch ID" },
+  ];
+  const OVERRIDE_EXPORT_DEFAULT_COLS = [
+    "system_reference",
+    "invoice_number",
+    "supplier_code",
+    "supplier_name",
+    "branch_name",
+    "invoice_date",
+    "total_amount",
+    "breach_value",
+    "match_status",
+    "approver",
+    "override_at",
+    "override_reason",
+  ];
+  const OVERRIDE_EXPORT_COLS_KEY = "finance.overrideExport.columns";
+  const [overrideCols, setOverrideCols] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(OVERRIDE_EXPORT_COLS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((c: any) => typeof c === "string" && OVERRIDE_EXPORT_COLUMNS.some(col => col.key === c));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {}
+    return OVERRIDE_EXPORT_DEFAULT_COLS;
+  });
+
+  const persistOverrideCols = (cols: string[]) => {
+    setOverrideCols(cols);
+    try { localStorage.setItem(OVERRIDE_EXPORT_COLS_KEY, JSON.stringify(cols)); } catch {}
+  };
+  const toggleOverrideCol = (key: string) => {
+    // Preserve canonical registry order so the CSV is predictable regardless of click order.
+    const set = new Set(overrideCols);
+    if (set.has(key)) set.delete(key); else set.add(key);
+    persistOverrideCols(OVERRIDE_EXPORT_COLUMNS.filter(c => set.has(c.key)).map(c => c.key));
+  };
+
   const handleSave = async () => {
     const resp = await authFetch(`${API}/api/finance/suppliers`, {
       method: "POST",
@@ -638,6 +698,7 @@ function SuppliersTab() {
       if (overrideRange.from_date) qs.set("from_date", overrideRange.from_date);
       if (overrideRange.to_date) qs.set("to_date", overrideRange.to_date);
       qs.set("format", format);
+      qs.set("columns", overrideCols.join(","));
       const resp = await authFetch(`${API}/api/finance/reports/override-history?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -679,9 +740,9 @@ function SuppliersTab() {
       </div>
 
       {showOverrideExport && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-3">
           <p className="text-sm text-amber-900 font-medium">Consolidated override export</p>
-          <p className="text-xs text-amber-800">Downloads one file (CSV or Excel) with every three-way-match override across all suppliers in the selected date range. Columns: supplier, invoice reference, amount, approver, reason, timestamp.</p>
+          <p className="text-xs text-amber-800">Downloads one file (CSV or Excel) with every three-way-match override across all suppliers in the selected date range. Pick which columns to include below — your selection is remembered for next time.</p>
           <div className="flex flex-wrap gap-2 items-end">
             <div>
               <label className="block text-xs text-amber-900">From</label>
@@ -693,16 +754,38 @@ function SuppliersTab() {
             </div>
             <button
               onClick={() => downloadAllOverrides("csv")}
-              disabled={overrideExporting}
+              disabled={overrideExporting || overrideCols.length === 0}
               className="px-3 py-1.5 text-sm bg-amber-700 text-white rounded disabled:opacity-50">
               {overrideExporting ? "Exporting…" : "Download CSV"}
             </button>
             <button
               onClick={() => downloadAllOverrides("xlsx")}
-              disabled={overrideExporting}
+              disabled={overrideExporting || overrideCols.length === 0}
               className="px-3 py-1.5 text-sm bg-amber-700 text-white rounded disabled:opacity-50">
               {overrideExporting ? "Exporting…" : "Download Excel"}
             </button>
+          </div>
+          <div className="border-t border-amber-200 pt-2">
+            <div className="flex items-center justify-between mb-1">
+              <p className="text-xs font-medium text-amber-900">Columns ({overrideCols.length} selected)</p>
+              <div className="flex gap-3 text-xs">
+                <button type="button" onClick={() => persistOverrideCols(OVERRIDE_EXPORT_COLUMNS.map(c => c.key))} className="text-amber-700 hover:underline">Select all</button>
+                <button type="button" onClick={() => persistOverrideCols([...OVERRIDE_EXPORT_DEFAULT_COLS])} className="text-amber-700 hover:underline">Reset to default</button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
+              {OVERRIDE_EXPORT_COLUMNS.map(col => (
+                <label key={col.key} className="flex items-center gap-2 text-xs text-amber-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={overrideCols.includes(col.key)}
+                    onChange={() => toggleOverrideCol(col.key)}
+                  />
+                  {col.label}
+                </label>
+              ))}
+            </div>
+            {overrideCols.length === 0 && <p className="text-xs text-red-600 mt-1">Select at least one column to export.</p>}
           </div>
           {overrideExportError && <p className="text-sm text-red-600">{overrideExportError}</p>}
         </div>

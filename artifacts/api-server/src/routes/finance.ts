@@ -3061,7 +3061,7 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
     let q = `SELECT pi.id, pi.system_reference, pi.invoice_number, pi.invoice_date,
                     pi.total_amount, pi.match_result, pi.override_reason,
                     pi.override_at, pi.override_by, pi.branch_id, pi.match_status,
-                    s.id AS supplier_id, s.supplier_name, s.supplier_code,
+                    s.id AS supplier_id, s.supplier_name, s.supplier_code, s.gstin,
                     u.full_name AS override_by_name,
                     b.name AS branch_name
              FROM fin_purchase_invoices pi
@@ -3106,6 +3106,7 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         supplier_id: row.supplier_id,
         supplier_name: row.supplier_name,
         supplier_code: row.supplier_code,
+        gstin: row.gstin,
         branch_id: row.branch_id,
         branch_name: row.branch_name,
         override_by: row.override_by,
@@ -3143,21 +3144,62 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
     }
 
     const format = req.query.format ? String(req.query.format).toLowerCase() : "json";
+    // Registry of every column finance can include in the consolidated export.
+    // Order here defines the canonical default ordering. `csv` returns a string
+    // cell; `xlsx` returns a typed value (number/Date/string) so Excel keeps
+    // native formatting. Shared by both the CSV and XLSX export branches so the
+    // user's column picker applies to whichever format they download.
+    const COLUMN_DEFS: Record<string, { label: string; width: number; numFmt?: string; csv: (r: any) => any; xlsx: (r: any) => any }> = {
+      system_reference: { label: "Invoice Reference", width: 22, csv: (r) => r.system_reference, xlsx: (r) => r.system_reference },
+      invoice_number: { label: "Invoice Number", width: 20, csv: (r) => r.invoice_number, xlsx: (r) => r.invoice_number },
+      supplier_code: { label: "Supplier Code", width: 16, csv: (r) => r.supplier_code, xlsx: (r) => r.supplier_code },
+      supplier_name: { label: "Supplier", width: 28, csv: (r) => r.supplier_name, xlsx: (r) => r.supplier_name },
+      gstin: { label: "GSTIN", width: 18, csv: (r) => r.gstin, xlsx: (r) => r.gstin },
+      branch_name: { label: "Branch", width: 18, csv: (r) => r.branch_name || (r.branch_id ? `#${r.branch_id}` : ""), xlsx: (r) => r.branch_name || (r.branch_id ? `#${r.branch_id}` : "") },
+      invoice_date: { label: "Invoice Date", width: 14, numFmt: "yyyy-mm-dd", csv: (r) => (r.invoice_date ? new Date(r.invoice_date).toISOString().slice(0, 10) : ""), xlsx: (r) => (r.invoice_date ? new Date(r.invoice_date) : null) },
+      total_amount: { label: "Invoice Total", width: 16, numFmt: '"₹"#,##0.00', csv: (r) => (r.total_amount != null ? Number(r.total_amount).toFixed(2) : ""), xlsx: (r) => (r.total_amount != null ? Number(r.total_amount) : null) },
+      breach_value: { label: "Breach Value", width: 16, numFmt: '"₹"#,##0.00', csv: (r) => (r.breach_value != null ? Number(r.breach_value).toFixed(2) : ""), xlsx: (r) => (r.breach_value != null ? Number(r.breach_value) : null) },
+      match_status: { label: "Match Status", width: 14, csv: (r) => r.match_status || "", xlsx: (r) => r.match_status || "" },
+      approver: { label: "Approver", width: 22, csv: (r) => r.override_by_name || (r.override_by ? `User #${r.override_by}` : ""), xlsx: (r) => r.override_by_name || (r.override_by ? `User #${r.override_by}` : "") },
+      override_at: { label: "Overridden At", width: 20, numFmt: "yyyy-mm-dd hh:mm:ss", csv: (r) => (r.override_at ? new Date(r.override_at).toISOString() : ""), xlsx: (r) => (r.override_at ? new Date(r.override_at) : null) },
+      override_reason: { label: "Override Reason", width: 40, csv: (r) => r.override_reason || "", xlsx: (r) => r.override_reason || "" },
+      invoice_id: { label: "Invoice ID", width: 12, csv: (r) => r.id, xlsx: (r) => r.id },
+      supplier_id: { label: "Supplier ID", width: 12, csv: (r) => r.supplier_id, xlsx: (r) => r.supplier_id },
+      branch_id: { label: "Branch ID", width: 12, csv: (r) => r.branch_id, xlsx: (r) => r.branch_id },
+    };
+    const DEFAULT_COLUMNS = [
+      "system_reference",
+      "invoice_number",
+      "supplier_code",
+      "supplier_name",
+      "branch_name",
+      "invoice_date",
+      "total_amount",
+      "breach_value",
+      "match_status",
+      "approver",
+      "override_at",
+      "override_reason",
+    ];
+
+    // Resolve requested columns: comma-separated keys, in the requested order,
+    // restricted to known keys and de-duplicated. Falls back to the default set.
+    let selectedColumns = DEFAULT_COLUMNS;
+    if (req.query.columns != null && String(req.query.columns) !== "") {
+      const requested = String(req.query.columns)
+        .split(",")
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+      const seen = new Set<string>();
+      const valid = requested.filter((c) => {
+        if (!(c in COLUMN_DEFS) || seen.has(c)) return false;
+        seen.add(c);
+        return true;
+      });
+      if (valid.length > 0) selectedColumns = valid;
+    }
+
     if (format === "csv") {
-      const headers = [
-        "Invoice Reference",
-        "Invoice Number",
-        "Supplier Code",
-        "Supplier",
-        "Branch",
-        "Invoice Date",
-        "Invoice Total",
-        "Breach Value",
-        "Match Status",
-        "Approver",
-        "Overridden At",
-        "Override Reason",
-      ];
       const escape = (v: any) => {
         if (v == null) return "";
         let s = String(v);
@@ -3166,22 +3208,9 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
         return s;
       };
-      const lines = [headers.join(",")];
+      const lines = [selectedColumns.map((c) => escape(COLUMN_DEFS[c].label)).join(",")];
       for (const row of rows) {
-        lines.push([
-          row.system_reference,
-          row.invoice_number,
-          row.supplier_code,
-          row.supplier_name,
-          row.branch_name || (row.branch_id ? `#${row.branch_id}` : ""),
-          row.invoice_date ? new Date(row.invoice_date).toISOString().slice(0, 10) : "",
-          row.total_amount != null ? Number(row.total_amount).toFixed(2) : "",
-          row.breach_value != null ? Number(row.breach_value).toFixed(2) : "",
-          row.match_status || "",
-          row.override_by_name || (row.override_by ? `User #${row.override_by}` : ""),
-          row.override_at ? new Date(row.override_at).toISOString() : "",
-          row.override_reason || "",
-        ].map(escape).join(","));
+        lines.push(selectedColumns.map((c) => escape(COLUMN_DEFS[c].csv(row))).join(","));
       }
       const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
       const filename = `override-history-${new Date().toISOString().slice(0, 10)}.csv`;
@@ -3198,44 +3227,28 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       const ws = wb.addWorksheet("Override History", {
         views: [{ state: "frozen", ySplit: 1 }],
       });
-      ws.columns = [
-        { header: "Invoice Reference", key: "system_reference", width: 22 },
-        { header: "Invoice Number", key: "invoice_number", width: 20 },
-        { header: "Supplier Code", key: "supplier_code", width: 16 },
-        { header: "Supplier", key: "supplier_name", width: 28 },
-        { header: "Branch", key: "branch_name", width: 18 },
-        { header: "Invoice Date", key: "invoice_date", width: 14, style: { numFmt: "yyyy-mm-dd" } },
-        { header: "Invoice Total", key: "total_amount", width: 16, style: { numFmt: '"₹"#,##0.00' } },
-        { header: "Breach Value", key: "breach_value", width: 16, style: { numFmt: '"₹"#,##0.00' } },
-        { header: "Match Status", key: "match_status", width: 14 },
-        { header: "Approver", key: "approver", width: 22 },
-        { header: "Overridden At", key: "override_at", width: 20, style: { numFmt: "yyyy-mm-dd hh:mm:ss" } },
-        { header: "Override Reason", key: "override_reason", width: 40 },
-      ];
+      ws.columns = selectedColumns.map((c) => ({
+        header: COLUMN_DEFS[c].label,
+        key: c,
+        width: COLUMN_DEFS[c].width,
+        ...(COLUMN_DEFS[c].numFmt ? { style: { numFmt: COLUMN_DEFS[c].numFmt } } : {}),
+      }));
       const headerRow = ws.getRow(1);
       headerRow.font = { bold: true };
       headerRow.alignment = { vertical: "middle" };
       const sanitize = (v: any) => {
-        if (v == null) return null;
-        const s = String(v);
-        if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) return "'" + s;
-        return s;
+        // Only string cells need CSV/formula-injection neutralizing; numbers and
+        // Dates pass through so Excel keeps native types.
+        if (typeof v !== "string") return v;
+        if (v.length > 0 && /^[=+\-@\t\r]/.test(v)) return "'" + v;
+        return v;
       };
       for (const row of rows) {
-        ws.addRow({
-          system_reference: sanitize(row.system_reference),
-          invoice_number: sanitize(row.invoice_number),
-          supplier_code: sanitize(row.supplier_code),
-          supplier_name: sanitize(row.supplier_name),
-          branch_name: sanitize(row.branch_name || (row.branch_id ? `#${row.branch_id}` : "")),
-          invoice_date: row.invoice_date ? new Date(row.invoice_date) : null,
-          total_amount: row.total_amount != null ? Number(row.total_amount) : null,
-          breach_value: row.breach_value != null ? Number(row.breach_value) : null,
-          match_status: sanitize(row.match_status || ""),
-          approver: sanitize(row.override_by_name || (row.override_by ? `User #${row.override_by}` : "")),
-          override_at: row.override_at ? new Date(row.override_at) : null,
-          override_reason: sanitize(row.override_reason || ""),
-        });
+        const cells: Record<string, any> = {};
+        for (const c of selectedColumns) {
+          cells[c] = sanitize(COLUMN_DEFS[c].xlsx(row));
+        }
+        ws.addRow(cells);
       }
       const filename = `override-history-${new Date().toISOString().slice(0, 10)}.xlsx`;
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
