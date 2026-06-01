@@ -6,6 +6,8 @@ import {
   getDigestExcludedRecipients,
   getDigestExtraRecipients,
   getImmediateOverrideEmailThreshold,
+  validateRecipients,
+  type RecipientValidationReport,
 } from "./admin-alert-digest";
 import {
   computeDigestDueState,
@@ -286,6 +288,201 @@ export async function updateFinanceOverrideDigestSettings(
  */
 export async function loadDigestSettings(): Promise<FinanceOverrideDigestSettings> {
   return getFinanceOverrideDigestSettings();
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Admin-managed recipient lists
+//
+// Finance admins maintain two override-digest recipient surfaces that are
+// independent of the role-derived finance leads and the cross-digest
+// `extra_recipients` on the alert-digest settings row:
+//   - a GLOBAL "always include" list (stored with branch_id NULL) that is
+//     unioned into every branch's digest, and
+//   - a PER-BRANCH list that is unioned only into that branch's digest.
+// Both are stored in `finance_override_digest_recipients`. Addresses are
+// validated and normalised (lowercased, de-duplicated, capped) by the same
+// `validateRecipients` plumbing the alert digest uses, so admins manage one
+// consistent notion of "what counts as a valid recipient". These addresses
+// behave like operator-configured shared mailboxes: they bypass per-user
+// opt-out (they aren't tied to an `auth_users` row) but are still dropped by
+// the cross-digest excluded list in the immediate-email path.
+// ──────────────────────────────────────────────────────────────────────────
+
+let recipientsTableReady: Promise<void> | null = null;
+
+function ensureRecipientsTable(): Promise<void> {
+  if (!recipientsTableReady) {
+    recipientsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS finance_override_digest_recipients (
+          id          BIGSERIAL PRIMARY KEY,
+          branch_id   INTEGER,
+          email       TEXT NOT NULL,
+          created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      // One row per (scope, email). `branch_id IS NULL` is the global list;
+      // COALESCE folds NULL to -1 so the unique index also dedupes globals.
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS finance_override_digest_recipients_scope_email_uq
+          ON finance_override_digest_recipients (COALESCE(branch_id, -1), email)
+      `);
+    })().catch(err => {
+      recipientsTableReady = null;
+      throw err;
+    });
+  }
+  return recipientsTableReady;
+}
+
+export interface OverrideDigestRecipientsConfig {
+  /** Global "always include" addresses (stored with branch_id NULL). */
+  global: string[];
+  /** Per-branch additional addresses, keyed by branch id. */
+  byBranch: Record<number, string[]>;
+}
+
+/**
+ * Load every admin-managed override-digest recipient (global + per-branch).
+ * Addresses are returned sorted so callers and the UI render deterministically.
+ */
+export async function getOverrideDigestRecipients(): Promise<OverrideDigestRecipientsConfig> {
+  await ensureRecipientsTable();
+  const r = await db.execute(sql`
+    SELECT branch_id, email
+      FROM finance_override_digest_recipients
+     ORDER BY email ASC
+  `);
+  const global: string[] = [];
+  const byBranch: Record<number, string[]> = {};
+  for (const row of r.rows) {
+    const rec = row as { branch_id: number | null; email: string };
+    const email = String(rec.email);
+    if (rec.branch_id == null) {
+      global.push(email);
+    } else {
+      const bid = Number(rec.branch_id);
+      (byBranch[bid] ??= []).push(email);
+    }
+  }
+  return { global, byBranch };
+}
+
+/**
+ * Resolve the admin-managed recipients applicable to a single branch's
+ * digest: the global "always include" list unioned with that branch's own
+ * per-branch list. De-duplicated; case already normalised on store.
+ */
+export async function getConfiguredOverrideRecipientsForBranch(
+  branchId: number,
+): Promise<string[]> {
+  const cfg = await getOverrideDigestRecipients();
+  return [...new Set([...cfg.global, ...(cfg.byBranch[branchId] ?? [])])];
+}
+
+/**
+ * Replace the GLOBAL "always include" list with the validated `input`.
+ * Returns the per-entry validation report (accepted + dropped with reasons)
+ * so the admin UI can show exactly which addresses were kept and why others
+ * were skipped. The replace runs in a transaction so a partial write can't
+ * leave the list half-updated.
+ */
+export async function setOverrideDigestGlobalRecipients(
+  input: unknown,
+): Promise<RecipientValidationReport> {
+  await ensureRecipientsTable();
+  const report = validateRecipients(input);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `DELETE FROM finance_override_digest_recipients WHERE branch_id IS NULL`,
+    );
+    if (report.accepted.length > 0) {
+      await client.query(
+        `INSERT INTO finance_override_digest_recipients (branch_id, email)
+         SELECT NULL, e FROM UNNEST($1::text[]) AS e
+         ON CONFLICT DO NOTHING`,
+        [report.accepted],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  return report;
+}
+
+/**
+ * Replace a single branch's per-branch recipient list with the validated
+ * `input`. Same transactional replace + validation report as the global
+ * setter above.
+ */
+export async function setOverrideDigestBranchRecipients(
+  branchId: number,
+  input: unknown,
+): Promise<RecipientValidationReport> {
+  if (!Number.isInteger(branchId)) {
+    throw new Error("branchId must be an integer");
+  }
+  await ensureRecipientsTable();
+  const report = validateRecipients(input);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `DELETE FROM finance_override_digest_recipients WHERE branch_id = $1`,
+      [branchId],
+    );
+    if (report.accepted.length > 0) {
+      await client.query(
+        `INSERT INTO finance_override_digest_recipients (branch_id, email)
+         SELECT $1, e FROM UNNEST($2::text[]) AS e
+         ON CONFLICT DO NOTHING`,
+        [branchId, report.accepted],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  return report;
+}
+
+export interface OverrideDigestBranchOption {
+  branchId: number;
+  branchName: string;
+  branchCode: string | null;
+}
+
+/**
+ * List active branches the caller may manage recipients for, narrowed to the
+ * caller's org and branch scope. Mirrors the tenant-isolation rules used by
+ * `listRecentFinanceOverrideDigestSendsPerBranch` so the recipients editor
+ * never exposes branches from another org.
+ */
+export async function listOverrideDigestBranches(opts: {
+  orgId: number | null;
+  branchScope: number[] | null;
+}): Promise<OverrideDigestBranchOption[]> {
+  const branches = await listActiveBranches();
+  const scopeSet =
+    opts.branchScope == null ? null : new Set(opts.branchScope.map(Number));
+  return branches
+    .filter(b => {
+      if (opts.orgId != null && b.org_id != null && b.org_id !== opts.orgId) {
+        return false;
+      }
+      if (scopeSet != null && !scopeSet.has(b.id)) return false;
+      return true;
+    })
+    .map(b => ({ branchId: b.id, branchName: b.name, branchCode: b.code }));
 }
 
 function ensureLogTable(): Promise<void> {
@@ -1414,7 +1611,16 @@ async function runForBranch(
   // opt-out by design — admins manage them via `excluded_recipients`).
   const filteredRoleEmails = await filterOutOverrideDigestOptOuts(roleEmails);
   const extraEmails = await getDigestExtraRecipients();
-  const recipients = [...new Set([...filteredRoleEmails, ...extraEmails])].sort();
+  // Admin-managed override-digest recipients for this branch (global
+  // "always include" list + this branch's per-branch list). Like the
+  // operator-configured extras, these are shared mailboxes and bypass the
+  // per-user opt-out by design.
+  const configuredEmails = await getConfiguredOverrideRecipientsForBranch(
+    branch.id,
+  );
+  const recipients = [
+    ...new Set([...filteredRoleEmails, ...extraEmails, ...configuredEmails]),
+  ].sort();
   if (recipients.length === 0) {
     // Task #648: distinguish "everybody who would have received this
     // opted out" from the legacy "nobody is configured" case so the
@@ -1863,6 +2069,18 @@ export async function sendImmediateOverrideEmail(
   } catch {
     extraEmails = [];
   }
+  // Admin-managed override-digest recipients for this branch (global
+  // "always include" + this branch's per-branch list). Same treatment as
+  // the operator-configured extras: shared mailboxes that bypass per-user
+  // opt-out but are still subject to the cross-digest excluded list below.
+  let configuredEmails: string[] = [];
+  try {
+    configuredEmails = await getConfiguredOverrideRecipientsForBranch(
+      ctx.branchId,
+    );
+  } catch {
+    configuredEmails = [];
+  }
   let excluded: Set<string> = new Set();
   try {
     excluded = new Set((await getDigestExcludedRecipients()).map(e => e.toLowerCase()));
@@ -1871,7 +2089,7 @@ export async function sendImmediateOverrideEmail(
   }
   const recipients = [
     ...new Set(
-      [...roleEmails, ...extraEmails]
+      [...roleEmails, ...extraEmails, ...configuredEmails]
         .map(e => e.toLowerCase())
         .filter(e => !excluded.has(e)),
     ),
@@ -1879,7 +2097,11 @@ export async function sendImmediateOverrideEmail(
   if (recipients.length === 0) {
     // Task #648: differentiate the opt-out-only case so dashboards can
     // tell "all eligible humans muted this" from "nobody was configured".
-    if (allRoleEmailsOptedOut && extraEmails.length === 0) {
+    if (
+      allRoleEmailsOptedOut &&
+      extraEmails.length === 0 &&
+      configuredEmails.length === 0
+    ) {
       return done({ status: "skipped_user_opted_out", threshold, recipientCount: 0 });
     }
     return done({ status: "skipped_no_recipients", threshold, recipientCount: 0 });

@@ -2372,6 +2372,40 @@ interface OverrideDigestSettings {
   recentSends?: OverrideDigestRecentSend[];
 }
 
+type OverrideRecipientDropReason = "empty" | "malformed" | "duplicate" | "cap";
+
+interface OverrideDroppedRecipient {
+  value: string;
+  reason: OverrideRecipientDropReason;
+}
+
+interface OverrideRecipientValidationReport {
+  accepted: string[];
+  dropped: OverrideDroppedRecipient[];
+}
+
+interface OverrideDigestBranchRecipients {
+  branchId: number;
+  branchName: string | null;
+  branchCode: string | null;
+  emails: string[];
+}
+
+interface OverrideDigestRecipients {
+  global: string[];
+  branches: OverrideDigestBranchRecipients[];
+}
+
+const OVERRIDE_RECIPIENT_DROP_LABELS: Record<
+  OverrideRecipientDropReason,
+  string
+> = {
+  empty: "empty",
+  malformed: "invalid email",
+  duplicate: "duplicate",
+  cap: "over the 50-address limit",
+};
+
 const DIGEST_TIMEZONES = [
   "UTC",
   "America/New_York",
@@ -2398,6 +2432,238 @@ const DIGEST_WEEKDAYS = [
   { value: 5, label: "Friday" },
   { value: 6, label: "Saturday" },
 ];
+
+function parseRecipientText(text: string): string[] {
+  return text
+    .split(/[\s,;\n]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function OverrideDigestRecipientsEditor() {
+  const { accessToken } = useAuth();
+  const { data, loading, error, reload } = useFetch<OverrideDigestRecipients>(
+    "/api/admin/finance-override-digest-recipients",
+  );
+
+  const [globalText, setGlobalText] = useState("");
+  const [globalDirty, setGlobalDirty] = useState(false);
+  const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
+  const [branchText, setBranchText] = useState("");
+  const [branchDirty, setBranchDirty] = useState(false);
+  const [savingScope, setSavingScope] = useState<"global" | "branch" | null>(
+    null,
+  );
+  const [msg, setMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [report, setReport] = useState<OverrideRecipientValidationReport | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!data) return;
+    setGlobalText((data.global ?? []).join(", "));
+    setGlobalDirty(false);
+    setReport(null);
+    // Default to the first branch in scope and load its list.
+    const first = data.branches?.[0] ?? null;
+    setSelectedBranch(prev => {
+      const next =
+        prev != null && data.branches.some(b => b.branchId === prev)
+          ? prev
+          : first?.branchId ?? null;
+      const branch = data.branches.find(b => b.branchId === next) ?? null;
+      setBranchText((branch?.emails ?? []).join(", "));
+      setBranchDirty(false);
+      return next;
+    });
+  }, [data]);
+
+  const onSelectBranch = (id: number) => {
+    setSelectedBranch(id);
+    const branch = data?.branches.find(b => b.branchId === id) ?? null;
+    setBranchText((branch?.emails ?? []).join(", "));
+    setBranchDirty(false);
+    setReport(null);
+  };
+
+  const save = async (scope: "global" | "branch") => {
+    if (!data) return;
+    setSavingScope(scope);
+    setMsg(null);
+    setErrMsg(null);
+    setReport(null);
+    try {
+      const body =
+        scope === "global"
+          ? { scope, emails: parseRecipientText(globalText) }
+          : {
+              scope,
+              branchId: selectedBranch,
+              emails: parseRecipientText(branchText),
+            };
+      const r = await authFetch(
+        `${API}/api/admin/finance-override-digest-recipients`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (!r.ok) {
+        let m = `Failed to save (HTTP ${r.status})`;
+        try {
+          const j = await r.json();
+          if (j?.error) m = j.error;
+        } catch {}
+        throw new Error(m);
+      }
+      const res = (await r.json()) as {
+        report?: OverrideRecipientValidationReport;
+      };
+      const rep = res.report ?? null;
+      setReport(rep);
+      if (rep && rep.dropped.length > 0) {
+        setMsg(
+          `Saved ${rep.accepted.length} recipient${rep.accepted.length === 1 ? "" : "s"}; ${rep.dropped.length} skipped.`,
+        );
+      } else {
+        setMsg("Recipients saved.");
+      }
+      if (scope === "global") setGlobalDirty(false);
+      else setBranchDirty(false);
+      reload();
+    } catch (e: any) {
+      setErrMsg(e?.message || "Save failed");
+    } finally {
+      setSavingScope(null);
+    }
+  };
+
+  if (loading)
+    return <p className="text-sm text-gray-400">Loading recipients…</p>;
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!data) return null;
+
+  return (
+    <div
+      className="bg-white border rounded-lg p-4 space-y-5"
+      data-testid="override-digest-recipients"
+    >
+      <div>
+        <h3 className="font-semibold text-base">Digest recipients</h3>
+        <p className="text-xs text-gray-500 mt-1">
+          Add or remove people who receive the weekly override digest without a
+          redeploy. These addresses are sent <em>in addition</em> to each
+          branch's finance leads. Separate addresses with commas, spaces, or new
+          lines. Invalid addresses are skipped and reported back to you.
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <label className="block text-sm font-medium text-gray-700">
+          Always include (all branches)
+        </label>
+        <textarea
+          className="border rounded px-2 py-1 text-sm w-full font-mono"
+          rows={3}
+          placeholder="ops@hospital.com, finance-team@hospital.com"
+          value={globalText}
+          onChange={e => {
+            setGlobalText(e.target.value);
+            setGlobalDirty(true);
+            setReport(null);
+          }}
+          data-testid="override-digest-global-recipients"
+        />
+        <div>
+          <button
+            onClick={() => save("global")}
+            disabled={!globalDirty || savingScope !== null}
+            className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50"
+            data-testid="override-digest-global-save"
+          >
+            {savingScope === "global" ? "Saving…" : "Save global list"}
+          </button>
+        </div>
+      </div>
+
+      <div className="border-t pt-4 space-y-2">
+        <label className="block text-sm font-medium text-gray-700">
+          Per-branch recipients
+        </label>
+        {data.branches.length === 0 ? (
+          <p className="text-xs text-gray-500">
+            No branches available in your scope.
+          </p>
+        ) : (
+          <>
+            <select
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={selectedBranch == null ? "" : String(selectedBranch)}
+              onChange={e => onSelectBranch(parseInt(e.target.value, 10))}
+              data-testid="override-digest-branch-select"
+            >
+              {data.branches.map(b => (
+                <option key={b.branchId} value={b.branchId}>
+                  {b.branchName ?? `Branch #${b.branchId}`}
+                  {b.branchCode ? ` (${b.branchCode})` : ""}
+                  {b.emails.length > 0 ? ` — ${b.emails.length}` : ""}
+                </option>
+              ))}
+            </select>
+            <textarea
+              className="border rounded px-2 py-1 text-sm w-full font-mono"
+              rows={3}
+              placeholder="branch-finance@hospital.com"
+              value={branchText}
+              onChange={e => {
+                setBranchText(e.target.value);
+                setBranchDirty(true);
+                setReport(null);
+              }}
+              data-testid="override-digest-branch-recipients"
+            />
+            <div>
+              <button
+                onClick={() => save("branch")}
+                disabled={
+                  !branchDirty || selectedBranch == null || savingScope !== null
+                }
+                className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50"
+                data-testid="override-digest-branch-save"
+              >
+                {savingScope === "branch" ? "Saving…" : "Save branch list"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {msg && <p className="text-sm text-emerald-700">{msg}</p>}
+      {errMsg && <p className="text-sm text-red-600">{errMsg}</p>}
+      {report && report.dropped.length > 0 && (
+        <div
+          className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2"
+          data-testid="override-digest-recipients-dropped"
+        >
+          <p className="font-medium">Skipped entries:</p>
+          <ul className="list-disc ml-4 mt-1 space-y-0.5">
+            {report.dropped.map((d, i) => (
+              <li key={`${d.value}-${i}`}>
+                <span className="font-mono">{d.value || "(blank)"}</span> —{" "}
+                {OVERRIDE_RECIPIENT_DROP_LABELS[d.reason]}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function OverrideDigestSettingsTab() {
   const { accessToken } = useAuth();
@@ -2690,6 +2956,8 @@ function OverrideDigestSettingsTab() {
           </button>
         </div>
       </div>
+
+      <OverrideDigestRecipientsEditor />
     </div>
   );
 }

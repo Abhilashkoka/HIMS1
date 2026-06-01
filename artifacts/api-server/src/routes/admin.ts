@@ -65,6 +65,10 @@ import {
   getFinanceOverrideDigestSettings,
   updateFinanceOverrideDigestSettings,
   listRecentFinanceOverrideDigestSendsPerBranch,
+  getOverrideDigestRecipients,
+  setOverrideDigestGlobalRecipients,
+  setOverrideDigestBranchRecipients,
+  listOverrideDigestBranches,
 } from "../services/finance-override-digest";
 import { computeNextTriggerAt } from "../services/admin-alert-digest-schedule";
 import { isEmailConfigured } from "../services/email";
@@ -1338,6 +1342,91 @@ router.put(
     try {
       const updated = await updateFinanceOverrideDigestSettings(parsed.data);
       res.json({ ...updated, smtpConfigured: isEmailConfigured() });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      res.status(400).json({ error: msg });
+    }
+  },
+);
+
+// ── Weekly Override Digest Recipients ──
+// Admin-managed recipient lists for the weekly override digest: a global
+// "always include" list and a per-branch list. Both are unioned into the
+// role-derived finance leads when a branch digest (and the immediate
+// high-value override email) is sent, so finance teams can add/remove
+// recipients without a redeploy. Org/super admins are bypassed by
+// `requireRbac`; branch-scoped finance leads only see and edit branches in
+// their scope.
+
+async function buildOverrideDigestRecipientsResponse(req: any) {
+  const cfg = await getOverrideDigestRecipients();
+  const scope = resolveRequestBranchScope(req);
+  const branches = await listOverrideDigestBranches({
+    orgId: req.user?.orgId ?? null,
+    branchScope: scope,
+  });
+  return {
+    global: cfg.global,
+    branches: branches.map(b => ({
+      branchId: b.branchId,
+      branchName: b.branchName,
+      branchCode: b.branchCode,
+      emails: cfg.byBranch[b.branchId] ?? [],
+    })),
+  };
+}
+
+router.get(
+  "/admin/finance-override-digest-recipients",
+  requireAuth,
+  requireRbac("finance", null, null, "view"),
+  async (req, res) => {
+    try {
+      res.json(await buildOverrideDigestRecipientsResponse(req));
+    } catch (err) {
+      dbError(res, err);
+    }
+  },
+);
+
+const financeOverrideDigestRecipientsSchema = z
+  .object({
+    scope: z.enum(["global", "branch"]),
+    branchId: z.number().int().optional(),
+    emails: z.array(z.string()).max(500),
+  })
+  .strict()
+  .refine(d => d.scope !== "branch" || d.branchId != null, {
+    message: "branchId is required when scope is 'branch'",
+  });
+
+router.patch(
+  "/admin/finance-override-digest-recipients",
+  requireAuth,
+  requireRbac("finance", null, null, "edit"),
+  async (req, res) => {
+    const parsed = financeOverrideDigestRecipientsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    try {
+      let report;
+      if (parsed.data.scope === "global") {
+        report = await setOverrideDigestGlobalRecipients(parsed.data.emails);
+      } else {
+        const branchId = parsed.data.branchId as number;
+        if (!isBranchAllowed(resolveRequestBranchScope(req), branchId)) {
+          res.status(403).json({ error: "Branch not allowed" });
+          return;
+        }
+        report = await setOverrideDigestBranchRecipients(
+          branchId,
+          parsed.data.emails,
+        );
+      }
+      const refreshed = await buildOverrideDigestRecipientsResponse(req);
+      res.json({ report, ...refreshed });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Update failed";
       res.status(400).json({ error: msg });
