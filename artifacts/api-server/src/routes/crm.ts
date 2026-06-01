@@ -1776,6 +1776,43 @@ async function streamCustomerHealthCsv(
   const risk = String(req.query.risk ?? "").trim();
   const grade = String(req.query.grade ?? "").trim();
 
+  // `asOf=YYYY-MM-DD` pins the export to a historical snapshot: each
+  // account's *latest snapshot on or before that date* is used instead
+  // of the absolute latest. This makes a weekly export reproducible —
+  // re-pulling with the same `asOf` returns the same numbers even after
+  // the nightly recompute job has written newer snapshots. Defaults to
+  // "now" (no upper bound) when omitted, so the unpinned export still
+  // tracks the latest snapshot. The date is interpreted inclusively in
+  // UTC: every snapshot strictly before the *next* UTC day counts, which
+  // matches how the filename stamp (`toISOString().slice(0, 10)`) is
+  // derived on both ends.
+  const asOfRaw = String(req.query.asOf ?? "").trim();
+  let asOfUpperBound: Date | null = null;
+  let asOfStamp: string | null = null;
+  if (asOfRaw) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfRaw)) {
+      res
+        .status(400)
+        .json({ error: "asOf must be a date in YYYY-MM-DD format" });
+      return;
+    }
+    const parsed = new Date(`${asOfRaw}T00:00:00.000Z`);
+    // Reject impossible dates (e.g. 2026-02-31) that pass the regex but
+    // roll over when parsed.
+    if (
+      Number.isNaN(parsed.getTime()) ||
+      parsed.toISOString().slice(0, 10) !== asOfRaw
+    ) {
+      res
+        .status(400)
+        .json({ error: "asOf must be a valid date in YYYY-MM-DD format" });
+      return;
+    }
+    asOfStamp = asOfRaw;
+    asOfUpperBound = new Date(parsed);
+    asOfUpperBound.setUTCDate(asOfUpperBound.getUTCDate() + 1);
+  }
+
   const sortMode = String(req.query.sort ?? "").trim();
   const orderParam = String(req.query.order ?? "").trim().toLowerCase();
   const sortByBiggestDrop = sortMode === "biggestDrop";
@@ -1802,11 +1839,18 @@ async function streamCustomerHealthCsv(
   // contract — keeping the SQL inline mirrors the JSON handler so a
   // change to "what counts as the latest snapshot" can be made in lock-
   // step in both places.
+  // Optional `asOf` upper bound: when pinning the export to a past date
+  // we only consider snapshots written on or before that date so the
+  // "latest" snapshot per account is the one the CSM would have seen
+  // back then, not whatever the nightly recompute has written since.
+  const asOfBoundSql = asOfUpperBound
+    ? sql` and h2.computed_at < ${asOfUpperBound}`
+    : sql``;
   const latestSubq = sql`(
     select max(h2.computed_at)
     from ${crmAccountHealthScoresTable} h2
     where h2.account_id = ${crmAccountHealthScoresTable.accountId}
-      and h2.org_id = ${crmAccountHealthScoresTable.orgId}
+      and h2.org_id = ${crmAccountHealthScoresTable.orgId}${asOfBoundSql}
   )`;
 
   const prevSnap = aliasedTable(crmAccountHealthScoresTable, "prev_snap");
@@ -1967,7 +2011,10 @@ async function streamCustomerHealthCsv(
     "Last Computed At",
   ];
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  // Filename carries the as-of date when the export is pinned (so a
+  // Monday pull and a Tuesday re-pull of the same snapshot land on the
+  // same filename), otherwise it stamps the current date as before.
+  const stamp = asOfStamp ?? new Date().toISOString().slice(0, 10);
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader(
     "Content-Disposition",

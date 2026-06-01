@@ -393,4 +393,74 @@ describe("GET /api/crm/customer-health.csv", () => {
       .set("Authorization", `Bearer ${token}`)
       .expect(200);
   });
+
+  // ---- Task #720 — `asOf` snapshot pinning -----------------------------
+  // Each seeded account has snapshots at 7-days-ago and today. Pinning
+  // the export to an `asOf` date *before* today must surface the older
+  // snapshot per account, so a re-pull after the nightly recompute
+  // reproduces the numbers a CSM shared earlier.
+  describe("asOf snapshot pinning", () => {
+    // A date string (YYYY-MM-DD) `n` days before today, in UTC, matching
+    // how the route interprets the param.
+    const daysAgoIso = (n: number): string => {
+      const d = new Date();
+      d.setUTCDate(d.getUTCDate() - n);
+      return d.toISOString().slice(0, 10);
+    };
+
+    it("uses the latest snapshot on or before the asOf date", async () => {
+      // 3 days ago sits between the two snapshots (7 days ago and today),
+      // so the export should reflect the 7-days-ago snapshot.
+      const csv = parseCsv((await fetchCsv(`?asOf=${daysAgoIso(3)}`)).body);
+      const drop = csv.byAccountName.get(accounts.bigDrop.name)!;
+      // 7-days-ago snapshot: composite 75 / grade B / risk medium.
+      expect(drop[csv.header.indexOf("Current Score")]).toBe("75");
+      expect(drop[csv.header.indexOf("Grade")]).toBe("B");
+      expect(drop[csv.header.indexOf("Churn Risk")]).toBe("medium");
+      // Only one snapshot on or before that date → no previous baseline,
+      // so the biggest-mover columns are empty.
+      expect(drop[csv.header.indexOf("Biggest Mover Sub-score")]).toBe("");
+      expect(drop[csv.header.indexOf("Biggest Mover Delta")]).toBe("");
+    });
+
+    it("still returns today's snapshot when asOf is today", async () => {
+      const csv = parseCsv((await fetchCsv(`?asOf=${daysAgoIso(0)}`)).body);
+      const drop = csv.byAccountName.get(accounts.bigDrop.name)!;
+      // Latest (today) snapshot: composite 60 / grade C / risk high, with
+      // the Payments drop of 30 still visible.
+      expect(drop[csv.header.indexOf("Current Score")]).toBe("60");
+      expect(drop[csv.header.indexOf("Biggest Mover Sub-score")]).toBe("Payments");
+      expect(drop[csv.header.indexOf("Biggest Mover Delta")]).toBe("-30");
+    });
+
+    it("excludes accounts whose first snapshot is after the asOf date", async () => {
+      // All seeded accounts' earliest snapshot is 7 days ago; an asOf 30
+      // days back predates every snapshot, so none of our accounts appear.
+      const csv = parseCsv((await fetchCsv(`?asOf=${daysAgoIso(30)}`)).body);
+      expect(csv.byAccountName.has(accounts.bigDrop.name)).toBe(false);
+      expect(csv.byAccountName.has(accounts.firstOnly.name)).toBe(false);
+    });
+
+    it("names the file after the asOf date so re-pulls don't collide", async () => {
+      const stamp = daysAgoIso(3);
+      const r = await fetchCsv(`?asOf=${stamp}`);
+      expect(r.contentDisposition).toContain(
+        `filename="customer-health-${stamp}.csv"`,
+      );
+    });
+
+    it("rejects a malformed asOf with a 400", async () => {
+      await request
+        .get("/api/crm/customer-health.csv?asOf=not-a-date")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(400);
+    });
+
+    it("rejects an impossible calendar date with a 400", async () => {
+      await request
+        .get("/api/crm/customer-health.csv?asOf=2026-02-31")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(400);
+    });
+  });
 });

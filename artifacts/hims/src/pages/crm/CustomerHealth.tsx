@@ -464,6 +464,11 @@ function buildHealthCsvQuery(state: {
   sortByDrop: boolean;
   dropOrder: "asc" | "desc";
   minDrop: number | null;
+  // Optional "as of" pin (YYYY-MM-DD). When present the export uses each
+  // account's latest snapshot on or before that date so a re-pull after
+  // the nightly recompute reproduces the same numbers. Deliberately not
+  // baked into saved views — those capture filters, not a point in time.
+  asOf?: string | null;
 }): string {
   const p = new URLSearchParams();
   if (state.search) p.set("search", state.search);
@@ -476,8 +481,18 @@ function buildHealthCsvQuery(state: {
   if (state.minDrop !== null && state.minDrop > 0) {
     p.set("minDrop", String(state.minDrop));
   }
+  if (state.asOf) p.set("asOf", state.asOf);
   const qs = p.toString();
   return qs ? `?${qs}` : "";
+}
+
+// Today's date as a YYYY-MM-DD string in the user's *local* timezone, so
+// the "as of" picker defaults to what a CSM thinks of as "today" rather
+// than a UTC date that may be a day off in the evening.
+function todayLocalISODate(): string {
+  const d = new Date();
+  const localMs = d.getTime() - d.getTimezoneOffset() * 60000;
+  return new Date(localMs).toISOString().slice(0, 10);
 }
 
 function CustomerHealthTable() {
@@ -737,6 +752,11 @@ function CustomerHealthTable() {
   // the spreadsheet.
   const { toast } = useToast();
   const [exporting, setExporting] = useState(false);
+  // "As of" pin for the CSV export: defaults to today so the normal
+  // download is unchanged, but a CSM can dial it back to re-pull the
+  // exact snapshot they shared on a previous day (Task #720). UI-only
+  // state — it never touches the table's filters or URL.
+  const [asOf, setAsOf] = useState<string>(() => todayLocalISODate());
   const downloadCsv = async () => {
     if (exporting) return;
     setExporting(true);
@@ -749,6 +769,7 @@ function CustomerHealthTable() {
       sortByDrop,
       dropOrder,
       minDrop,
+      asOf,
     });
     try {
       const res = await authFetch(`${apiBase}/crm/customer-health.csv${qs}`);
@@ -766,7 +787,7 @@ function CustomerHealthTable() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = asOf || new Date().toISOString().slice(0, 10);
       a.download = `customer-health-${stamp}.csv`;
       document.body.appendChild(a);
       a.click();
@@ -875,6 +896,26 @@ function CustomerHealthTable() {
                 });
               }}
             />
+            <div
+              className="flex items-center gap-1.5"
+              title="Export each account's latest snapshot on or before this date. Pin a past date to re-pull the exact numbers you shared earlier."
+            >
+              <label
+                htmlFor="health-csv-asof"
+                className="whitespace-nowrap text-xs text-muted-foreground"
+              >
+                As of
+              </label>
+              <Input
+                id="health-csv-asof"
+                type="date"
+                value={asOf}
+                max={todayLocalISODate()}
+                onChange={(e) => setAsOf(e.target.value)}
+                className="h-8 w-[9.5rem]"
+                data-testid="input-health-csv-asof"
+              />
+            </div>
             <Button
               variant="outline"
               size="sm"
