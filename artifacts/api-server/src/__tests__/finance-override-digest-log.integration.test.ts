@@ -296,4 +296,75 @@ describe("POST /api/finance/override-digest-log/send-now", () => {
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.results)).toBe(true);
   });
+
+  it("admin resend for a single branch_id runs only that branch", async () => {
+    const res = await request()
+      .post("/api/finance/override-digest-log/send-now")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: branchId });
+    expect(res.status).toBe(200);
+    const results: Array<{ branchId: number }> = res.body.results;
+    expect(Array.isArray(results)).toBe(true);
+    // Exactly one active branch matched, and it is the one requested.
+    expect(results).toHaveLength(1);
+    expect(results[0]!.branchId).toBe(branchId);
+  });
+
+  it("a single-branch resend persists a current-period row and refreshes it in place on repeat", async () => {
+    // Read the branch's current-period (real ISO-week "W-…") rows before the
+    // resend. The seed rows above use synthetic TAG-prefixed period ids, so a
+    // forced resend lands on a distinct, real period row that we can isolate.
+    async function currentPeriodRows() {
+      const r = await exec<{ period_id: string; status: string; sent_at: Date }>(sql`
+        SELECT period_id, status, sent_at
+          FROM finance_override_digest_log
+         WHERE branch_id = ${branchId} AND period_id LIKE 'W-%'
+         ORDER BY sent_at DESC
+      `);
+      return r.rows;
+    }
+
+    const first = await request()
+      .post("/api/finance/override-digest-log/send-now")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: branchId });
+    expect(first.status).toBe(200);
+
+    const afterFirst = await currentPeriodRows();
+    // Exactly one real current-period row for this branch was recorded.
+    expect(afterFirst).toHaveLength(1);
+    const firstSentAt = new Date(afterFirst[0]!.sent_at).getTime();
+    const periodId = afterFirst[0]!.period_id;
+
+    // Resend again — the forced run must upsert-UPDATE the same (branch, period)
+    // row in place (refreshing sent_at) rather than inserting a duplicate.
+    await new Promise(r => setTimeout(r, 1100));
+    const second = await request()
+      .post("/api/finance/override-digest-log/send-now")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: branchId });
+    expect(second.status).toBe(200);
+
+    const afterSecond = await currentPeriodRows();
+    // Still exactly one row for the period — updated, not duplicated.
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond[0]!.period_id).toBe(periodId);
+    expect(new Date(afterSecond[0]!.sent_at).getTime()).toBeGreaterThan(firstSentAt);
+  });
+
+  it("rejects an invalid branch_id with 400", async () => {
+    const res = await request()
+      .post("/api/finance/override-digest-log/send-now")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: "notanumber" });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a branch_id outside the caller's org/branch scope with 403", async () => {
+    const res = await request()
+      .post("/api/finance/override-digest-log/send-now")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: crossOrgBranchId });
+    expect(res.status).toBe(403);
+  });
 });

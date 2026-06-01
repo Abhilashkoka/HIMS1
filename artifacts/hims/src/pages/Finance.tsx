@@ -1782,6 +1782,7 @@ function DigestHistoryTab() {
     const [sending, setSending] = useState(false);
     const [sendError, setSendError] = useState<string | null>(null);
     const [sendSummary, setSendSummary] = useState<string | null>(null);
+    const [resendingBranch, setResendingBranch] = useState<number | null>(null);
 
     const entries: any[] = data?.entries || [];
 
@@ -1838,6 +1839,41 @@ function DigestHistoryTab() {
         setSendError(e?.message || "Send failed");
       } finally {
         setSending(false);
+      }
+    };
+
+    const resendBranch = async (branchId: number, branchLabel: string) => {
+      if (!confirm(`Re-send the weekly override digest now to ${branchLabel}'s finance leads?`)) return;
+      setResendingBranch(branchId);
+      setSendError(null);
+      setSendSummary(null);
+      try {
+        const r = await authFetch(`${API}/api/finance/override-digest-log/send-now`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ branch_id: branchId }),
+        });
+        if (!r.ok) {
+          let msg = `Resend failed (${r.status})`;
+          try { const j = await r.json(); if (j?.error) msg = j.error; } catch { /* noop */ }
+          throw new Error(msg);
+        }
+        const body = await r.json();
+        const results: any[] = body?.results || [];
+        const result = results[0];
+        if (!result) {
+          setSendSummary(`No active branch matched ${branchLabel}; nothing was sent.`);
+        } else {
+          setSendSummary(`${branchLabel}: ${result.status}.`);
+        }
+        reload();
+      } catch (e: any) {
+        setSendError(e?.message || "Resend failed");
+      } finally {
+        setResendingBranch(null);
       }
     };
 
@@ -1939,10 +1975,14 @@ function DigestHistoryTab() {
                   <th className="px-3 py-2 text-right">Overrides</th>
                   <th className="px-3 py-2 text-right">Total Invoice Value</th>
                   <th className="px-3 py-2 text-right">Recipients</th>
+                  {isAdmin && <th className="px-3 py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody>
-                {data.entries?.map((r) => (
+                {data.entries?.map((r) => {
+                  const branchLabel =
+                    r.branchName || (r.branchId ? `#${r.branchId}` : "this branch");
+                  return (
                   <tr key={`${r.branchId}-${r.periodId}`} className="border-b align-top">
                     <td className="px-3 py-2 whitespace-nowrap">
                       {r.sentAt ? new Date(r.sentAt).toLocaleString("en-IN") : "—"}
@@ -1962,11 +2002,28 @@ function DigestHistoryTab() {
                     <td className="px-3 py-2 text-right">{r.overrideCount}</td>
                     <td className="px-3 py-2 text-right">{formatINR(r.totalAmount)}</td>
                     <td className="px-3 py-2 text-right">{r.recipientCount}</td>
+                    {isAdmin && (
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {r.branchId != null ? (
+                          <button
+                            onClick={() => resendBranch(r.branchId, branchLabel)}
+                            disabled={resendingBranch != null}
+                            className="px-2 py-1 text-xs bg-blue-600 text-white rounded disabled:opacity-50"
+                            title={`Re-send the weekly override digest to ${branchLabel} only`}
+                          >
+                            {resendingBranch === r.branchId ? "Resending…" : "Resend"}
+                          </button>
+                        ) : (
+                          <span className="text-gray-300">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
-                ))}
+                  );
+                })}
                 {(!data.entries || data.entries.length === 0) && (
                   <tr>
-                    <td colSpan={7} className="px-3 py-6 text-center text-gray-400">
+                    <td colSpan={isAdmin ? 8 : 7} className="px-3 py-6 text-center text-gray-400">
                       No digest sends recorded in this window.
                     </td>
                   </tr>

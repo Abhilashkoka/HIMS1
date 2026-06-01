@@ -1384,7 +1384,12 @@ async function runForBranch(
         INSERT INTO finance_override_digest_log
           (branch_id, period_id, override_count, total_amount, recipient_count, status)
         VALUES (${branch.id}, ${periodId}, 0, 0, 0, 'skipped_no_overrides')
-        ON CONFLICT (branch_id, period_id) DO NOTHING
+        ON CONFLICT (branch_id, period_id) DO UPDATE SET
+          override_count  = EXCLUDED.override_count,
+          total_amount    = EXCLUDED.total_amount,
+          recipient_count = EXCLUDED.recipient_count,
+          status          = EXCLUDED.status,
+          sent_at         = NOW()
       `);
     }
     return {
@@ -1428,7 +1433,12 @@ async function runForBranch(
         INSERT INTO finance_override_digest_log
           (branch_id, period_id, override_count, total_amount, recipient_count, status)
         VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, 0, ${skipStatus})
-        ON CONFLICT (branch_id, period_id) DO NOTHING
+        ON CONFLICT (branch_id, period_id) DO UPDATE SET
+          override_count  = EXCLUDED.override_count,
+          total_amount    = EXCLUDED.total_amount,
+          recipient_count = EXCLUDED.recipient_count,
+          status          = EXCLUDED.status,
+          sent_at         = NOW()
       `);
     }
     return {
@@ -1519,7 +1529,13 @@ async function runForBranch(
       INSERT INTO finance_override_digest_log
         (branch_id, period_id, override_count, total_amount, recipient_count, status, delivery_mode)
       VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, ${recipients.length}, 'sent', ${delivery.mode})
-      ON CONFLICT (branch_id, period_id) DO NOTHING
+      ON CONFLICT (branch_id, period_id) DO UPDATE SET
+        override_count  = EXCLUDED.override_count,
+        total_amount    = EXCLUDED.total_amount,
+        recipient_count = EXCLUDED.recipient_count,
+        status          = EXCLUDED.status,
+        delivery_mode   = EXCLUDED.delivery_mode,
+        sent_at         = NOW()
     `);
   }
   return {
@@ -1537,22 +1553,38 @@ async function runForBranch(
  * Run the digest for every active branch. The lookback window is the previous
  * 7 days ending at `now`. Pass `force: true` to bypass per-branch idempotency
  * (used by manual "send now" triggers).
+ *
+ * Pass `branchId` to run the digest for a single active branch only — used by
+ * the per-row "Resend" action in the Digest History view so finance leads can
+ * re-send to one branch after a config fix without re-running the full sweep.
+ * When the given `branchId` is not an active branch, an empty result array is
+ * returned.
  */
 export async function runFinanceOverrideDigest(opts?: {
   now?: Date;
   force?: boolean;
+  branchId?: number;
 }): Promise<BranchDigestResult[]> {
   const now = opts?.now ?? new Date();
   const settings = await getFinanceOverrideDigestSettings();
   const { periodId } = computeDigestDueState(settings, now);
   const windowTo = now;
   const windowFrom = new Date(windowTo.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const branches = await listActiveBranches();
+  const allBranches = await listActiveBranches();
+  const branches =
+    opts?.branchId != null
+      ? allBranches.filter(b => b.id === opts.branchId)
+      : allBranches;
   const results: BranchDigestResult[] = [];
   for (const b of branches) {
     try {
       const r = await runForBranch(b, {
-        periodId: opts?.force ? null : periodId,
+        // Always carry the real period so the run is recorded in
+        // `finance_override_digest_log`. For forced ("send now" / per-branch
+        // "Resend") runs the `force` flag bypasses the per-branch idempotency
+        // check, and the log INSERTs upsert-update the existing row so the
+        // history view refreshes the status / sent timestamp in place.
+        periodId,
         windowFrom,
         windowTo,
         force: !!opts?.force,

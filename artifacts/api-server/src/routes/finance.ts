@@ -1875,13 +1875,61 @@ router.get(
 // Bypasses the per-branch idempotency check via `force: true` so finance
 // leads can ask for an immediate refresh after fixing a config issue
 // without waiting until next Monday's scheduled run.
+//
+// Task #768: an optional `branch_id` in the body narrows the resend to a
+// single branch — used by the per-row "Resend" action in the Digest History
+// view so admins can re-send to just the branch they fixed (e.g. wrong
+// recipient list) instead of sweeping every active branch. The branch must
+// be within the caller's branch scope.
 router.post(
   "/finance/override-digest-log/send-now",
   requireAuth,
   requireRole("org_admin", "super_admin"),
-  async (_req, res) => {
+  async (req, res) => {
     try {
-      const results = await runFinanceOverrideDigest({ force: true });
+      const { orgId } = getUser(req);
+      const raw = (req.body ?? {}) as { branch_id?: unknown };
+      let branchId: number | undefined;
+      if (raw.branch_id != null && String(raw.branch_id) !== "") {
+        const parsed = parseInt(String(raw.branch_id));
+        if (!Number.isFinite(parsed)) {
+          return res.status(400).json({ error: "Invalid branch_id" });
+        }
+        if (!isBranchAllowed(resolveRequestBranchScope(req), parsed)) {
+          return res
+            .status(403)
+            .json({ error: "Forbidden: out of branch scope" });
+        }
+        // Tenant isolation: an org_admin's branch scope is org-wide (null), so
+        // `isBranchAllowed` alone won't stop a branch_id that belongs to a
+        // *different* org. Verify the branch is in the caller's org before
+        // triggering a real send for it. Mirrors the org-join filtering the
+        // read endpoints already apply. Legacy single-tenant installs (no
+        // `org_id` column / NULL org_id) skip the check.
+        if (orgId != null) {
+          const orgCol = await pool.query(
+            `SELECT 1 FROM information_schema.columns
+              WHERE table_name='auth_branches' AND column_name='org_id'`,
+          );
+          if (orgCol.rows.length > 0) {
+            const br = await pool.query(
+              `SELECT org_id FROM auth_branches WHERE id = $1`,
+              [parsed],
+            );
+            if (br.rows.length === 0) {
+              return res.status(404).json({ error: "Branch not found" });
+            }
+            const branchOrgId = br.rows[0].org_id;
+            if (branchOrgId != null && Number(branchOrgId) !== Number(orgId)) {
+              return res
+                .status(403)
+                .json({ error: "Forbidden: branch belongs to another org" });
+            }
+          }
+        }
+        branchId = parsed;
+      }
+      const results = await runFinanceOverrideDigest({ force: true, branchId });
       res.json({ results });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
