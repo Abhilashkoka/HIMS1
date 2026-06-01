@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { buildSupplierOptions } from "@/lib/finance-utils";
@@ -1079,6 +1079,51 @@ function PurchaseInvoicesTab() {
   const [advanceBusyId, setAdvanceBusyId] = useState<number | null>(null);
   const [advanceMsg, setAdvanceMsg] = useState<string | null>(null);
 
+  // Task #771: inline drill-through for the linked posted journal entry. Lets
+  // finance staff inspect the Dr Inventory / Dr ITC / Cr AP breakdown straight
+  // from the purchase invoice row instead of hunting for the id in the
+  // Journals tab. Works for clean and override approvals alike — both set
+  // journal_entry_id on the invoice.
+  const [jeViewId, setJeViewId] = useState<number | null>(null);
+  const [jeDetail, setJeDetail] = useState<any>(null);
+  const [jeLoading, setJeLoading] = useState(false);
+  const [jeError, setJeError] = useState<string | null>(null);
+
+  // Guards against out-of-order responses: clicking JE A then JE B quickly
+  // could let a slow A response clobber B's detail. We only apply a response
+  // if its id still matches the most recent request.
+  const jeRequestId = useRef(0);
+
+  const openJournal = async (id: number) => {
+    const reqId = ++jeRequestId.current;
+    setJeViewId(id);
+    setJeDetail(null);
+    setJeError(null);
+    setJeLoading(true);
+    try {
+      const r = await authFetch(`${API}/api/finance/journals/${id}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (jeRequestId.current !== reqId) return;
+      if (r.ok) setJeDetail(await r.json());
+      else if (r.status === 404) setJeError("Journal entry not found.");
+      else if (r.status === 403) setJeError("This journal entry is outside your branch scope.");
+      else setJeError(`Failed to load journal entry (${r.status})`);
+    } catch (e: any) {
+      if (jeRequestId.current !== reqId) return;
+      setJeError(e?.message || "network error");
+    } finally {
+      if (jeRequestId.current === reqId) setJeLoading(false);
+    }
+  };
+
+  const closeJournal = () => {
+    setJeViewId(null);
+    setJeDetail(null);
+    setJeError(null);
+    setJeLoading(false);
+  };
+
   const applyAdvance = async (advance: any) => {
     if (!selectedInv) return;
     const remainingAdvance = Number(advance.advance_outstanding || 0);
@@ -1290,7 +1335,20 @@ function PurchaseInvoicesTab() {
                   ) : <span className="text-gray-300">—</span>}
                 </td>
                 <td className="px-3 py-2 capitalize">{i.status}</td>
-                <td className="px-3 py-2 text-xs text-gray-500">{i.journal_entry_id ? `#${i.journal_entry_id}` : "—"}</td>
+                <td className="px-3 py-2 text-xs">
+                  {i.journal_entry_id ? (
+                    <button
+                      onClick={() => openJournal(i.journal_entry_id)}
+                      className="text-primary underline font-mono hover:text-primary/80"
+                      title="View the posted journal entry (debit/credit breakdown)"
+                      data-testid={`view-journal-${i.journal_entry_id}`}
+                    >
+                      #{i.journal_entry_id}
+                    </button>
+                  ) : (
+                    <span className="text-gray-500">—</span>
+                  )}
+                </td>
                 <td className="px-3 py-2">
                   {(i.status === "draft" || i.status === "pending_approval") && (
                     <button onClick={() => loadMatch(i.id)} className="text-xs text-primary underline">Review &amp; Approve</button>
@@ -1465,6 +1523,85 @@ function PurchaseInvoicesTab() {
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {jeViewId !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-auto"
+          onClick={closeJournal}
+          data-testid="journal-drilldown-overlay"
+        >
+          <div
+            className="bg-white rounded-lg shadow-xl w-full max-w-2xl mt-16 p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-start">
+              <h3 className="text-sm font-semibold">
+                Linked Journal Entry
+                {jeDetail?.entry_number && (
+                  <>
+                    {" — "}
+                    <span className="font-mono">{jeDetail.entry_number}</span>
+                  </>
+                )}
+                {jeDetail?.status && (
+                  <span
+                    className={`ml-2 px-2 py-0.5 text-xs rounded ${
+                      jeDetail.status === "posted"
+                        ? "bg-green-100 text-green-700"
+                        : jeDetail.status === "reversed"
+                          ? "bg-red-100 text-red-700"
+                          : "bg-amber-100 text-amber-700"
+                    }`}
+                  >
+                    {jeDetail.status}
+                  </span>
+                )}
+              </h3>
+              <button onClick={closeJournal} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+            </div>
+
+            {jeLoading && <p className="text-sm text-gray-400">Loading journal entry…</p>}
+            {jeError && <p className="text-sm text-red-600">{jeError}</p>}
+
+            {jeDetail && (
+              <>
+                <div className="text-xs text-gray-500 space-y-0.5">
+                  <p>Date: {formatDate(jeDetail.entry_date)}</p>
+                  {jeDetail.narration && <p>Narration: {jeDetail.narration}</p>}
+                </div>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-xs text-gray-500 border-b">
+                      <th className="py-1 text-left">Account</th>
+                      <th className="py-1 text-right">Debit</th>
+                      <th className="py-1 text-right">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jeDetail.lines?.map((l: any) => (
+                      <tr key={l.id} className="border-b">
+                        <td className="py-1">{l.account_code} - {l.account_name}</td>
+                        <td className="py-1 text-right">{parseFloat(l.debit_amount) > 0 ? formatINR(l.debit_amount) : ""}</td>
+                        <td className="py-1 text-right">{parseFloat(l.credit_amount) > 0 ? formatINR(l.credit_amount) : ""}</td>
+                      </tr>
+                    ))}
+                    {(!jeDetail.lines || jeDetail.lines.length === 0) && (
+                      <tr><td colSpan={3} className="py-3 text-center text-gray-400">No lines recorded</td></tr>
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-semibold">
+                      <td className="py-1">Total</td>
+                      <td className="py-1 text-right">{formatINR(jeDetail.total_debit)}</td>
+                      <td className="py-1 text-right">{formatINR(jeDetail.total_credit)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </>
+            )}
           </div>
         </div>
       )}
