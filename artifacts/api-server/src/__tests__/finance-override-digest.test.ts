@@ -1,9 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import {
   renderBranchDigest,
   buildOverrideCsv,
   buildCsvFilename,
   renderImmediateOverrideEmail,
+  getOverridePackAttachMaxBytes,
+  overridePackByteLength,
+  DEFAULT_ATTACH_MAX_BYTES,
   type OverrideInvoiceRow,
   type ImmediateOverrideContext,
 } from "../services/finance-override-digest";
@@ -110,6 +113,99 @@ describe("renderBranchDigest", () => {
     expect(r.text.toLowerCase()).toContain("attached");
     expect(r.html.toLowerCase()).toContain("csv");
     expect(r.html.toLowerCase()).toContain("attached");
+  });
+
+  it("inline mode is the default when no delivery is supplied", () => {
+    const r = renderBranchDigest(branch, stats);
+    expect(r.text).toContain("is attached to");
+    expect(r.text).not.toContain("too large to attach");
+    expect(r.html).not.toContain("too large to attach");
+  });
+
+  it("link mode swaps the attachment note for a signed download link", () => {
+    const r = renderBranchDigest(branch, stats, {
+      mode: "link",
+      downloadUrl: "https://storage.example.com/signed?token=abc123",
+      expiresAt: "2026-04-27T09:00:00Z",
+      sizeBytes: 3.4 * 1024 * 1024,
+    });
+    // No more "attached" promise — the pack is a link now.
+    expect(r.text).toContain("too large to attach");
+    expect(r.text).toContain("https://storage.example.com/signed?token=abc123");
+    expect(r.text).toContain("3.4 MB");
+    expect(r.text).toContain("expires 2026-04-27 09:00 UTC");
+    expect(r.text).not.toContain("is attached to");
+
+    expect(r.html).toContain("too large to attach");
+    expect(r.html).toContain("https://storage.example.com/signed?token=abc123");
+    expect(r.html).toContain("Download the override audit pack");
+    expect(r.html).toContain("3.4 MB");
+    expect(r.html).toContain("expires 2026-04-27 09:00 UTC");
+  });
+
+  it("link mode escapes a hostile download URL in the html", () => {
+    const r = renderBranchDigest(branch, stats, {
+      mode: "link",
+      downloadUrl: 'https://x/"><script>alert(1)</script>',
+      expiresAt: "2026-04-27T09:00:00Z",
+      sizeBytes: 5 * 1024 * 1024,
+    });
+    expect(r.html).not.toContain("<script>alert(1)</script>");
+    expect(r.html).toContain("&lt;script&gt;");
+  });
+
+  it("link mode still works without size/expiry metadata", () => {
+    const r = renderBranchDigest(branch, stats, {
+      mode: "link",
+      downloadUrl: "https://storage.example.com/signed",
+    });
+    expect(r.text).toContain("too large to attach");
+    expect(r.text).toContain("https://storage.example.com/signed");
+    expect(r.html).toContain("Download the override audit pack");
+  });
+});
+
+describe("override pack attachment cap", () => {
+  const KEY = "FINANCE_OVERRIDE_DIGEST_ATTACH_MAX_BYTES";
+  afterEach(() => {
+    delete process.env[KEY];
+  });
+
+  it("defaults to 2 MB when unset", () => {
+    delete process.env[KEY];
+    expect(getOverridePackAttachMaxBytes()).toBe(DEFAULT_ATTACH_MAX_BYTES);
+    expect(DEFAULT_ATTACH_MAX_BYTES).toBe(2 * 1024 * 1024);
+  });
+
+  it("honours a valid override", () => {
+    process.env[KEY] = "500000";
+    expect(getOverridePackAttachMaxBytes()).toBe(500000);
+  });
+
+  it("falls back to the default for non-numeric or non-positive values", () => {
+    for (const bad of ["", "abc", "0", "-1", "NaN"]) {
+      process.env[KEY] = bad;
+      expect(getOverridePackAttachMaxBytes()).toBe(DEFAULT_ATTACH_MAX_BYTES);
+    }
+  });
+
+  it("measures the UTF-8 byte length of the CSV (BOM + multibyte aware)", () => {
+    const csv = buildOverrideCsv(sampleInvoices);
+    const bytes = overridePackByteLength(csv);
+    // Byte length must be at least the JS string length (multibyte chars add more).
+    expect(bytes).toBeGreaterThanOrEqual(csv.length);
+    // A small sample stays well under the 2 MB inline cap.
+    expect(bytes).toBeLessThan(DEFAULT_ATTACH_MAX_BYTES);
+  });
+
+  it("a synthetic large pack exceeds the cap (the link branch trigger)", () => {
+    const many: OverrideInvoiceRow[] = Array.from({ length: 20000 }, (_, i) => ({
+      ...sampleInvoices[0]!,
+      id: i,
+      override_reason: "x".repeat(200),
+    }));
+    const csv = buildOverrideCsv(many);
+    expect(overridePackByteLength(csv)).toBeGreaterThan(getOverridePackAttachMaxBytes());
   });
 });
 

@@ -1,6 +1,7 @@
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { isEmailConfigured, sendMail } from "./email";
+import { isEmailConfigured, sendMail, type MailAttachment } from "./email";
+import { uploadOverridePack } from "./finance-override-pack-storage";
 import {
   getDigestExcludedRecipients,
   getDigestExtraRecipients,
@@ -273,9 +274,16 @@ function ensureLogTable(): Promise<void> {
           total_amount     NUMERIC(18,2) NOT NULL DEFAULT 0,
           recipient_count  INTEGER NOT NULL DEFAULT 0,
           status           TEXT NOT NULL DEFAULT 'sent',
+          delivery_mode    TEXT NOT NULL DEFAULT 'inline',
           sent_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY (branch_id, period_id)
         )
+      `);
+      // Backfill the column on deployments whose log table predates the
+      // inline-vs-link delivery tracking (Task #742).
+      await db.execute(sql`
+        ALTER TABLE finance_override_digest_log
+          ADD COLUMN IF NOT EXISTS delivery_mode TEXT NOT NULL DEFAULT 'inline'
       `);
     })().catch(err => {
       logTableReady = null;
@@ -522,6 +530,64 @@ export async function collectBranchOverrides(
 }
 
 /**
+ * Default cap (2 MB) on the inline CSV attachment. A pack larger than this is
+ * uploaded to object storage and the email links to a signed download URL
+ * instead, so we never push a multi-MB attachment that could trip SMTP size
+ * limits and get silently dropped by the recipient's mail server.
+ */
+export const DEFAULT_ATTACH_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Resolve the inline-attachment size cap (bytes) from
+ * `FINANCE_OVERRIDE_DIGEST_ATTACH_MAX_BYTES`. Falls back to the 2 MB default
+ * for unset / non-numeric / non-positive values.
+ */
+export function getOverridePackAttachMaxBytes(): number {
+  const raw = process.env["FINANCE_OVERRIDE_DIGEST_ATTACH_MAX_BYTES"];
+  if (raw == null || raw === "") return DEFAULT_ATTACH_MAX_BYTES;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_ATTACH_MAX_BYTES;
+  return Math.floor(n);
+}
+
+/** Byte length of the CSV as it will actually be sent (UTF-8). */
+export function overridePackByteLength(csv: string): number {
+  return Buffer.byteLength(csv, "utf8");
+}
+
+export type OverridePackDeliveryMode = "inline" | "link";
+
+/**
+ * How the weekly override CSV pack reached the recipient: attached inline, or
+ * replaced by a signed download link because it exceeded the size cap.
+ */
+export interface OverridePackDelivery {
+  mode: OverridePackDeliveryMode;
+  /** Signed download URL — set only when `mode === "link"`. */
+  downloadUrl?: string;
+  /** ISO expiry of `downloadUrl` — set only when `mode === "link"`. */
+  expiresAt?: string;
+  /** Size of the CSV in bytes (best-effort, used for the human-readable note). */
+  sizeBytes?: number;
+}
+
+/** Human-readable byte size for the email body, e.g. "3.4 MB". */
+function fmtBytes(n?: number): string {
+  if (!n || !Number.isFinite(n)) return "";
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${n} bytes`;
+}
+
+/** Format a signed-URL expiry (ISO) as "YYYY-MM-DD HH:MM UTC" for the body. */
+function fmtExpiry(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/**
  * Build a CSV (with UTF-8 BOM) of the prior week's overridden invoices for a
  * branch. Mirrors the column order used by the manual override-history CSV
  * export so finance can use the same review workflow regardless of source.
@@ -757,6 +823,7 @@ export interface BranchDigestRender {
 export function renderBranchDigest(
   branch: BranchRow,
   stats: BranchOverrideStats,
+  delivery: OverridePackDelivery = { mode: "inline" },
 ): BranchDigestRender {
   const fromIso = fmtDate(stats.windowFrom);
   const toExclusive = new Date(stats.windowTo.getTime() - 1);
@@ -784,8 +851,21 @@ export function renderBranchDigest(
     ``,
     `Open the filtered approvals view: ${link}`,
     ``,
-    `A CSV listing every overridden invoice from the past week is attached to`,
-    `this email for finance/audit review.`,
+    ...(delivery.mode === "link"
+      ? [
+          `This week's override pack${
+            delivery.sizeBytes ? ` (${fmtBytes(delivery.sizeBytes)})` : ""
+          } was too large to attach, so it has been`,
+          `uploaded for secure download instead:`,
+          `  ${delivery.downloadUrl ?? ""}`,
+          ...(delivery.expiresAt
+            ? [`This download link expires ${fmtExpiry(delivery.expiresAt)}.`]
+            : []),
+        ]
+      : [
+          `A CSV listing every overridden invoice from the past week is attached to`,
+          `this email for finance/audit review.`,
+        ]),
   ];
 
   const topRows = top
@@ -818,7 +898,18 @@ export function renderBranchDigest(
            </table>`
     }
     <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the filtered approvals view &rarr;</a></p>
-    <p style="color:#374151;margin:8px 0 0 0;font-size:12px">A CSV listing every overridden invoice from the past week is attached for finance and audit review.</p>
+    ${
+      delivery.mode === "link"
+        ? `<p style="color:#374151;margin:8px 0 0 0;font-size:12px">This week's override pack${
+            delivery.sizeBytes ? ` (${escapeHtml(fmtBytes(delivery.sizeBytes))})` : ""
+          } was too large to attach, so it has been uploaded for secure download instead.</p>
+    <p style="margin:8px 0 0 0;font-size:12px"><a href="${escapeHtml(delivery.downloadUrl ?? "")}" style="color:#2563EB">Download the override audit pack (CSV) &darr;</a></p>${
+      delivery.expiresAt
+        ? `\n    <p style="color:#9CA3AF;margin:4px 0 0 0;font-size:11px">This download link expires ${escapeHtml(fmtExpiry(delivery.expiresAt))}.</p>`
+        : ""
+    }`
+        : `<p style="color:#374151;margin:8px 0 0 0;font-size:12px">A CSV listing every overridden invoice from the past week is attached for finance and audit review.</p>`
+    }
     <p style="color:#9CA3AF;font-size:11px;margin-top:24px">You are receiving this because you are a finance lead or organisation admin for ${escapeHtml(branch.name)}.</p>
   </div>`;
 
@@ -841,6 +932,8 @@ export interface BranchDigestResult {
   overrideCount: number;
   totalAmount: number;
   recipientCount: number;
+  /** How the audit pack was delivered. Only meaningful when `status === "sent"`. */
+  deliveryMode?: OverridePackDeliveryMode;
 }
 
 
@@ -858,6 +951,8 @@ export interface BranchDigestResult {
     overrideCount: number;
     totalAmount: number;
     recipientCount: number;
+    /** "inline" or "link" — how the audit pack was delivered for this send. */
+    deliveryMode: string;
     sentAt: string;
   }
 
@@ -911,7 +1006,7 @@ export interface BranchDigestResult {
     const params: any[] = [];
     let p = 1;
     let q = `SELECT l.branch_id, l.period_id, l.override_count, l.total_amount,
-                    l.recipient_count, l.status, l.sent_at,
+                    l.recipient_count, l.status, l.delivery_mode, l.sent_at,
                     ${hasBranches ? "b.name AS branch_name, b.code AS branch_code" : "NULL::text AS branch_name, NULL::text AS branch_code"}
                FROM finance_override_digest_log l`;
     if (hasBranches) {
@@ -959,6 +1054,7 @@ export interface BranchDigestResult {
       overrideCount: Number(row.override_count) || 0,
       totalAmount: Number(row.total_amount) || 0,
       recipientCount: Number(row.recipient_count) || 0,
+      deliveryMode: row.delivery_mode ? String(row.delivery_mode) : "inline",
       sentAt:
         row.sent_at instanceof Date
           ? row.sent_at.toISOString()
@@ -1073,19 +1169,56 @@ async function runForBranch(
     };
   }
 
-  const { subject, text, html } = renderBranchDigest(branch, stats);
   const fromIso = fmtDate(stats.windowFrom);
   const toIso = fmtDate(new Date(stats.windowTo.getTime() - 1));
   const csv = buildOverrideCsv(stats.invoices);
   const csvFilename = buildCsvFilename(branch, fromIso, toIso);
+  const sizeBytes = overridePackByteLength(csv);
+  const capBytes = getOverridePackAttachMaxBytes();
+
+  // Decide whether to attach the CSV inline or replace it with a signed
+  // download link. Over the cap we upload to object storage and link; if
+  // storage is unavailable or the upload fails we fall back to an inline
+  // attachment (best effort) so the digest still goes out — at worst the
+  // recipient's mail server rejects it, which is the pre-existing behaviour.
+  let delivery: OverridePackDelivery = { mode: "inline", sizeBytes };
+  let attachments: MailAttachment[] | undefined = [
+    { filename: csvFilename, content: csv, contentType: "text/csv; charset=utf-8" },
+  ];
+  if (sizeBytes > capBytes) {
+    try {
+      const uploaded = await uploadOverridePack(csvFilename, csv);
+      if (uploaded) {
+        delivery = {
+          mode: "link",
+          downloadUrl: uploaded.url,
+          expiresAt: uploaded.expiresAt,
+          sizeBytes,
+        };
+        attachments = undefined;
+      } else {
+        console.warn(
+          `[Finance Override Digest] Branch ${branch.id} (${branch.name}): override pack ` +
+            `${(sizeBytes / 1024 / 1024).toFixed(2)}MB exceeds the ${(capBytes / 1024 / 1024).toFixed(2)}MB ` +
+            `cap but object storage is not provisioned — falling back to an inline attachment.`,
+        );
+      }
+    } catch (e) {
+      console.error(
+        `[Finance Override Digest] Branch ${branch.id} (${branch.name}): failed to upload override ` +
+          `pack to object storage; falling back to an inline attachment:`,
+        e,
+      );
+    }
+  }
+
+  const { subject, text, html } = renderBranchDigest(branch, stats, delivery);
   const ok = await sendMail({
     to: recipients,
     subject,
     text,
     html,
-    attachments: [
-      { filename: csvFilename, content: csv, contentType: "text/csv; charset=utf-8" },
-    ],
+    attachments,
   });
   if (!ok) {
     return {
@@ -1101,8 +1234,8 @@ async function runForBranch(
   if (periodId) {
     await db.execute(sql`
       INSERT INTO finance_override_digest_log
-        (branch_id, period_id, override_count, total_amount, recipient_count, status)
-      VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, ${recipients.length}, 'sent')
+        (branch_id, period_id, override_count, total_amount, recipient_count, status, delivery_mode)
+      VALUES (${branch.id}, ${periodId}, ${stats.totalOverrides}, ${stats.totalAmount}, ${recipients.length}, 'sent', ${delivery.mode})
       ON CONFLICT (branch_id, period_id) DO NOTHING
     `);
   }
@@ -1113,6 +1246,7 @@ async function runForBranch(
     overrideCount: stats.totalOverrides,
     totalAmount: stats.totalAmount,
     recipientCount: recipients.length,
+    deliveryMode: delivery.mode,
   };
 }
 
