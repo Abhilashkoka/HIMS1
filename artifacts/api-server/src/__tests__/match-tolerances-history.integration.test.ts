@@ -287,6 +287,213 @@ describe("PUT /api/finance/match-tolerances writes audit history", () => {
   });
 });
 
+describe("DELETE /api/finance/match-tolerances writes a 'delete' history row", () => {
+  it("captures prev_* values, NULL new_*, and the deleting user's id", async () => {
+    // Clean state for branchA so we exercise create → delete in isolation.
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [branchA]);
+    await pool.query(
+      `DELETE FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`,
+      [branchA],
+    );
+
+    // 1) Create a branch override with distinguishable values.
+    const created = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        branch_id: branchA,
+        qty_tolerance_pct: 21,
+        price_tolerance_pct: 22,
+        total_tolerance_pct: 23,
+        qty_tolerance_abs: 4,
+        price_tolerance_abs: 5,
+        total_tolerance_abs: 6,
+      });
+    expect(created.status).toBe(200);
+
+    // 2) Remove the override. The branch reverts to org-default and a 'delete'
+    //    history row should be written.
+    const removed = await request()
+      .delete(`/api/finance/match-tolerances?branch_id=${branchA}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.deleted).toBe(1);
+
+    // The override row itself is gone.
+    const remaining = await pool.query(
+      `SELECT * FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`,
+      [branchA],
+    );
+    expect(remaining.rows.length).toBe(0);
+
+    // Newest history row for branchA is the delete, with prev_* captured from
+    // the override we removed, all new_* NULL, and changed_by = the admin who
+    // issued the DELETE.
+    const row = (await pool.query(
+      `SELECT * FROM fin_match_tolerances_history
+       WHERE org_id=1 AND branch_id=$1
+       ORDER BY changed_at DESC, id DESC LIMIT 1`,
+      [branchA],
+    )).rows[0];
+    expect(row.action).toBe("delete");
+    expect(row.branch_id).toBe(branchA);
+    expect(row.changed_by).toBe(adminUserId);
+    // prev_* mirror the override that was removed.
+    expect(Number(row.prev_qty_tolerance_pct)).toBe(21);
+    expect(Number(row.prev_price_tolerance_pct)).toBe(22);
+    expect(Number(row.prev_total_tolerance_pct)).toBe(23);
+    expect(Number(row.prev_qty_tolerance_abs)).toBe(4);
+    expect(Number(row.prev_price_tolerance_abs)).toBe(5);
+    expect(Number(row.prev_total_tolerance_abs)).toBe(6);
+    // new_* must all be NULL on a delete (the "after" state is org-default).
+    expect(row.new_qty_tolerance_pct).toBeNull();
+    expect(row.new_price_tolerance_pct).toBeNull();
+    expect(row.new_total_tolerance_pct).toBeNull();
+    expect(row.new_qty_tolerance_abs).toBeNull();
+    expect(row.new_price_tolerance_abs).toBeNull();
+    expect(row.new_total_tolerance_abs).toBeNull();
+  });
+
+  it("renders the delete row in the history list with blank 'after' values", async () => {
+    // Self-contained: arrange a fresh create → delete on branchA so this test
+    // does not depend on ordering relative to the write/no-op tests.
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [branchA]);
+    await pool.query(`DELETE FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`, [branchA]);
+    const created = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        branch_id: branchA,
+        qty_tolerance_pct: 21,
+        price_tolerance_pct: 22,
+        total_tolerance_pct: 23,
+        qty_tolerance_abs: 4,
+        price_tolerance_abs: 5,
+        total_tolerance_abs: 6,
+      });
+    expect(created.status).toBe(200);
+    const removed = await request()
+      .delete(`/api/finance/match-tolerances?branch_id=${branchA}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(removed.status).toBe(200);
+
+    // The delete row must surface in the JSON list with the action label and
+    // empty new_* ("after") cells.
+    const list = await request()
+      .get(`/api/finance/match-tolerances/history?branch_id=${branchA}&limit=200`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(list.status).toBe(200);
+    const del = list.body.records.find((r: any) => r.action === "delete" && r.branch_id === branchA);
+    expect(del).toBeTruthy();
+    expect(del.new_qty_tolerance_pct).toBeNull();
+    expect(del.new_total_tolerance_abs).toBeNull();
+    expect(Number(del.prev_qty_tolerance_pct)).toBe(21);
+
+    const csv = await request()
+      .get(`/api/finance/match-tolerances/history?branch_id=${branchA}&format=csv`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(csv.status).toBe(200);
+    expect(csv.headers["content-type"]).toContain("text/csv");
+
+    // Parse the CSV against its own header so column positions are not hardcoded.
+    // The leading "\uFEFF" BOM is stripped before splitting the header row.
+    const splitCsv = (line: string): string[] => {
+      const out: string[] = [];
+      let cur = "";
+      let inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+          if (ch === '"') {
+            if (line[i + 1] === '"') { cur += '"'; i++; } else { inQ = false; }
+          } else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ",") { out.push(cur); cur = ""; }
+        else cur += ch;
+      }
+      out.push(cur);
+      return out;
+    };
+    const rows = csv.text.replace(/^\uFEFF/, "").split("\r\n").filter((l: string) => l.length > 0);
+    const header = splitCsv(rows[0]);
+    const idx = (name: string) => header.indexOf(name);
+    const deleteRow = rows.slice(1).map(splitCsv).find((c) => c[idx("Action")] === "delete");
+    expect(deleteRow).toBeTruthy();
+    // "Before" carries the captured override values; every "After" cell is blank.
+    expect(deleteRow![idx("Qty % (Before)")]).toBe("21%");
+    expect(deleteRow![idx("Qty Abs (Before)")]).toBe("4");
+    expect(deleteRow![idx("Qty % (After)")]).toBe("");
+    expect(deleteRow![idx("Qty Abs (After)")]).toBe("");
+    expect(deleteRow![idx("Price % (After)")]).toBe("");
+    expect(deleteRow![idx("Price Abs (After)")]).toBe("");
+    expect(deleteRow![idx("Total % (After)")]).toBe("");
+    expect(deleteRow![idx("Total Abs (After)")]).toBe("");
+  });
+
+  it("is a no-op (deleted:0, no new history row) when there is no override to remove", async () => {
+    // branchA override was already removed above, so a second DELETE is a no-op.
+    const before = (await pool.query(
+      `SELECT COUNT(*)::int AS n FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`,
+      [branchA],
+    )).rows[0].n;
+
+    const removed = await request()
+      .delete(`/api/finance/match-tolerances?branch_id=${branchA}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.deleted).toBe(0);
+
+    const after = (await pool.query(
+      `SELECT COUNT(*)::int AS n FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`,
+      [branchA],
+    )).rows[0].n;
+    expect(after).toBe(before);
+  });
+
+  it("rejects a DELETE for a branch outside the caller's scope with 403 and writes no history", async () => {
+    // Seed an override on branchB so there would be something to delete.
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [branchB]);
+    await pool.query(
+      `DELETE FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`,
+      [branchB],
+    );
+    const created = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ branch_id: branchB, qty_tolerance_pct: 31, price_tolerance_pct: 32, total_tolerance_pct: 33 });
+    expect(created.status).toBe(200);
+
+    // Branch user is scoped to branchA only; deleting branchB must be blocked.
+    const forbidden = await request()
+      .delete(`/api/finance/match-tolerances?branch_id=${branchB}`)
+      .set("Authorization", `Bearer ${branchUserToken}`);
+    expect(forbidden.status).toBe(403);
+
+    // The override is untouched and no delete history row was written.
+    const still = await pool.query(
+      `SELECT * FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`,
+      [branchB],
+    );
+    expect(still.rows.length).toBe(1);
+    const delRows = await pool.query(
+      `SELECT * FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1 AND action='delete'`,
+      [branchB],
+    );
+    expect(delRows.rows.length).toBe(0);
+
+    // Cleanup branchB so the later restore test starts clean.
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [branchB]);
+    await pool.query(`DELETE FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`, [branchB]);
+  });
+
+  it("requires branch_id (400) when no branch is supplied", async () => {
+    const r = await request()
+      .delete(`/api/finance/match-tolerances`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(400);
+  });
+});
+
 describe("Restore a deleted branch override from history", () => {
   it("re-creates the override using prev_* values from the delete row and writes a 'create' history entry", async () => {
     // Arrange: clean state for branchB so we don't collide with other tests.
