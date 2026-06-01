@@ -597,6 +597,132 @@ describe("HR shared catalogs — admin-only org-wide create (task #121)", () => 
   });
 });
 
+// Admins may edit/retire any shared-catalog row (org-wide or branch-owned);
+// branch users may only edit/retire rows owned by their own branch — org-wide
+// (NULL branch_id) rows and other branches' rows return 404 for them.
+describe("HR shared catalogs — edit + retire (task #748)", () => {
+  describe("PATCH /api/hr/designations/:id", () => {
+    it("admin can edit an org-wide designation", async () => {
+      const r = await request().patch(`/api/hr/designations/${designationOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ category: "edited-cat", level: 7 }).expect(200);
+      expect(r.body.category).toBe("edited-cat");
+      expect(Number(r.body.level)).toBe(7);
+      expect(r.body.branchId).toBeNull();
+    });
+
+    it("admin can retire (isActive=false) and reactivate an org-wide designation", async () => {
+      const off = await request().patch(`/api/hr/designations/${designationOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: false }).expect(200);
+      expect(off.body.isActive).toBe(false);
+      const on = await request().patch(`/api/hr/designations/${designationOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: true }).expect(200);
+      expect(on.body.isActive).toBe(true);
+    });
+
+    it("branch A user can edit their own branch designation", async () => {
+      const r = await request().patch(`/api/hr/designations/${designationBranchAId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ title: `${TAG}-desigA-renamed` }).expect(200);
+      expect(r.body.title).toBe(`${TAG}-desigA-renamed`);
+    });
+
+    it("branch A user cannot edit an org-wide designation (404)", async () => {
+      await request().patch(`/api/hr/designations/${designationOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ category: "hack" }).expect(404);
+    });
+
+    it("branch B user cannot retire branch A's designation (404)", async () => {
+      await request().patch(`/api/hr/designations/${designationBranchAId}`)
+        .set("Authorization", `Bearer ${tokenB}`).send({ isActive: false }).expect(404);
+    });
+
+    it("requires authentication", async () => {
+      await request().patch(`/api/hr/designations/${designationBranchAId}`)
+        .send({ isActive: false }).expect(401);
+    });
+  });
+
+  describe("PATCH /api/hr/leave-types/:id", () => {
+    it("admin can edit an org-wide leave type", async () => {
+      const r = await request().patch(`/api/hr/leave-types/${leaveTypeId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ annualQuota: 21, isPaid: false }).expect(200);
+      expect(Number(r.body.annualQuota)).toBe(21);
+      expect(r.body.isPaid).toBe(false);
+      expect(r.body.branchId).toBeNull();
+    });
+
+    it("admin can retire and reactivate an org-wide leave type", async () => {
+      const off = await request().patch(`/api/hr/leave-types/${leaveTypeId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: false }).expect(200);
+      expect(off.body.isActive).toBe(false);
+      const on = await request().patch(`/api/hr/leave-types/${leaveTypeId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: true }).expect(200);
+      expect(on.body.isActive).toBe(true);
+    });
+
+    it("branch A user can retire their own branch leave type", async () => {
+      const r = await request().patch(`/api/hr/leave-types/${leaveTypeBranchAId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ isActive: false }).expect(200);
+      expect(r.body.isActive).toBe(false);
+      // restore so later branch-isolation assertions are unaffected
+      await request().patch(`/api/hr/leave-types/${leaveTypeBranchAId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ isActive: true }).expect(200);
+    });
+
+    it("branch A user cannot edit an org-wide leave type (404)", async () => {
+      await request().patch(`/api/hr/leave-types/${leaveTypeId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ annualQuota: 99 }).expect(404);
+    });
+
+    it("branch B user cannot edit branch A's leave type (404)", async () => {
+      await request().patch(`/api/hr/leave-types/${leaveTypeBranchAId}`)
+        .set("Authorization", `Bearer ${tokenB}`).send({ annualQuota: 1 }).expect(404);
+    });
+  });
+
+  describe("PATCH /api/hr/shifts/:id", () => {
+    it("admin can edit an org-wide shift", async () => {
+      const r = await request().patch(`/api/hr/shifts/${shiftOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ breakMinutes: 45, isNightShift: true }).expect(200);
+      expect(Number(r.body.breakMinutes)).toBe(45);
+      expect(r.body.isNightShift).toBe(true);
+      expect(r.body.branchId).toBeNull();
+    });
+
+    it("admin can retire and reactivate an org-wide shift", async () => {
+      const off = await request().patch(`/api/hr/shifts/${shiftOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: false }).expect(200);
+      expect(off.body.isActive).toBe(false);
+      const on = await request().patch(`/api/hr/shifts/${shiftOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: true }).expect(200);
+      expect(on.body.isActive).toBe(true);
+    });
+
+    it("branch A user can edit their own branch shift", async () => {
+      const r = await request().patch(`/api/hr/shifts/${shiftBranchAId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ endTime: "19:00" }).expect(200);
+      expect(r.body.endTime).toBe("19:00");
+    });
+
+    it("branch A user cannot retire an org-wide shift (404)", async () => {
+      await request().patch(`/api/hr/shifts/${shiftOrgWideId}`)
+        .set("Authorization", `Bearer ${tokenA}`).send({ isActive: false }).expect(404);
+    });
+
+    it("branch B user cannot edit branch A's shift (404)", async () => {
+      await request().patch(`/api/hr/shifts/${shiftBranchAId}`)
+        .set("Authorization", `Bearer ${tokenB}`).send({ endTime: "20:00" }).expect(404);
+    });
+
+    it("rejects an unknown shift id (404)", async () => {
+      await request().patch(`/api/hr/shifts/999999999`)
+        .set("Authorization", `Bearer ${tokenAdmin}`).send({ isActive: false }).expect(404);
+    });
+  });
+});
+
 describe("HR org-wide config FK in scope (task #122)", () => {
   // hr_designations / hr_leave_types / hr_shifts are org-wide shared catalogs
   // (task #115). On writes that consume these as foreign keys, the API must

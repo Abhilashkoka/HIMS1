@@ -279,6 +279,31 @@ router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"
   } catch (err) { dbError(res, err); }
 });
 
+// Edit / retire a designation. Branch users may only mutate branch-owned rows
+// in their scope (org-wide NULL rows are read-only for them via branchScopeWhere
+// excluding NULL); admins (scope === null) may mutate any row. `branchId` is
+// never re-assignable. Setting isActive=false soft-deletes (retires) the row.
+router.patch("/hr/designations/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    title: z.string().min(1).optional(),
+    category: z.string().optional(),
+    level: z.number().optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const updates = stripNulls(body.data);
+  if (Object.keys(updates).length === 0) { res.status(400).json({ error: "No fields to update" }); return; }
+  try {
+    const scope = resolveRequestBranchScope(req);
+    const [row] = await db.update(hrDesignationsTable).set(updates)
+      .where(and(eq(hrDesignationsTable.id, id), branchScopeWhere(hrDesignationsTable.branchId, scope))).returning();
+    if (!row) { res.status(404).json({ error: "Designation not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
 // ─── Employees ───
 router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
@@ -451,6 +476,30 @@ router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), asy
   } catch (err) { dbError(res, err); }
 });
 
+// Edit / retire a shift (same scoping contract as designations PATCH above).
+router.patch("/hr/shifts/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    name: z.string().min(1).optional(),
+    startTime: z.string().optional(),
+    endTime: z.string().optional(),
+    breakMinutes: z.number().optional(),
+    isNightShift: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const updates = stripNulls(body.data);
+  if (Object.keys(updates).length === 0) { res.status(400).json({ error: "No fields to update" }); return; }
+  try {
+    const scope = resolveRequestBranchScope(req);
+    const [row] = await db.update(hrShiftsTable).set(updates)
+      .where(and(eq(hrShiftsTable.id, id), branchScopeWhere(hrShiftsTable.branchId, scope))).returning();
+    if (!row) { res.status(404).json({ error: "Shift not found" }); return; }
+    res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
 // ─── Attendance ───
 router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   const dateStr = qStr(req.query.date, "date");
@@ -529,6 +578,30 @@ router.post("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"create")
     const { scope: _scope, ...values } = body.data;
     const [row] = await db.insert(hrLeaveTypesTable).values({ ...values, branchId: r.branchId }).returning();
     res.status(201).json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// Edit / retire a leave type (same scoping contract as designations PATCH above).
+router.patch("/hr/leave-types/:id", requireAuth, requireRbac("hr",null,null,"edit"), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const body = z.object({
+    name: z.string().min(1).optional(),
+    code: z.string().min(1).max(10).optional(),
+    annualQuota: z.number().int().min(0).optional(),
+    carryForward: z.boolean().optional(),
+    isPaid: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const updates = stripNulls(body.data);
+  if (Object.keys(updates).length === 0) { res.status(400).json({ error: "No fields to update" }); return; }
+  try {
+    const scope = resolveRequestBranchScope(req);
+    const [row] = await db.update(hrLeaveTypesTable).set(updates)
+      .where(and(eq(hrLeaveTypesTable.id, id), branchScopeWhere(hrLeaveTypesTable.branchId, scope))).returning();
+    if (!row) { res.status(404).json({ error: "Leave type not found" }); return; }
+    res.json(row);
   } catch (err) { dbError(res, err); }
 });
 
