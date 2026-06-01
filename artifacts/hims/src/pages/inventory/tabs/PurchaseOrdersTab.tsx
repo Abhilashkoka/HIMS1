@@ -21,6 +21,7 @@ function PurchaseOrdersTab() {
   const { data: approvedIndents = [] } = useFetch<any[]>(["inv-indents-approved"], "/inventory/indents?status=approved");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const { data: poItems = [] } = useFetch<any[]>(["inv-po-items", selectedId], selectedId ? `/inventory/purchase-orders/${selectedId}/items` : "");
+  const { data: approvalAudit = [] } = useFetch<any[]>(["inv-po-approval-audit", selectedId], selectedId ? `/inventory/purchase-orders/${selectedId}/approval-audit` : "");
   const [view, setView] = useState<"list" | "create" | "detail" | "from-indent">("list");
   const [detailPo, setDetailPo] = useState<any>(null);
   const qc = useQueryClient();
@@ -57,7 +58,7 @@ function PurchaseOrdersTab() {
 
   const patchMutation = useMutation({
     mutationFn: (payload: { id: number; data: any }) => authFetch(`${API}/inventory/purchase-orders/${payload.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); setDetailPo(null); setView("list"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); qc.invalidateQueries({ queryKey: ["inv-po-approval-audit", selectedId] }); setDetailPo(null); setView("list"); },
   });
 
   const deliveryMutation = useMutation({
@@ -519,6 +520,44 @@ function PurchaseOrdersTab() {
               <Button onClick={handleApprove} disabled={patchMutation.isPending}>
                 <CheckCircle className="h-3.5 w-3.5 mr-1" />{patchMutation.isPending ? "Processing..." : "Approve PO"}
               </Button>
+            </div>
+          </div>
+        )}
+
+        {approvalAudit.length > 0 && (
+          <div className="space-y-2 border-t pt-4">
+            <h4 className="text-sm font-semibold flex items-center gap-2">
+              <FileCheck className="h-4 w-4 text-muted-foreground" />
+              Approval Audit Trail ({approvalAudit.length})
+            </h4>
+            <p className="text-[11px] text-muted-foreground">
+              Every approval attempt is logged here, including duplicate clicks and re-approvals.
+            </p>
+            <div className="border rounded-lg overflow-hidden">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-muted/50 text-left text-xs text-muted-foreground border-b">
+                  <th className="p-2.5">When</th><th className="p-2.5">Approver</th>
+                  <th className="p-2.5">Prior Status</th><th className="p-2.5">Type</th>
+                  <th className="p-2.5">Comments</th>
+                </tr></thead>
+                <tbody>
+                  {approvalAudit.map((a: any) => (
+                    <tr key={a.id} className="border-b last:border-0">
+                      <td className="p-2.5 text-xs whitespace-nowrap">{a.createdAt ? new Date(a.createdAt).toLocaleString() : "--"}</td>
+                      <td className="p-2.5 text-xs">{a.approverName || "Unknown"}</td>
+                      <td className="p-2.5 text-xs">{a.priorStatus || "--"}</td>
+                      <td className="p-2.5">
+                        {a.isNoop ? (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium whitespace-nowrap">Re-approval (no-op)</span>
+                        ) : (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 text-green-700 font-medium whitespace-nowrap">Original approval</span>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-xs text-muted-foreground max-w-xs truncate" title={a.approvalComments || ""}>{a.approvalComments || "--"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}

@@ -13,7 +13,7 @@ import {
   invCategoriesTable, invItemsTable, invVendorsTable,
   invVendorItemsTable, invRateContractsTable, invVendorPerformanceTable,
   invIndentsTable, invIndentItemsTable,
-  invPurchaseOrdersTable, invPoItemsTable,
+  invPurchaseOrdersTable, invPoItemsTable, invPoApprovalAuditTable,
   invGrnTable, invGrnItemsTable,
   invStockLedgerTable, invStockBalanceTable, invStockAdjustmentsTable,
   invStockTransfersTable, invIssueNotesTable, invDisposalNotesTable, invDepartmentReturnsTable,
@@ -1438,10 +1438,29 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
       }
       updates.approvedAt = new Date();
 
+      // Audit trail: every PATCH that targets status="approved" is recorded here,
+      // including duplicate / no-op re-approvals, so finance leads can always
+      // answer "who tried to (re-)approve PO-123 and when?". A no-op is any
+      // attempt where the PO was already in the "approved" state.
+      const isNoop = !!(po && po.status === "approved");
+      if (po) {
+        await db.insert(invPoApprovalAuditTable).values({
+          poId: po.id,
+          poNumber: po.poNumber,
+          branchId: po.branchId ?? null,
+          priorStatus: po.status,
+          targetStatus: "approved",
+          isNoop,
+          approverUserId: req.user?.userId ?? null,
+          approverName: req.user?.username ?? body.data.approvedBy ?? null,
+          approvalComments: updates.approvalComments ?? null,
+        });
+      }
+
       // Idempotency guard: only charge the budget the first time a PO transitions to "approved".
       // Re-approving an already-approved PO (duplicate click, retry, admin re-approval) must NOT
       // insert another budget_utilization row for the same (referenceType="PO", referenceId=poId).
-      if (po && po.status === "approved") {
+      if (isNoop) {
         const [row] = await db.update(invPurchaseOrdersTable).set(updates).where(eq(invPurchaseOrdersTable.id, id)).returning();
         if (!row) { res.status(404).json({ error: "Not found" }); return; }
         res.json(row);
@@ -1487,6 +1506,27 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
     const [row] = await db.update(invPurchaseOrdersTable).set(updates).where(eq(invPurchaseOrdersTable.id, id)).returning();
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json(row);
+  } catch (err) { dbError(res, err); }
+});
+
+// Approval audit trail for a single PO — every approval attempt, including
+// duplicate / no-op re-approvals, ordered newest first. Lets finance leads /
+// admins answer "who (re-)approved PO-123 and when?".
+router.get("/inventory/purchase-orders/:id/approval-audit", requireAuth, attachBranchScope(), async (req, res) => {
+  const id = validId(req.params.id);
+  if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
+  try {
+    // Branch-scope check: only callers who own the PO's branch may read its
+    // audit trail. Org/super_admin bypass.
+    const [poForScope] = await db.select({ branchId: invPurchaseOrdersTable.branchId })
+      .from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, id));
+    if (!poForScope) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, poForScope.branchId, { allowNull: true })) return;
+
+    const rows = await db.select().from(invPoApprovalAuditTable)
+      .where(eq(invPoApprovalAuditTable.poId, id))
+      .orderBy(desc(invPoApprovalAuditTable.createdAt));
+    res.json(rows);
   } catch (err) { dbError(res, err); }
 });
 

@@ -98,6 +98,7 @@ import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
 import { bootstrapGovFraudBranchColumns } from "./services/gov-fraud-branch-bootstrap";
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
+import { bootstrapPoApprovalAuditTable } from "./services/po-approval-audit-bootstrap";
 import { bootstrapCrmSeed } from "./services/crm-seed";
 import { startCrmSchedulers } from "./services/crm";
 import { startVcReminderScheduler } from "./services/vc/reminders";
@@ -154,6 +155,7 @@ backfillHrBranches().catch(e => console.error("[HR Branch Backfill] Failed:", e)
 bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
+bootstrapPoApprovalAuditTable().catch(e => console.error("[PO Approval Audit Bootstrap] Failed:", e));
 bootstrapCrmSeed();
 startCrmSchedulers();
 startVcReminderScheduler();

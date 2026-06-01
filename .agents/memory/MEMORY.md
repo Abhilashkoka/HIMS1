@@ -1,1 +1,2 @@
 - [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.
+- [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.

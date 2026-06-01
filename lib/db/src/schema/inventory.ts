@@ -180,6 +180,22 @@ export const invPoItemsTable = pgTable("inv_po_items", {
   itemRemarks: text("item_remarks"),
 });
 
+export const invPoApprovalAuditTable = pgTable("inv_po_approval_audit", {
+  id: serial("id").primaryKey(),
+  poId: integer("po_id").notNull().references(() => invPurchaseOrdersTable.id),
+  poNumber: varchar("po_number", { length: 30 }),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
+  priorStatus: varchar("prior_status", { length: 20 }),
+  targetStatus: varchar("target_status", { length: 20 }).notNull(),
+  isNoop: boolean("is_noop").notNull().default(false),
+  approverUserId: integer("approver_user_id"),
+  approverName: varchar("approver_name", { length: 150 }),
+  approvalComments: text("approval_comments"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byPo: index("idx_po_approval_audit_po").on(t.poId, t.createdAt),
+}));
+
 export const invGrnTable = pgTable("inv_grn", {
   id: serial("id").primaryKey(),
   grnNumber: varchar("grn_number", { length: 30 }).notNull().unique(),
