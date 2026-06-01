@@ -451,3 +451,70 @@ describe("GET /api/finance/match-tolerances/history is branch-scoped", () => {
     expect(r.status).toBe(403);
   });
 });
+
+describe("GET /api/finance/match-tolerances/history?format=csv is branch-scoped", () => {
+  // The CSV export shares the branch-scope WHERE clause with the JSON read in
+  // finance.ts (the scope is applied before the format branch). These tests
+  // pin that down so a regression dropping the branch filter on the CSV path
+  // can't silently leak other branches' tolerance edits into a downloaded
+  // audit pack.
+  function csvBodyLines(text: string): string[] {
+    return text.replace(/^\ufeff/, "").trim().split(/\r\n/).slice(1);
+  }
+
+  beforeAll(async () => {
+    // Seed three history rows tagged to the admin's userId as a marker so we
+    // can isolate exactly the rows under test: one org-default, one branchA,
+    // one branchB. The branch names ("${TAG} A"/"${TAG} B") and the admin's
+    // full_name ("${TAG}-adm") are unique enough to filter CSV lines on.
+    await pool.query(
+      `DELETE FROM fin_match_tolerances_history
+       WHERE org_id=1 AND changed_by=$1 AND (branch_id IS NULL OR branch_id IN ($2,$3))`,
+      [adminUserId, branchA, branchB],
+    );
+    await pool.query(
+      `INSERT INTO fin_match_tolerances_history (
+         org_id, branch_id, action,
+         prev_qty_tolerance_pct, prev_price_tolerance_pct, prev_total_tolerance_pct,
+         prev_qty_tolerance_abs, prev_price_tolerance_abs, prev_total_tolerance_abs,
+         new_qty_tolerance_pct, new_price_tolerance_pct, new_total_tolerance_pct,
+         new_qty_tolerance_abs, new_price_tolerance_abs, new_total_tolerance_abs,
+         changed_by, changed_at
+       ) VALUES
+         (1, NULL, 'create', NULL,NULL,NULL,NULL,NULL,NULL, 2,2,1,0,0,0, $1, NOW() - INTERVAL '3 days'),
+         (1, $2,   'create', NULL,NULL,NULL,NULL,NULL,NULL, 5,5,5,0,0,0, $1, NOW() - INTERVAL '2 days'),
+         (1, $3,   'create', NULL,NULL,NULL,NULL,NULL,NULL, 7,7,7,0,0,0, $1, NOW() - INTERVAL '1 day')`,
+      [adminUserId, branchA, branchB],
+    );
+  });
+
+  it("a branch-restricted user's CSV contains only org-default + own branch rows, never other branches", async () => {
+    const r = await request()
+      .get("/api/finance/match-tolerances/history?format=csv")
+      .set("Authorization", `Bearer ${branchUserToken}`);
+    expect(r.status).toBe(200);
+    expect(r.headers["content-type"]).toMatch(/text\/csv/);
+
+    // Restrict to the rows we seeded (changed_by = admin's full_name).
+    const ours = csvBodyLines(r.text).filter((l) => l.includes(`${TAG}-adm`));
+    // Org default + branchA only — two rows.
+    expect(ours.length).toBe(2);
+    expect(ours.some((l) => l.includes(",Org default,"))).toBe(true);
+    expect(ours.some((l) => l.includes(`${TAG} A`))).toBe(true);
+    // branchB must never leak into the branch user's downloaded CSV.
+    expect(ours.some((l) => l.includes(`${TAG} B`))).toBe(false);
+  });
+
+  it("an org admin's CSV contains all branches (org-default + branchA + branchB)", async () => {
+    const r = await request()
+      .get("/api/finance/match-tolerances/history?format=csv")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+
+    const ours = csvBodyLines(r.text).filter((l) => l.includes(`${TAG}-adm`));
+    expect(ours.length).toBe(3);
+    expect(ours.some((l) => l.includes(",Org default,"))).toBe(true);
+    expect(ours.some((l) => l.includes(`${TAG} A`))).toBe(true);
+    expect(ours.some((l) => l.includes(`${TAG} B`))).toBe(true);
+  });
+});
