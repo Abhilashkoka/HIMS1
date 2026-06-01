@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #911 — end-to-end coverage for the per-segment "Use prior"
 // affordance inside the "Recent Default view changes" list. Task
@@ -188,16 +189,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 async function applyBundleToToolbar(
   page: Page,
   bundle: { sort: "bytes_desc" | "bytes_asc"; url: string },
@@ -229,7 +220,7 @@ async function persistDefault(page: Page) {
 }
 
 test("clicking Use prior on a single segment patches that one field, persists a new Default, and survives reload", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-set-default-view"))
@@ -467,7 +458,7 @@ test("clicking Use prior on a single segment patches that one field, persists a 
 // prior", dismiss the toast, open Manage views, click the persistent
 // undo, assert the live default is restored.
 test("persistent 'Undo last patch' control in Manage views recovers from a 'Use prior' patch after the toast is dismissed", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-set-default-view"))

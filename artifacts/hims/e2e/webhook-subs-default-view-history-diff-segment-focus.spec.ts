@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #437 — end-to-end coverage for the clickable diff segments
 // inside the "Recent Default view changes" list. Each "min_mb 50 →
@@ -188,16 +189,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 async function applyBundleToToolbar(
   page: Page,
   bundle: { sort: "bytes_desc" | "bytes_asc"; url: string },
@@ -229,7 +220,7 @@ async function persistDefault(page: Page) {
 }
 
 test("clicking a diff segment closes the dialog and focuses the matching toolbar control", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-set-default-view"))

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { expectToast } from "./_helpers/toast";
+import { login } from "./_helpers/auth";
 
 const TAG = `whdc${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -93,28 +94,13 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(ADMIN_USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 async function openSubscriptionsPage(page: Page) {
   await page.goto("/admin/webhooks");
   await expect(page.getByTestId("input-webhook-url")).toBeVisible({ timeout: 15_000 });
 }
 
 test("unchecking Active and clicking Save shows a confirmation dialog", async ({ page }) => {
-  await login(page);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await openSubscriptionsPage(page);
 
   const subId = fixtures.subscriptionId!;
@@ -137,7 +123,7 @@ test("unchecking Active and clicking Save shows a confirmation dialog", async ({
 });
 
 test("cancelling the confirmation keeps the edit dialog open without saving", async ({ page }) => {
-  await login(page);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await openSubscriptionsPage(page);
 
   const subId = fixtures.subscriptionId!;
@@ -159,7 +145,7 @@ test("cancelling the confirmation keeps the edit dialog open without saving", as
 });
 
 test("confirming the disable dialog saves and disables the subscription", async ({ page }) => {
-  await login(page);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await openSubscriptionsPage(page);
 
   const subId = fixtures.subscriptionId!;
@@ -187,7 +173,7 @@ test("confirming the disable dialog saves and disables the subscription", async 
 });
 
 test("'don't ask again' skips the confirmation on subsequent disables", async ({ page }) => {
-  await login(page);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await openSubscriptionsPage(page);
 
   const subId = fixtures.subscriptionId!;

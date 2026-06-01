@@ -1,6 +1,7 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { expectToast } from "./_helpers/toast";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the "edit subscription" UI added in task
 // #392. The PATCH /public-api/webhooks/:id endpoint and its realtime
@@ -127,25 +128,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  // The Login page doesn't redirect after a successful sign-in — it
-  // just flips `isAuthenticated` in context and lets ProtectedRoutes
-  // re-render whatever route the URL currently points at. So we
-  // wait for the auth POST response itself rather than a URL change.
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 // Navigate to the Webhook Subscriptions page AND wait for the SSE
 // stream to be attached before returning. The wait matters because
 // the edit in the peer tab races against the EventSource open —
@@ -171,8 +153,8 @@ test("admin can edit a subscription from the row; peer admin sees the realtime u
   const pageB = await ctxB.newPage();
 
   try {
-    await login(pageA, ADMIN_A_USERNAME);
-    await login(pageB, ADMIN_B_USERNAME);
+    await login(pageA, { username: ADMIN_A_USERNAME, password: PASSWORD });
+    await login(pageB, { username: ADMIN_B_USERNAME, password: PASSWORD });
     await openSubscriptionsPage(pageA);
     await openSubscriptionsPage(pageB);
 
