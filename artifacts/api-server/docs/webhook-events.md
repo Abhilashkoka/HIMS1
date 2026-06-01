@@ -30,6 +30,7 @@ Headers on every delivery:
 | `x-hims-event-type`        | Same as `type` in the body                       |
 | `x-hims-event-id`          | Same as `id` in the body — use for idempotency   |
 | `x-hims-checksum-sha256`   | Hex SHA-256 of the raw request body              |
+| `x-hims-branch-id`         | Branch this subscription is pinned to (matched branch). **Omitted** for org-wide subscriptions. See [Branch semantics](#branch-semantics). |
 | `user-agent`               | `HIMS-Webhooks/1.0`                              |
 
 Respond `2xx` within 10 s to acknowledge. Any other status (or
@@ -545,6 +546,19 @@ receive it exactly once. `oldBranchId` or `newBranchId` may be
 `null` for bed-less or org-scoped admissions; in that case
 fan-out falls back to the originating branch (or org-wide if both
 are null).
+
+**Routing on the matched branch:** because a single partner endpoint
+may sit behind two branch-pinned subscriptions (one for the old
+branch, one for the new), an inter-branch transfer can land on that
+endpoint twice. The `x-hims-branch-id` header tells you *which*
+subscription matched each delivery — it carries the branch the
+receiving subscription is pinned to, which for this event equals
+`oldBranchId` on the old-branch delivery and `newBranchId` on the
+new-branch delivery. Route on the header rather than the payload's
+`oldBranchId`/`newBranchId` when you need to distinguish the two
+copies. Org-wide (NULL-branch) subscribers have no matched branch,
+so the header is **omitted** for their delivery (fall back to the
+payload's branch ids).
 
 ```json
 {

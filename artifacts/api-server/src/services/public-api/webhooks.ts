@@ -2491,7 +2491,8 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
       RETURNING d.id, d.subscription_id, d.event_id, d.event_type, d.payload, d.attempts,
                 (SELECT url FROM webhook_subscriptions WHERE id = d.subscription_id) AS url,
                 (SELECT secret FROM webhook_subscriptions WHERE id = d.subscription_id) AS secret,
-                (SELECT active FROM webhook_subscriptions WHERE id = d.subscription_id) AS active
+                (SELECT active FROM webhook_subscriptions WHERE id = d.subscription_id) AS active,
+                (SELECT branch_id FROM webhook_subscriptions WHERE id = d.subscription_id) AS branch_id
     `);
     // Also: any row left in 'sending' for >5 minutes is from a crashed
     // worker — bring it back into the retry queue so it doesn't get stuck.
@@ -2503,7 +2504,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
     const rows = (due as unknown as { rows: Array<{
       id: number; subscription_id: number; event_id: string; event_type: string;
       payload: Record<string, unknown>; attempts: number;
-      url: string; secret: string; active: boolean;
+      url: string; secret: string; active: boolean; branch_id: number | null;
     }> }).rows;
     // Task #507: subscriptions whose attempts in this pass landed in
     // a non-success terminal state (failed permanently or queued for
@@ -2538,6 +2539,19 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
         "x-hims-checksum-sha256": checksum,
         "user-agent": "HIMS-Webhooks/1.0",
       };
+      // Surface the branch this subscription is pinned to so partners
+      // that run a single endpoint behind multiple branch-pinned
+      // subscriptions can route on the *matched* branch — not just the
+      // source/old/new branch ids carried in the payload. This matters
+      // for multi-branch fan-out events like `admission.transferred`,
+      // where the same partner endpoint may receive the move once via
+      // its old-branch subscription and once via its new-branch one;
+      // the header tells each delivery which subscription matched.
+      // Org-wide (NULL branch) subscriptions have no branch context to
+      // surface, so the header is omitted entirely for them.
+      if (r.branch_id != null) {
+        requestHeadersSent["x-hims-branch-id"] = String(r.branch_id);
+      }
       let ok = false; let respCode: number | null = null; let errStr: string | null = null;
       // Capture the partner response body (capped) and an allow-list of
       // response headers so admins can debug 4xx/5xx responses without
