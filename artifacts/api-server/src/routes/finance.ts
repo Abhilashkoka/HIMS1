@@ -12,6 +12,7 @@ import {
   runFinanceOverrideDigest,
   sendImmediateOverrideEmail,
 } from "../services/finance-override-digest";
+import { loadOrgBrandForPdf } from "../services/orgBrandPdf";
 
 const router: IRouter = Router();
 
@@ -3554,6 +3555,33 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
 
     if (format === "pdf") {
       const PDFDocument = (await import("pdfkit")).default;
+
+      // Brand header assets (org logo + name + address) plus the branch label
+      // (when a branch filter is applied) and the printing user, so the audit
+      // pack is presentable in board / auditor packs without re-stamping.
+      const brand = await loadOrgBrandForPdf();
+      let headerBranchName: string | null = null;
+      if (branchIdRaw != null) {
+        try {
+          const br = await pool.query(
+            `SELECT name FROM auth_branches WHERE id = $1 AND org_id = $2`,
+            [branchIdRaw, orgId],
+          );
+          headerBranchName = br.rows[0]?.name || (rows.find((r) => r.branch_id === branchIdRaw)?.branch_name ?? `#${branchIdRaw}`);
+        } catch {
+          headerBranchName = rows.find((r) => r.branch_id === branchIdRaw)?.branch_name ?? `#${branchIdRaw}`;
+        }
+      }
+      const { userId: printUserId } = getUser(req);
+      let printedByName = (req as any).user?.username || `User #${printUserId}`;
+      try {
+        const pu = await pool.query(`SELECT full_name FROM auth_users WHERE id = $1`, [printUserId]);
+        if (pu.rows[0]?.full_name) printedByName = pu.rows[0].full_name;
+      } catch {
+        // keep username fallback
+      }
+      const printedAt = `${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`;
+
       const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 36, bufferPages: true });
       const filename = `override-history-${new Date().toISOString().slice(0, 10)}.pdf`;
       res.setHeader("Content-Type", "application/pdf");
@@ -3574,33 +3602,6 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         const dt = new Date(d);
         return `${dt.toISOString().slice(0, 10)} ${dt.toISOString().slice(11, 19)}`;
       };
-
-      doc.font("Helvetica-Bold").fontSize(14).text("Override History Report", { align: "center" });
-      doc.moveDown(0.2);
-      doc.font("Helvetica").fontSize(9).text(`Generated: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`, { align: "center" });
-      doc.moveDown(0.5);
-
-      // Filters summary
-      const supplierName = supplierId != null ? (rows.find(r => r.supplier_id === supplierId)?.supplier_name || `#${supplierId}`) : "All";
-      const branchName = branchIdRaw != null ? (rows.find(r => r.branch_id === branchIdRaw)?.branch_name || `#${branchIdRaw}`) : "All";
-      const approverName = overrideBy != null ? (rows.find(r => r.override_by === overrideBy)?.override_by_name || `User #${overrideBy}`) : "All";
-      doc.font("Helvetica-Bold").fontSize(9).text("Filters", { continued: false });
-      doc.font("Helvetica").fontSize(9).text(
-        `From: ${fromDate || "—"}    To: ${toDate || "—"}    Supplier: ${supplierName}    Branch: ${branchName}    Approver: ${approverName}`,
-      );
-      doc.moveDown(0.4);
-
-      // Totals header
-      doc.font("Helvetica-Bold").fontSize(9).text("Totals");
-      doc.font("Helvetica").fontSize(9).text(
-        `Overrides: ${totals.count}    Total Breach: ${fmtMoney(totals.total_breach)}    Invoice Value: ${fmtMoney(totals.total_invoice_amount)}`,
-      );
-      if (groupBy !== "none") {
-        doc.font("Helvetica").fontSize(9).text(
-          `Grouped by: ${groupBy === "supplier" ? "Supplier" : "Approver"} (subtotals per group, sorted by total breach)`,
-        );
-      }
-      doc.moveDown(0.5);
 
       const headers = [
         "Invoice Ref",
@@ -3623,6 +3624,69 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       const rowHeight = 16;
       const pageBottom = 555; // landscape A4 height ~595, leave room for footer
 
+      // Brand header band: org logo (left), organisation name, and branch name
+      // (when a branch filter is selected) plus the org address/tagline. Drawn
+      // at the top of every page so each sheet of the audit pack is branded.
+      // Returns the Y position where page content should resume.
+      const logoSize = 40;
+      const drawBrandHeader = (top: number): number => {
+        let textX = startX;
+        if (brand.logoBuffer) {
+          try {
+            doc.image(brand.logoBuffer, startX, top, { fit: [logoSize, logoSize] });
+            textX = startX + logoSize + 10;
+          } catch {
+            // ignore decode errors; fall back to text-only header
+          }
+        }
+        const textWidth = totalWidth - (textX - startX);
+        let ty = top;
+        doc.font("Helvetica-Bold").fontSize(14).fillColor("#111827").text(brand.brandName, textX, ty, { width: textWidth });
+        ty = doc.y;
+        if (headerBranchName) {
+          doc.font("Helvetica-Bold").fontSize(9).fillColor("#374151").text(headerBranchName, textX, ty, { width: textWidth });
+          ty = doc.y;
+        }
+        if (brand.brandTagline) {
+          doc.font("Helvetica").fontSize(8).fillColor("#6b7280").text(brand.brandTagline, textX, ty, { width: textWidth });
+          ty = doc.y;
+        }
+        let bottom = Math.max(ty, top + (brand.logoBuffer ? logoSize : 0)) + 4;
+        doc.moveTo(startX, bottom).lineTo(startX + totalWidth, bottom).strokeColor("#111827").lineWidth(1).stroke();
+        doc.fillColor("#000");
+        return bottom + 8;
+      };
+
+      doc.y = drawBrandHeader(36);
+      doc.x = startX;
+
+      doc.font("Helvetica-Bold").fontSize(14).text("Override History Report", { align: "center" });
+      doc.moveDown(0.2);
+      doc.font("Helvetica").fontSize(9).text(`Generated: ${printedAt}`, { align: "center" });
+      doc.moveDown(0.5);
+
+      // Filters summary
+      const supplierName = supplierId != null ? (rows.find(r => r.supplier_id === supplierId)?.supplier_name || `#${supplierId}`) : "All";
+      const branchName = branchIdRaw != null ? (headerBranchName || `#${branchIdRaw}`) : "All";
+      const approverName = overrideBy != null ? (rows.find(r => r.override_by === overrideBy)?.override_by_name || `User #${overrideBy}`) : "All";
+      doc.font("Helvetica-Bold").fontSize(9).text("Filters", { continued: false });
+      doc.font("Helvetica").fontSize(9).text(
+        `From: ${fromDate || "—"}    To: ${toDate || "—"}    Supplier: ${supplierName}    Branch: ${branchName}    Approver: ${approverName}`,
+      );
+      doc.moveDown(0.4);
+
+      // Totals header
+      doc.font("Helvetica-Bold").fontSize(9).text("Totals");
+      doc.font("Helvetica").fontSize(9).text(
+        `Overrides: ${totals.count}    Total Breach: ${fmtMoney(totals.total_breach)}    Invoice Value: ${fmtMoney(totals.total_invoice_amount)}`,
+      );
+      if (groupBy !== "none") {
+        doc.font("Helvetica").fontSize(9).text(
+          `Grouped by: ${groupBy === "supplier" ? "Supplier" : "Approver"} (subtotals per group, sorted by total breach)`,
+        );
+      }
+      doc.moveDown(0.5);
+
       let curY = doc.y;
 
       const drawRow = (cols: string[], opts?: { bold?: boolean; fill?: string }) => {
@@ -3636,7 +3700,7 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         });
         if (curY + needed > pageBottom) {
           doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
-          curY = 36;
+          curY = drawBrandHeader(36);
           drawRow(headers, { bold: true, fill: "#f3f4f6" });
         }
         if (opts?.fill) {
@@ -3733,9 +3797,14 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
 
       // Footer page numbers
       const pageRange = doc.bufferedPageRange();
+      const printedByLine = `Printed by ${printedByName} on ${printedAt}`;
       for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
         doc.switchToPage(i);
-        doc.font("Helvetica").fontSize(7).fillColor("#666").text(
+        doc.font("Helvetica").fontSize(7).fillColor("#666");
+        // Printed-by stamp on the left, page-of on the right; both share the
+        // same baseline and repeat on every page of the audit pack.
+        doc.text(printedByLine, 36, 565, { width: totalWidth, align: "left" });
+        doc.text(
           `Page ${i - pageRange.start + 1} of ${pageRange.count}`,
           36,
           565,
