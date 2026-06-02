@@ -61,6 +61,7 @@ import {
   countDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
+  listDeliveryAttempts,
   listSubscriptionAudit,
   listSubscriptionAuditActors,
   SUBSCRIPTION_AUDIT_MAX_PAGE,
@@ -3086,6 +3087,42 @@ router.get(
       return;
     }
     res.json({ rows });
+  }
+);
+
+// Full retry timeline for a single delivery — every recorded attempt
+// (request headers + body sent, response code / headers / body, or
+// error), newest first. Lets admins expand a delivery and see every
+// previous try, not just the latest one rendered by GET
+// /deliveries/:id. RBAC mirrors the single-delivery GET: branch admins
+// only see deliveries for subscriptions pinned to one of their
+// branches. Each attempt's request_body is redacted with the same
+// allow-list as the single-delivery preview so sensitive field names
+// stay hidden across the whole timeline.
+router.get(
+  "/public-api/webhooks/deliveries/:id/attempts",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const rows = await listDeliveryAttempts(orgIdOf(req), id, scope);
+    if (rows === null) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    const safeRows = rows.map((a) => ({
+      ...a,
+      request_body:
+        a.request_body == null
+          ? a.request_body
+          : redactSensitiveJsonBody(a.request_body),
+    }));
+    res.json({ rows: safeRows });
   }
 );
 

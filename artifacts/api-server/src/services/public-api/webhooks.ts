@@ -3056,6 +3056,68 @@ export async function listDeliveryAudit(
 }
 
 /**
+ * List every recorded attempt for a single delivery, newest first.
+ * Each row is the exact request headers + body sent on that try and
+ * the response (code, headers, body) or error captured for it —
+ * pulled verbatim from `webhook_delivery_attempts` so admins see the
+ * full retry timeline of what the partner actually received, not a
+ * value synthesised at view time. RBAC mirrors getDelivery: the
+ * parent subscription must belong to `orgId`, and when `branchScope`
+ * is provided (branch-scoped admin) the subscription's branch_id must
+ * be in the caller's list.
+ *
+ * Returns `null` when the delivery is out of scope (treat as 404) so
+ * the caller distinguishes "no rows" (`[]`, e.g. a legacy delivery
+ * that pre-dates the per-attempt audit table) from "not allowed".
+ */
+export async function listDeliveryAttempts(
+  orgId: number, deliveryId: number, branchScope?: number[] | null,
+): Promise<DeliveryAttemptRow[] | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(deliveryId) || deliveryId <= 0) return null;
+  // Re-use the parent-row scope check so this endpoint's RBAC matches
+  // GET /deliveries/:id and out-of-scope probes get the same 404.
+  const detail = await getDelivery(orgId, deliveryId, branchScope);
+  if (!detail.ok) return null;
+  const r = await db.execute(sql`
+    SELECT id, attempt_number, attempted_at,
+           request_headers, request_body, request_body_too_large,
+           signed_at_ts, response_code, response_headers,
+           dropped_response_headers, response_body, error
+    FROM webhook_delivery_attempts
+    WHERE delivery_id = ${deliveryId}
+    ORDER BY attempted_at DESC, id DESC
+  `);
+  const rows = (r as unknown as { rows: Array<{
+    id: number; attempt_number: number; attempted_at: string;
+    request_headers: Record<string, string> | null;
+    request_body: string | null; request_body_too_large: boolean | null;
+    signed_at_ts: number | string | null;
+    response_code: number | null;
+    response_headers: Record<string, string> | null;
+    dropped_response_headers: string[] | null;
+    response_body: string | null; error: string | null;
+  }> }).rows;
+  return rows.map((a) => {
+    const aTsRaw = a.signed_at_ts == null ? null : Number(a.signed_at_ts);
+    return {
+      id: Number(a.id),
+      attempt_number: Number(a.attempt_number),
+      attempted_at: a.attempted_at,
+      request_headers: a.request_headers ?? {},
+      request_body: a.request_body ?? null,
+      request_body_too_large: a.request_body_too_large === true,
+      signed_at_ts: aTsRaw != null && Number.isFinite(aTsRaw) ? aTsRaw : null,
+      response_code: a.response_code,
+      response_headers: a.response_headers ?? null,
+      dropped_response_headers: a.dropped_response_headers ?? null,
+      response_body: a.response_body ?? null,
+      error: a.error ?? null,
+    };
+  });
+}
+
+/**
  * List the per-edit audit trail for a single subscription, newest
  * first. RBAC mirrors getSubscription; returns `null` when the
  * subscription is out of scope so callers can distinguish "no rows

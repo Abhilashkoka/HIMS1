@@ -296,6 +296,27 @@ interface DeliveryAuditRow {
   created_at: string;
 }
 
+// One recorded webhook delivery attempt — the exact headers + body
+// HIMS sent on that try and the response (code, headers, body) or
+// error the partner returned. Surfaced in the drawer's "Attempt
+// history" section so admins can expand a delivery and inspect every
+// previous try, not just the latest one. Mirrors the backend
+// DeliveryAttemptRow shape.
+interface DeliveryAttemptRow {
+  id: number;
+  attempt_number: number;
+  attempted_at: string;
+  request_headers: Record<string, string>;
+  request_body: string | null;
+  request_body_too_large: boolean;
+  signed_at_ts: number | null;
+  response_code: number | null;
+  response_headers: Record<string, string> | null;
+  dropped_response_headers: string[] | null;
+  response_body: string | null;
+  error: string | null;
+}
+
 // One row per saved edit, surfaced in the per-subscription History
 // dialog. previous_*/new_* are populated by the server even for
 // fields that didn't change so the diff renderer can show context.
@@ -11455,6 +11476,16 @@ export default function WebhookSubscriptions() {
     ),
     enabled: detailId !== null,
   });
+  // Full retry timeline for the open delivery — every recorded attempt
+  // (newest first), so admins can expand a delivery and inspect each
+  // previous try's headers / body / response, not just the latest one.
+  const attemptsQuery = useQuery<{ rows: DeliveryAttemptRow[] }>({
+    queryKey: ["public-api-webhook-delivery-attempts", detailId],
+    queryFn: () => jsonFetch<{ rows: DeliveryAttemptRow[] }>(
+      `/public-api/webhooks/deliveries/${detailId}/attempts`,
+    ),
+    enabled: detailId !== null,
+  });
 
   // History dialog target. The dialog (SubscriptionHistoryDialog) owns
   // its own audit query, filters, and pagination state, keyed by the
@@ -22595,6 +22626,146 @@ export default function WebhookSubscriptions() {
                               {a.error}
                             </div>
                           ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Attempt history</Label>
+                {attemptsQuery.isLoading ? (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-attempts-loading">
+                    Loading attempts...
+                  </p>
+                ) : attemptsQuery.error ? (
+                  <p className="text-xs text-destructive mt-1" data-testid="text-attempts-error">
+                    {(attemptsQuery.error as Error).message}
+                  </p>
+                ) : (attemptsQuery.data?.rows.length ?? 0) === 0 ? (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-attempts-empty">
+                    No per-attempt records on file for this delivery.
+                  </p>
+                ) : (
+                  <ul className="mt-1 space-y-2" data-testid="list-delivery-attempts">
+                    {attemptsQuery.data!.rows.map((a) => {
+                      const isNetworkError = a.response_code == null;
+                      const ok2xx = a.response_code != null && a.response_code >= 200 && a.response_code < 300;
+                      const reqHeaderCount = Object.keys(a.request_headers).length;
+                      const respHeaderCount = a.response_headers ? Object.keys(a.response_headers).length : 0;
+                      return (
+                        <li
+                          key={a.id}
+                          className="rounded-md border bg-muted/30 p-2 text-xs"
+                          data-testid={`row-attempt-${a.id}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className="text-[10px]" data-testid={`badge-attempt-number-${a.id}`}>
+                                Attempt {a.attempt_number}
+                              </Badge>
+                              {isNetworkError ? (
+                                <Badge
+                                  variant="destructive"
+                                  className="text-[10px]"
+                                  data-testid={`badge-attempt-status-${a.id}`}
+                                >
+                                  Network error
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant={ok2xx ? "default" : "destructive"}
+                                  className="text-[10px] font-mono"
+                                  data-testid={`badge-attempt-status-${a.id}`}
+                                >
+                                  HTTP {a.response_code}
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-muted-foreground tabular-nums" data-testid={`text-attempt-time-${a.id}`}>
+                              {new Date(a.attempted_at).toLocaleString()}
+                            </span>
+                          </div>
+                          {a.error ? (
+                            <div
+                              className="mt-1 text-destructive break-all"
+                              data-testid={`text-attempt-error-${a.id}`}
+                            >
+                              {a.error}
+                            </div>
+                          ) : null}
+                          <details className="mt-1" data-testid={`details-attempt-${a.id}`}>
+                            <summary className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground">
+                              Show headers &amp; body
+                            </summary>
+                            <div className="mt-2 space-y-2">
+                              <div>
+                                <div className="text-[10px] font-medium text-muted-foreground mb-1">
+                                  Request headers ({reqHeaderCount})
+                                </div>
+                                {reqHeaderCount === 0 ? (
+                                  <p className="text-[11px] text-muted-foreground" data-testid={`text-attempt-request-headers-empty-${a.id}`}>
+                                    No request headers recorded.
+                                  </p>
+                                ) : (
+                                  <pre
+                                    className="rounded-md border bg-muted/40 p-2 text-[11px] whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
+                                    data-testid={`text-attempt-request-headers-${a.id}`}
+                                  >
+                                    {Object.entries(a.request_headers).map(([k, v]) => `${k}: ${v}`).join("\n")}
+                                  </pre>
+                                )}
+                              </div>
+                              <div>
+                                <div className="text-[10px] font-medium text-muted-foreground mb-1">Request body</div>
+                                {a.request_body == null ? (
+                                  <p className="text-[11px] text-muted-foreground" data-testid={`text-attempt-request-body-empty-${a.id}`}>
+                                    {a.request_body_too_large ? "Body too large to retain." : "No request body recorded."}
+                                  </p>
+                                ) : (
+                                  <pre
+                                    className="rounded-md border bg-muted/40 p-2 text-[11px] whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
+                                    data-testid={`text-attempt-request-body-${a.id}`}
+                                  >
+                                    {a.request_body}
+                                  </pre>
+                                )}
+                              </div>
+                              <div>
+                                <div className="text-[10px] font-medium text-muted-foreground mb-1">
+                                  Response headers ({respHeaderCount})
+                                </div>
+                                {respHeaderCount === 0 || !a.response_headers ? (
+                                  <p className="text-[11px] text-muted-foreground" data-testid={`text-attempt-response-headers-empty-${a.id}`}>
+                                    No response headers recorded.
+                                  </p>
+                                ) : (
+                                  <pre
+                                    className="rounded-md border bg-muted/40 p-2 text-[11px] whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
+                                    data-testid={`text-attempt-response-headers-${a.id}`}
+                                  >
+                                    {Object.entries(a.response_headers).map(([k, v]) => `${k}: ${v}`).join("\n")}
+                                  </pre>
+                                )}
+                              </div>
+                              <div>
+                                <div className="text-[10px] font-medium text-muted-foreground mb-1">Response body</div>
+                                {a.response_body == null ? (
+                                  <p className="text-[11px] text-muted-foreground" data-testid={`text-attempt-response-body-empty-${a.id}`}>
+                                    No response body recorded.
+                                  </p>
+                                ) : (
+                                  <pre
+                                    className="rounded-md border bg-muted/40 p-2 text-[11px] whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
+                                    data-testid={`text-attempt-response-body-${a.id}`}
+                                  >
+                                    {a.response_body}
+                                  </pre>
+                                )}
+                              </div>
+                            </div>
+                          </details>
                         </li>
                       );
                     })}
