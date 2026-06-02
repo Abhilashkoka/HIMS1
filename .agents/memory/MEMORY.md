@@ -4,3 +4,4 @@
 - [HIMS e2e SSE connection starvation](hims-e2e-sse-connection-starvation.md) — post-load fetch hangs on HTTP/1.1 when SSE streams saturate the 6-conn pool; abort unneeded streams in the spec.
 - [Per-org override email threshold](digest-threshold-per-org.md) — high-value finance override email threshold is per-org (parallel table) with singleton fallback; global digest fields stay on the singleton.
 - [Override digest recipient lists](override-digest-recipients.md) — admin-managed global+per-branch override-email recipients; bypass per-user opt-out, weekly path skips excluded list but immediate path applies it.
+- [Webhook delivery-body purger NULLs, never deletes](webhook-body-purger-nulls.md) — purgeOldDeliveryBodies only NULLs response_body/headers; parent rows + child attempt rows stay, so FK CASCADE never fires.

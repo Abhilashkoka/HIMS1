@@ -4147,7 +4147,12 @@ const PURGE_RUNS_HISTORY_CAP = 200;
 export async function purgeOldDeliveryBodies(opts: {
   retentionDays?: number;
   batch?: number;
-} = {}): Promise<{ cleared: number; retentionDays: number; bytesCleared: number }> {
+} = {}): Promise<{
+  cleared: number;
+  retentionDays: number;
+  bytesCleared: number;
+  attemptsDeleted: number;
+}> {
   await bootstrapWebhooks();
   const retentionDays = opts.retentionDays ?? readRetentionDays();
   // Task #255: prefer the admin-editable override stored in
@@ -4158,6 +4163,12 @@ export async function purgeOldDeliveryBodies(opts: {
   const startedAt = Date.now();
   let cleared = 0;
   let bytesCleared = 0;
+  // Task #792 — count of per-attempt audit rows
+  // (`webhook_delivery_attempts`) deleted this tick. That table grows
+  // one row per delivery try, forever, so a chatty/retrying partner
+  // accumulates gigabytes over time. We prune it in lockstep with the
+  // parent delivery's retention window so the two stay in sync.
+  let attemptsDeleted = 0;
   let success = true;
   let errorMsg: string | null = null;
   try {
@@ -4171,32 +4182,65 @@ export async function purgeOldDeliveryBodies(opts: {
     // bytes we're about to free — RETURNING after the UPDATE would only
     // see the new (NULL) values and report zero. Surfaced to admins so
     // they can see how much storage the purger is reclaiming.
-    const r = await db.execute(sql`
-      WITH victims AS (
-        SELECT id,
-               COALESCE(octet_length(response_body), 0) AS body_bytes,
-               COALESCE(octet_length(response_headers::text), 0) AS headers_bytes
-        FROM webhook_deliveries
-        WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
-          AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
-        ORDER BY id ASC
-        LIMIT ${batch}
-      )
-      UPDATE webhook_deliveries d
-      SET response_body = NULL,
-          response_headers = NULL
-      FROM victims
-      WHERE d.id = victims.id
-      RETURNING d.id, victims.body_bytes, victims.headers_bytes
-    `);
-    const rows = (r as unknown as {
-      rows: { id: number; body_bytes: string | number; headers_bytes: string | number }[];
-    }).rows;
+    //
+    // Task #792 — the body-NULL UPDATE and the attempt-row DELETE run
+    // in a single transaction so the parent delivery and its per-try
+    // audit rows are reclaimed atomically (the FK already cascades on a
+    // full row delete, but the body purger only NULLs the heavy columns
+    // and keeps the row, so the attempt rows would otherwise linger).
+    const { rows, attempts } = await db.transaction(async (tx) => {
+      const r = await tx.execute(sql`
+        WITH victims AS (
+          SELECT id,
+                 COALESCE(octet_length(response_body), 0) AS body_bytes,
+                 COALESCE(octet_length(response_headers::text), 0) AS headers_bytes
+          FROM webhook_deliveries
+          WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+            AND (response_body IS NOT NULL OR response_headers IS NOT NULL)
+          ORDER BY id ASC
+          LIMIT ${batch}
+        )
+        UPDATE webhook_deliveries d
+        SET response_body = NULL,
+            response_headers = NULL
+        FROM victims
+        WHERE d.id = victims.id
+        RETURNING d.id, victims.body_bytes, victims.headers_bytes
+      `);
+      // Delete attempt rows belonging to deliveries that are past the
+      // retention window. Scoped by the parent delivery's age (not the
+      // attempt's own timestamp) so the cleanup tracks the parent
+      // delivery's retention exactly. Batched by the same per-tick cap
+      // so a large backlog never locks the table for too long — the
+      // scheduler chips away at it over successive ticks. Independent of
+      // the body-NULL predicate above so attempt rows are still removed
+      // for deliveries whose bodies were already purged on a prior tick.
+      const ad = await tx.execute(sql`
+        DELETE FROM webhook_delivery_attempts
+         WHERE id IN (
+           SELECT a.id
+             FROM webhook_delivery_attempts a
+             JOIN webhook_deliveries d ON d.id = a.delivery_id
+            WHERE d.created_at < NOW() - (${retentionDays} || ' days')::interval
+            ORDER BY a.id ASC
+            LIMIT ${batch}
+         )
+      `);
+      return {
+        rows: (r as unknown as {
+          rows: { id: number; body_bytes: string | number; headers_bytes: string | number }[];
+        }).rows,
+        attempts: Number(
+          (ad as unknown as { rowCount?: number | null }).rowCount ?? 0,
+        ),
+      };
+    });
     cleared = rows.length || 0;
     for (const row of rows) {
       bytesCleared += Number(row.body_bytes) || 0;
       bytesCleared += Number(row.headers_bytes) || 0;
     }
+    attemptsDeleted = attempts;
     // Persist the tick so the admin UI (and any other replica) sees the
     // same "last ran" timestamp + rows-cleared + bytes-reclaimed figures
     // even after a restart. Singleton row keyed on id=1. The cumulative
@@ -4277,7 +4321,7 @@ export async function purgeOldDeliveryBodies(opts: {
   if (!success) {
     throw new Error(errorMsg ?? "purge failed");
   }
-  return { cleared, retentionDays, bytesCleared };
+  return { cleared, retentionDays, bytesCleared, attemptsDeleted };
 }
 
 /**
@@ -4526,6 +4570,12 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   purgeIntervalMs: number;
   purgedCount: number;
   totalDeliveries: number;
+  // Task #792 — total per-attempt audit rows
+  // (`webhook_delivery_attempts`) currently held for this org's
+  // deliveries. Surfaced alongside totalDeliveries so operators can
+  // see the attempt-table growth the retention purger is keeping in
+  // check, not just the parent delivery-row count.
+  totalAttempts: number;
   bytesHeld: number;
   // Configured soft-warning threshold (in bytes) for un-purged body
   // storage. 0 means the operator hasn't set
@@ -4606,6 +4656,19 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   }[] }).rows[0];
   const bytesHeld =
     Number(row?.bytes_body_held ?? 0) + Number(row?.bytes_headers_held ?? 0);
+  // Task #792 — count the per-attempt audit rows held for this org's
+  // deliveries. Kept as a separate round-trip rather than joining into
+  // the aggregation above so the COUNT/SUM over webhook_deliveries
+  // isn't fanned out (multiplied) by the one-to-many attempt join.
+  const ar = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total
+    FROM webhook_delivery_attempts a
+    JOIN webhook_deliveries d ON d.id = a.delivery_id
+    JOIN webhook_subscriptions s ON s.id = d.subscription_id
+    WHERE s.org_id = ${orgId}
+  `);
+  const attemptRow = (ar as unknown as { rows: { total: string | number }[] }).rows[0];
+  const totalAttempts = Number(attemptRow?.total ?? 0);
   // Read the most recent purge tick from the singleton state table
   // rather than process memory so the figure survives restarts and is
   // consistent across replicas. last_purge_bytes_cleared and
@@ -4715,6 +4778,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     purgeIntervalMs,
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
+    totalAttempts,
     bytesHeld,
     // Task #270: prefer the admin override (if set), else fall back
     // to the env reader. Async so the retention card immediately
@@ -4850,9 +4914,9 @@ export function startWebhookDeliveryBodyPurger(intervalMs?: number): void {
   purgeTimer = setInterval(() => {
     void purgeOldDeliveryBodies()
       .then((res) => {
-        if (res.cleared > 0) {
+        if (res.cleared > 0 || res.attemptsDeleted > 0) {
           console.log(
-            `[Webhooks] retention purge cleared ${res.cleared} delivery bodies (~${res.bytesCleared} bytes) older than ${res.retentionDays}d`,
+            `[Webhooks] retention purge cleared ${res.cleared} delivery bodies (~${res.bytesCleared} bytes) and deleted ${res.attemptsDeleted} attempt rows older than ${res.retentionDays}d`,
           );
         }
       })

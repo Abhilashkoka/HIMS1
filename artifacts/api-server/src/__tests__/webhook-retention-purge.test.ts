@@ -9,6 +9,13 @@ type Delivery = {
 
 const deliveries: Delivery[] = [];
 let nextId = 1;
+// Task #792 — in-memory per-attempt audit rows
+// (`webhook_delivery_attempts`). Each references a parent delivery so
+// the retention purger can prune them in lockstep with the parent's
+// retention window.
+type Attempt = { id: number; delivery_id: number };
+const attempts: Attempt[] = [];
+let nextAttemptId = 1;
 let purgeState: {
   last_purge_at: Date | null;
   last_purge_cleared: number;
@@ -78,14 +85,47 @@ function compile(q: any): { text: string; params: any[] } {
   return { text: t.join("").toLowerCase().replace(/\s+/g, " ").trim(), params: p };
 }
 
-vi.mock("@workspace/db", () => ({
-  db: {
-    execute: vi.fn(async (q: any) => {
+vi.mock("@workspace/db", () => {
+  const execute = vi.fn(async (q: any) => {
       const { text, params } = compile(q);
       if (
         text.includes("create table") || text.includes("alter table") ||
         text.includes("create index") || text.includes("create unique index")
       ) return { rows: [] };
+
+      // Task #792 — retention DELETE of per-attempt audit rows. Runs
+      // inside the purge transaction. Victims are attempt rows whose
+      // PARENT delivery's created_at is past the retention window,
+      // batched by the per-tick cap (second SQL param). Independent of
+      // the parent's body-NULL state so attempts are still removed for
+      // deliveries whose bodies were purged on a prior tick.
+      if (text.includes("delete from webhook_delivery_attempts")) {
+        const retentionDays = Number(params[0]);
+        const batch = Number(params[1]);
+        const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+        const victims = attempts
+          .filter(a => {
+            const d = deliveries.find(dd => dd.id === a.delivery_id);
+            return d != null && new Date(d.created_at).getTime() < cutoff;
+          })
+          .sort((a, b) => a.id - b.id)
+          .slice(0, batch);
+        const ids = new Set(victims.map(v => v.id));
+        for (let i = attempts.length - 1; i >= 0; i--) {
+          if (ids.has(attempts[i]!.id)) attempts.splice(i, 1);
+        }
+        return { rows: [], rowCount: victims.length };
+      }
+
+      // Task #792 — org-scoped COUNT(*) of held attempt rows for
+      // getDeliveryBodyRetentionStats. The in-memory store has no org
+      // joins, so just count every seeded attempt.
+      if (
+        text.includes("from webhook_delivery_attempts a") &&
+        text.includes("count(*)")
+      ) {
+        return { rows: [{ total: attempts.length }] };
+      }
 
       // reconcileBytesHeldAlert: bare global SUM over webhook_deliveries
       // (no joins, no COUNT). Mirror the same body+headers byte aggregation
@@ -306,9 +346,19 @@ vi.mock("@workspace/db", () => ({
       }
 
       return { rows: [] };
-    }),
-  },
-}));
+  });
+  return {
+    db: {
+      execute,
+      // Task #792 — purgeOldDeliveryBodies now runs the body-NULL
+      // UPDATE and the attempt-row DELETE inside a single transaction.
+      // The in-memory mock just runs the callback against the same
+      // execute so existing query-text branches keep working.
+      transaction: async (cb: (tx: { execute: typeof execute }) => unknown) =>
+        cb({ execute }),
+    },
+  };
+});
 
 vi.mock("../services/abdm/gateway", () => ({
   validateEgressUrl: () => ({ ok: true }),
@@ -345,9 +395,19 @@ function seed(daysAgo: number, hasBody = true): Delivery {
   return d;
 }
 
+// Task #792 — attach a per-attempt audit row to a delivery so the
+// retention purger's attempt-cleanup path has something to delete.
+function seedAttempt(deliveryId: number): Attempt {
+  const a: Attempt = { id: nextAttemptId++, delivery_id: deliveryId };
+  attempts.push(a);
+  return a;
+}
+
 beforeEach(() => {
   deliveries.length = 0;
   nextId = 1;
+  attempts.length = 0;
+  nextAttemptId = 1;
   purgeState = {
     last_purge_at: null,
     last_purge_cleared: 0,
@@ -479,6 +539,52 @@ describe("purgeOldDeliveryBodies", () => {
   });
 });
 
+// Task #792 — the retention purger also deletes the per-attempt audit
+// rows (`webhook_delivery_attempts`) belonging to deliveries past the
+// retention window, in the same transaction as the body-NULL update,
+// so that one-row-per-try table can't grow unbounded.
+describe("purgeOldDeliveryBodies — attempt-row cleanup (Task #792)", () => {
+  it("deletes attempt rows for deliveries older than the retention window", async () => {
+    const old = seed(45);
+    const recent = seed(5);
+    seedAttempt(old.id);
+    seedAttempt(old.id);
+    seedAttempt(recent.id);
+    const res = await purgeOldDeliveryBodies({ retentionDays: 30 });
+    // Both attempts on the old delivery are gone; the recent one stays.
+    expect(res.attemptsDeleted).toBe(2);
+    expect(attempts.map(a => a.delivery_id)).toEqual([recent.id]);
+  });
+
+  it("deletes attempt rows even when the parent body was already purged on a prior tick", async () => {
+    // Old delivery whose body has already been cleared — the body-NULL
+    // pass finds nothing, but the attempt rows must still be removed.
+    const old = seed(60, /* hasBody */ false);
+    seedAttempt(old.id);
+    seedAttempt(old.id);
+    const res = await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(res.cleared).toBe(0);
+    expect(res.attemptsDeleted).toBe(2);
+    expect(attempts.length).toBe(0);
+  });
+
+  it("respects the per-tick batch cap when deleting attempt rows", async () => {
+    const old = seed(60);
+    for (let i = 0; i < 10; i++) seedAttempt(old.id);
+    const res = await purgeOldDeliveryBodies({ retentionDays: 30, batch: 4 });
+    expect(res.attemptsDeleted).toBe(4);
+    expect(attempts.length).toBe(6);
+  });
+
+  it("reports zero attemptsDeleted when there are no old attempt rows", async () => {
+    const recent = seed(5);
+    seedAttempt(recent.id);
+    const res = await purgeOldDeliveryBodies({ retentionDays: 30 });
+    expect(res.attemptsDeleted).toBe(0);
+    expect(attempts.length).toBe(1);
+  });
+});
+
 describe("getDeliveryBodyRetentionStats", () => {
   it("reports retention window, total, and purged-row count", async () => {
     seed(5);                       // recent, has body
@@ -489,6 +595,17 @@ describe("getDeliveryBodyRetentionStats", () => {
     expect(stats.retentionDays).toBe(30);
     expect(stats.totalDeliveries).toBe(4);
     expect(stats.purgedCount).toBe(2);
+  });
+
+  it("Task #792: reports totalAttempts alongside totalDeliveries", async () => {
+    const d1 = seed(5);
+    const d2 = seed(60);
+    seedAttempt(d1.id);
+    seedAttempt(d2.id);
+    seedAttempt(d2.id);
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.totalDeliveries).toBe(2);
+    expect(stats.totalAttempts).toBe(3);
   });
 
   it("exposes the resolved purger interval so the UI can flag stalls", async () => {
