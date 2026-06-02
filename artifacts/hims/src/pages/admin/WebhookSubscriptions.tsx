@@ -38,7 +38,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter, Pencil, ExternalLink } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter, Pencil, ExternalLink, Stethoscope } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -14798,6 +14798,11 @@ export default function WebhookSubscriptions() {
             <Link href="/admin/webhooks/cancellation-mappings">
               <Button variant="outline" size="sm" data-testid="link-cancellation-mappings">
                 <Tags className="h-4 w-4 mr-1" /> Cancellation phrase mappings
+              </Button>
+            </Link>
+            <Link href="/admin/webhooks/ward-care-levels">
+              <Button variant="outline" size="sm" data-testid="link-ward-care-levels">
+                <Stethoscope className="h-4 w-4 mr-1" /> Ward care-level mappings
               </Button>
             </Link>
             {/*

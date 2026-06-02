@@ -197,10 +197,18 @@ import {
   previewPhraseMatches,
   listMatchedBillsForMapping,
 } from "../services/public-api/cancellation-categories";
+import {
+  bootstrapWardCareLevelMappings,
+  listMappings as listWardCareLevelMappings,
+  createMapping as createWardCareLevelMapping,
+  updateMapping as updateWardCareLevelMapping,
+  deleteMapping as deleteWardCareLevelMapping,
+  previewCareLevelMatch,
+} from "../services/public-api/ward-care-levels";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
 import { bootstrapPatientsRegisteredAtIndexes } from "../services/public-api/patients-registered-at-indexes";
-import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
+import { BUILTIN_CANCELLATION_CATEGORIES, CARE_LEVELS } from "../services/public-api/domain-events";
 import {
   bootstrapBillsSlowQueries,
   getSlowQueryConfig,
@@ -5088,6 +5096,137 @@ router.delete(
       return;
     }
     const ok = await deleteCancellationMapping(orgIdOf(req), id);
+    if (!ok) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({ ok: true });
+  }
+);
+
+// ── Admin: Ward name → care-level mappings ───────────────────────────────
+//
+// The `oldCareLevel` / `newCareLevel` fields on the `admission.transferred`
+// webhook payload are derived from the bed's ward name with a small built-in
+// keyword list (`icu`, `hdu`, `recovery`, `emergency`, `general`). Every
+// hospital names its wards differently though — a ward called "Critical
+// Care" or "Step-Down Unit" silently falls through to `general`. These
+// routes let org admins maintain a per-org ward-name → care-level mapping
+// (and invent new care levels beyond the built-ins). Mappings are consulted
+// before the built-in keyword fallback and changes take effect on the next
+// emit without a deploy. Branch-scoped admins are intentionally excluded —
+// care-level taxonomy is org-wide configuration. Mirrors the
+// cancellation-mappings routes above.
+
+router.get(
+  "/public-api/ward-care-level-mappings",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const rows = await listWardCareLevelMappings(orgIdOf(req));
+    res.json({
+      rows,
+      builtinCareLevels: CARE_LEVELS,
+    });
+  }
+);
+
+// Admin "test a ward name" preview: given a free-text ward name, run the
+// exact same lookup as production and report which org mapping wins (or that
+// the built-in keyword categoriser would be used as a fallback). Lets admins
+// validate new/edited mappings without waiting for a real transfer.
+// Read-only so it sits before the create route.
+router.post(
+  "/public-api/ward-care-level-mappings/preview",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const wardName = String(req.body?.wardName ?? "");
+    if (!wardName.trim()) {
+      res.status(400).json({ error: "wardName required" });
+      return;
+    }
+    const result = await previewCareLevelMatch(orgIdOf(req), wardName);
+    res.json(result);
+  }
+);
+
+router.post(
+  "/public-api/ward-care-level-mappings",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const pattern = String(req.body?.pattern ?? "");
+    const careLevel = String(req.body?.careLevel ?? "");
+    try {
+      const row = await createWardCareLevelMapping({
+        orgId: orgIdOf(req),
+        pattern,
+        careLevel,
+        createdBy: userIdOf(req),
+      });
+      res.status(201).json(row);
+    } catch (e) {
+      const msg = (e as Error).message ?? "";
+      // Translate the unique-index violation into a friendlier 409 so the
+      // UI can surface it as "this pattern is already mapped".
+      if (/duplicate key|unique/i.test(msg)) {
+        res.status(409).json({ error: "pattern already mapped" });
+        return;
+      }
+      res.status(400).json({ error: msg || "invalid input" });
+    }
+  }
+);
+
+router.put(
+  "/public-api/ward-care-level-mappings/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    try {
+      const row = await updateWardCareLevelMapping({
+        orgId: orgIdOf(req),
+        id,
+        pattern:
+          req.body?.pattern !== undefined ? String(req.body.pattern) : undefined,
+        careLevel:
+          req.body?.careLevel !== undefined
+            ? String(req.body.careLevel)
+            : undefined,
+      });
+      if (!row) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json(row);
+    } catch (e) {
+      const msg = (e as Error).message ?? "";
+      if (/duplicate key|unique/i.test(msg)) {
+        res.status(409).json({ error: "pattern already mapped" });
+        return;
+      }
+      res.status(400).json({ error: msg || "invalid input" });
+    }
+  }
+);
+
+router.delete(
+  "/public-api/ward-care-level-mappings/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid_id" });
+      return;
+    }
+    const ok = await deleteWardCareLevelMapping(orgIdOf(req), id);
     if (!ok) {
       res.status(404).json({ error: "not_found" });
       return;

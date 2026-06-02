@@ -581,9 +581,20 @@ payload's branch ids).
 `oldCareLevel` and `newCareLevel` are a derived acuity-tier vocabulary
 so partners that only care about ICU step-up / step-down (and similar
 acuity changes) can filter without diffing bed metadata themselves.
-The level is derived from the bed's ward name with simple keyword
-matching; ward names are free-text in HIMS so the heuristics are
-deliberately broad.
+The level is derived from the bed's ward name; ward names are
+free-text in HIMS, so resolution happens in two stages:
+
+1. **Per-org ward mappings (admin-defined).** Org admins maintain a
+   ward-name → care-level table under *Webhooks → Ward care-level
+   mappings* (`/admin/webhooks/ward-care-levels`). Each row maps a
+   case-insensitive substring of the ward name to a care level (one of
+   the built-ins below, or a custom slug the admin invents). When
+   several patterns match, the longest one wins. This table is
+   consulted **first**, so a ward named "Critical Care Unit" or
+   "Step-Down Unit" can be classified correctly without a HIMS deploy —
+   changes take effect on the next transfer.
+2. **Built-in keyword matcher (fallback).** When no org mapping
+   matches, HIMS falls back to the broad keyword heuristics below.
 
 | Value       | Matched when the ward name contains…                        |
 | ----------- | ----------------------------------------------------------- |
@@ -599,9 +610,11 @@ deliberately broad.
 that only care about ICU step-up / step-down — intra-ward bed swaps
 emit with `careLevelChanged: false` and can be dropped client-side.
 
-The vocabulary is intentionally small and stable — new tiers may be
-added in future releases, but existing values will not be renamed
-or removed. Treat unknown values as `general`.
+The built-in vocabulary is intentionally small and stable — new tiers
+may be added in future releases, but existing values will not be
+renamed or removed. Org-defined custom slugs (from the mapping table)
+also flow through verbatim, so partners should treat any **unknown
+value as `general`**.
 
 ### `ping.test`  *(branch or org — caller's choice)*
 

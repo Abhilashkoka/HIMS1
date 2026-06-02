@@ -1,5 +1,6 @@
 import { emitEvent } from "./webhooks";
 import { lookupCancellationCategoryFromMappings } from "./cancellation-categories";
+import { lookupCareLevelFromMappings } from "./ward-care-levels";
 
 function fire(opts: {
   orgId: number;
@@ -674,6 +675,39 @@ export function deriveCareLevel(wardName?: string | null): CareLevel | null {
   return "general";
 }
 
+/**
+ * Resolve a ward name to a care level, consulting the per-org admin-defined
+ * ward-name → care-level mapping table first and falling back to the
+ * built-in keyword categoriser ({@link deriveCareLevel}) when nothing
+ * matches. Mapping lookups are cached in-memory and invalidated on admin
+ * mutations, so changes take effect on the next emit without a deploy.
+ *
+ * Returns the same wire-format as {@link deriveCareLevel}: the resolved
+ * care-level slug, or `null` when the ward name is missing/empty (a
+ * bed-less side of a transfer). An empty ward name short-circuits to
+ * `null` before any DB lookup so bed-less admissions never masquerade as a
+ * mapped/`general` tier.
+ */
+export async function resolveCareLevel(
+  orgId: number,
+  wardName?: string | null,
+): Promise<CareLevel | string | null> {
+  const text = (wardName ?? "").trim();
+  if (!text) return null;
+  try {
+    const mapped = await lookupCareLevelFromMappings(orgId, wardName);
+    if (mapped) return mapped;
+  } catch (e) {
+    // Mapping lookup failures must never block webhook emission. Fall
+    // through to the built-in categoriser and log for triage.
+    console.error(
+      "[domain-events] care-level mapping lookup failed:",
+      (e as Error).message,
+    );
+  }
+  return deriveCareLevel(wardName);
+}
+
 export function emitAdmissionTransferred(opts: {
   orgId: number;
   admission: {
@@ -708,8 +742,6 @@ export function emitAdmissionTransferred(opts: {
   const newBranch = opts.newBranchId == null ? null : Number(opts.newBranchId);
   const oldBed = opts.oldBedId == null ? null : Number(opts.oldBedId);
   const newBed = opts.newBedId == null ? null : Number(opts.newBedId);
-  const oldCareLevel = deriveCareLevel(opts.oldWardName);
-  const newCareLevel = deriveCareLevel(opts.newWardName);
   const transferredAt = opts.transferredAt
     ? new Date(opts.transferredAt).toISOString()
     : new Date().toISOString();
@@ -720,29 +752,45 @@ export function emitAdmissionTransferred(opts: {
   // different — same-branch bed swaps and bed-clearing transfers
   // (newBranchId == null) keep the original single-branch fan-out.
   const additionalBranchIds = deriveCrossBranchFanOut(oldBranch, newBranch);
-  fire({
-    orgId: opts.orgId,
-    eventType: "admission.transferred",
-    eventId: `admission.transferred:${a.id}:${transferredAt}`,
-    sourceBranchId: oldBranch,
-    additionalBranchIds,
-    payload: {
-      id: a.id,
-      patientId: a.patient_id ?? null,
-      doctorId: a.doctor_id ?? null,
-      caseId: a.case_id ?? null,
-      oldBedId: oldBed,
-      newBedId: newBed,
-      oldBranchId: oldBranch,
-      newBranchId: newBranch,
-      oldCareLevel,
-      newCareLevel,
-      careLevelChanged: oldCareLevel !== newCareLevel,
-      admittedAt: a.admission_date
-        ? new Date(a.admission_date).toISOString()
-        : null,
-      transferredAt,
-    },
+  // Care-level resolution consults the per-org admin-defined ward-name →
+  // care-level mapping table (async DB lookup, in-memory cached) before
+  // the built-in keyword fallback. Resolve both sides before the fan-out
+  // so the wire payload always carries the final levels. The overall emit
+  // remains fire-and-forget — callers do not await us.
+  void (async () => {
+    const [oldCareLevel, newCareLevel] = await Promise.all([
+      resolveCareLevel(opts.orgId, opts.oldWardName),
+      resolveCareLevel(opts.orgId, opts.newWardName),
+    ]);
+    fire({
+      orgId: opts.orgId,
+      eventType: "admission.transferred",
+      eventId: `admission.transferred:${a.id}:${transferredAt}`,
+      sourceBranchId: oldBranch,
+      additionalBranchIds,
+      payload: {
+        id: a.id,
+        patientId: a.patient_id ?? null,
+        doctorId: a.doctor_id ?? null,
+        caseId: a.case_id ?? null,
+        oldBedId: oldBed,
+        newBedId: newBed,
+        oldBranchId: oldBranch,
+        newBranchId: newBranch,
+        oldCareLevel,
+        newCareLevel,
+        careLevelChanged: oldCareLevel !== newCareLevel,
+        admittedAt: a.admission_date
+          ? new Date(a.admission_date).toISOString()
+          : null,
+        transferredAt,
+      },
+    });
+  })().catch((e) => {
+    console.error(
+      "[domain-events] emitAdmissionTransferred failed:",
+      (e as Error).message,
+    );
   });
 }
 

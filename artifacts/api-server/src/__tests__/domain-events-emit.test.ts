@@ -12,13 +12,28 @@ vi.mock("../services/public-api/cancellation-categories", () => ({
   lookupCancellationCategoryFromMappings: vi.fn(async () => null),
 }));
 
-import { emitEvent } from "../services/public-api/webhooks";
-const emitMock = emitEvent as unknown as ReturnType<typeof vi.fn>;
+// `emitAdmissionTransferred` consults the per-org admin-defined ward-name →
+// care-level mapping table (async DB lookup) before the built-in keyword
+// matcher. Default the mock to "no mapping" so the built-in fallback tests
+// stay deterministic and DB-free; individual tests override it to assert the
+// per-org override path.
+vi.mock("../services/public-api/ward-care-levels", () => ({
+  lookupCareLevelFromMappings: vi.fn(async () => null),
+}));
 
-// `emitBillingCancelled` runs an async IIFE before calling `emitEvent`,
-// because category resolution may consult the per-org mapping table.
-// Helper: yield enough microtasks for that IIFE to settle before assertions.
+import { emitEvent } from "../services/public-api/webhooks";
+import { lookupCareLevelFromMappings } from "../services/public-api/ward-care-levels";
+const emitMock = emitEvent as unknown as ReturnType<typeof vi.fn>;
+const careLevelLookupMock =
+  lookupCareLevelFromMappings as unknown as ReturnType<typeof vi.fn>;
+
+// `emitBillingCancelled` / `emitAdmissionTransferred` run an async IIFE
+// before calling `emitEvent`, because category / care-level resolution may
+// consult the per-org mapping table. Helper: yield enough microtasks for
+// that IIFE to settle before assertions.
 async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
@@ -809,7 +824,7 @@ describe("domain-event emits", () => {
       newBranchId: 5,
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.eventType).toBe("admission.transferred");
     expect(arg.eventId).toBe(
@@ -852,7 +867,7 @@ describe("domain-event emits", () => {
       newBranchId: 3,
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.sourceBranchId).toBe(3);
     expect(arg.additionalBranchIds).toBeNull();
@@ -868,7 +883,7 @@ describe("domain-event emits", () => {
       newBranchId: null,
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.eventType).toBe("admission.transferred");
     expect(arg.sourceBranchId).toBe(3);
@@ -903,7 +918,7 @@ describe("domain-event emits", () => {
       newBranchId: 5,
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.sourceBranchId).toBeNull();
     expect(arg.additionalBranchIds).toBeNull();
@@ -921,7 +936,7 @@ describe("domain-event emits", () => {
       newWardName: "General Ward A",
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload).toMatchObject({
       oldCareLevel: "icu",
@@ -942,7 +957,7 @@ describe("domain-event emits", () => {
       newWardName: "Medical ICU",
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload).toMatchObject({
       oldCareLevel: "general",
@@ -963,7 +978,7 @@ describe("domain-event emits", () => {
       newWardName: "Medical ICU",
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload).toMatchObject({
       oldCareLevel: "icu",
@@ -984,13 +999,96 @@ describe("domain-event emits", () => {
       newWardName: "Cardiac ICU",
       transferredAt: new Date("2026-04-24T14:20:00Z"),
     });
-    await Promise.resolve();
+    await flushMicrotasks();
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.payload).toMatchObject({
       oldCareLevel: null,
       newCareLevel: "icu",
       careLevelChanged: true,
     });
+  });
+
+  it("admission.transferred prefers a per-org ward mapping over the built-in matcher", async () => {
+    // A ward the built-in matcher would bucket as `general` ("Critical
+    // Care Unit") is mapped by the org admin to `icu`, while the new ward
+    // ("Step-Down Unit") maps to a custom `step_down` slug. The resolver
+    // must consult the per-org mapping table first.
+    careLevelLookupMock.mockImplementation(async (_orgId: number, ward?: string | null) => {
+      const t = (ward ?? "").toLowerCase();
+      if (t.includes("critical care")) return "icu";
+      if (t.includes("step-down")) return "step_down";
+      return null;
+    });
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 324, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "Critical Care Unit",
+      newWardName: "Step-Down Unit",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await flushMicrotasks();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "icu",
+      newCareLevel: "step_down",
+      careLevelChanged: true,
+    });
+    careLevelLookupMock.mockReset();
+    careLevelLookupMock.mockImplementation(async () => null);
+  });
+
+  it("admission.transferred falls back to the built-in matcher when no org mapping matches", async () => {
+    // Mapping lookup returns null (no match) → built-in keyword matcher
+    // still classifies the seeded ward names.
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 325, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "Cardiac ICU",
+      newWardName: "Post-Op Recovery",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await flushMicrotasks();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "icu",
+      newCareLevel: "recovery",
+      careLevelChanged: true,
+    });
+  });
+
+  it("admission.transferred never blocks emission when the mapping lookup throws", async () => {
+    // A DB hiccup in the mapping lookup must not stop the webhook. The
+    // resolver swallows the error and falls back to the built-in matcher.
+    careLevelLookupMock.mockImplementationOnce(async () => {
+      throw new Error("db down");
+    });
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 326, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "Medical ICU",
+      newWardName: "General Ward A",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await flushMicrotasks();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "icu",
+      newCareLevel: "general",
+    });
+    careLevelLookupMock.mockReset();
+    careLevelLookupMock.mockImplementation(async () => null);
   });
 });
 

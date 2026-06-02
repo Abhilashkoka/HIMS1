@@ -92,6 +92,7 @@ const RbacModule = lazy(() => import("@/pages/admin/RbacModule"));
 const WebhookSubscriptions = lazy(() => import("@/pages/admin/WebhookSubscriptions"));
 const WebhookSubscriptionDetail = lazy(() => import("@/pages/admin/WebhookSubscriptionDetail"));
 const CancellationMappings = lazy(() => import("@/pages/admin/CancellationMappings"));
+const WardCareLevelMappings = lazy(() => import("@/pages/admin/WardCareLevelMappings"));
 const BillsExplain = lazy(() => import("@/pages/admin/BillsExplain"));
 const SystemStatus = lazy(() => import("@/pages/admin/SystemStatus"));
 const PaymentGateways = lazy(() => import("@/pages/admin/PaymentGateways"));
@@ -298,6 +299,7 @@ function ProtectedRoutes() {
             <Route path="/admin/rbac/audit" component={RbacModule} />
             <Route path="/admin/webhooks" component={WebhookSubscriptions} />
             <Route path="/admin/webhooks/cancellation-mappings" component={CancellationMappings} />
+            <Route path="/admin/webhooks/ward-care-levels" component={WardCareLevelMappings} />
             <Route path="/admin/webhooks/bills-explain" component={BillsExplain} />
             <Route path="/admin/webhooks/:id" component={WebhookSubscriptionDetail} />
             <Route path="/admin/system" component={SystemStatus} />
