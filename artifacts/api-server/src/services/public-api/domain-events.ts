@@ -541,6 +541,14 @@ export function emitAdmissionCreated(opts: {
    * event then keeps its original single-branch fan-out.
    */
   originBranchId?: number | null;
+  /**
+   * Ward name of the admitting bed. Used to derive `careLevel` on the
+   * emitted payload via {@link deriveCareLevel}, consistent with the
+   * `oldCareLevel` / `newCareLevel` fields on `admission.transferred`.
+   * Pass `null` for bed-less admissions or when the ward name cannot be
+   * resolved — the payload will then carry `careLevel: null`.
+   */
+  wardName?: string | null;
 }): void {
   const a = opts.admission;
   const branch = a.branch_id == null ? null : Number(a.branch_id);
@@ -559,6 +567,7 @@ export function emitAdmissionCreated(opts: {
       caseId: a.case_id ?? null,
       bedId: a.bed_id ?? null,
       branchId: branch,
+      careLevel: deriveCareLevel(opts.wardName),
       admittedAt: a.admission_date
         ? new Date(a.admission_date).toISOString()
         : new Date().toISOString(),
@@ -590,6 +599,14 @@ export function emitAdmissionDischarged(opts: {
    * its original single-branch fan-out.
    */
   admittingBranchId?: number | null;
+  /**
+   * Ward name of the bed the patient occupied at discharge time. Used to
+   * derive `careLevel` on the emitted payload via {@link deriveCareLevel},
+   * consistent with the care-level fields on `admission.transferred`. Pass
+   * `null` for bed-less admissions or when the ward name cannot be resolved
+   * — the payload will then carry `careLevel: null`.
+   */
+  wardName?: string | null;
 }): void {
   const a = opts.admission;
   const branch = a.branch_id == null ? null : Number(a.branch_id);
@@ -608,6 +625,7 @@ export function emitAdmissionDischarged(opts: {
       caseId: a.case_id ?? null,
       bedId: a.bed_id ?? null,
       branchId: branch,
+      careLevel: deriveCareLevel(opts.wardName),
       admittedAt: a.admission_date
         ? new Date(a.admission_date).toISOString()
         : null,

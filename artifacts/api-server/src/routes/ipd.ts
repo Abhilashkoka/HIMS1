@@ -136,10 +136,14 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
   }
 
   // Branch scope check: if a bed is supplied, the user must be allowed to admit at that bed's branch.
+  // We also pull the ward name so the created emit can derive the care level
+  // for partners reconciling acuity on admission (consistent with the
+  // care-level fields on admission.transferred / admission.discharged).
   let admissionBranchId: number | null = null;
+  let admissionWardName: string | null = null;
   if (parsed.data.bedId != null) {
     const [target] = await db
-      .select({ branchId: wardsTable.branchId })
+      .select({ branchId: wardsTable.branchId, wardName: wardsTable.name })
       .from(bedsTable)
       .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
       .where(eq(bedsTable.id, parsed.data.bedId));
@@ -149,6 +153,7 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
     }
     if (!assertBranchAllowed(req, res, target.branchId)) return;
     admissionBranchId = target.branchId ?? null;
+    admissionWardName = target.wardName ?? null;
   } else {
     // Branch-scoped users (non-admins) cannot create bed-less admissions:
     // without a bed there is no branch attribution and they would lose
@@ -199,6 +204,7 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
       branch_id: admissionBranchId,
       admission_date: admission.admissionDate,
     },
+    wardName: admissionWardName,
   });
 
   res.status(201).json(admission);
@@ -379,6 +385,7 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
         admission_date: admission.admissionDate,
         discharge_date: admission.dischargeDate,
       },
+      wardName: existingAdm.wardName ?? null,
     });
   }
 

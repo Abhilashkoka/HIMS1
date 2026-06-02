@@ -500,9 +500,17 @@ reach org-wide subscribers.
   "caseId": 7720,
   "bedId": 88,
   "branchId": 3,
+  "careLevel": "icu",
   "admittedAt": "2026-04-23T09:00:00.000Z"
 }
 ```
+
+`careLevel` is the acuity tier of the admitting bed's ward, derived
+the same way as `oldCareLevel` / `newCareLevel` on
+`admission.transferred` (see that event for the full vocabulary and
+keyword-matching table). It lets partners reconcile acuity at
+admission (e.g. "patient just admitted into ICU") without looking up
+the bed → ward themselves. Bed-less admissions emit `careLevel: null`.
 
 ### `admission.discharged`  *(branch)*
 
@@ -518,10 +526,19 @@ discharge attempts (e.g. blocked by unpaid balance) do not emit.
   "caseId": 7720,
   "bedId": 88,
   "branchId": 3,
+  "careLevel": "general",
   "admittedAt": "2026-04-23T09:00:00.000Z",
   "dischargedAt": "2026-04-26T11:30:00.000Z"
 }
 ```
+
+`careLevel` is the acuity tier of the bed the patient occupied at
+discharge time, derived the same way as the care-level fields on
+`admission.transferred` (see that event for the full vocabulary and
+keyword-matching table). It lets partners record the acuity the
+patient was discharged from (e.g. "patient was in ICU at discharge")
+without looking up the bed → ward themselves. Admissions with no bed
+at discharge emit `careLevel: null`.
 
 ### `admission.transferred`  *(branch)*
 

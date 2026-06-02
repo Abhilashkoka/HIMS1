@@ -673,6 +673,7 @@ describe("domain-event emits", () => {
         branch_id: 3,
         admission_date: new Date("2026-04-23T09:00:00Z"),
       },
+      wardName: "Medical ICU",
     });
     await Promise.resolve();
     const arg = emitMock.mock.calls[0]![0]!;
@@ -686,8 +687,29 @@ describe("domain-event emits", () => {
       caseId: 7720,
       bedId: 88,
       branchId: 3,
+      careLevel: "icu",
       admittedAt: "2026-04-23T09:00:00.000Z",
     });
+  });
+
+  it("emits admission.created with careLevel null for bed-less admissions", async () => {
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: {
+        id: 313,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7721,
+        bed_id: null,
+        branch_id: null,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.created");
+    expect(arg.payload.bedId).toBeNull();
+    expect(arg.payload.careLevel).toBeNull();
   });
 
   it("emits admission.discharged with admit and discharge timestamps", async () => {
@@ -703,6 +725,7 @@ describe("domain-event emits", () => {
         admission_date: new Date("2026-04-23T09:00:00Z"),
         discharge_date: new Date("2026-04-26T11:30:00Z"),
       },
+      wardName: "General Ward A",
     });
     await Promise.resolve();
     const arg = emitMock.mock.calls[0]![0]!;
@@ -713,6 +736,7 @@ describe("domain-event emits", () => {
       id: 312,
       patientId: 42,
       branchId: 3,
+      careLevel: "general",
       admittedAt: "2026-04-23T09:00:00.000Z",
       dischargedAt: "2026-04-26T11:30:00.000Z",
     });
@@ -806,6 +830,26 @@ describe("domain-event emits", () => {
     expect(emitMock).toHaveBeenCalledTimes(2);
     expect(emitMock.mock.calls[0]![0]!.additionalBranchIds).toBeNull();
     expect(emitMock.mock.calls[1]![0]!.additionalBranchIds).toBeNull();
+  });
+
+  it("emits admission.discharged with careLevel null when ward name is absent", async () => {
+    emitAdmissionDischarged({
+      orgId: 7,
+      admission: {
+        id: 314,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7722,
+        bed_id: null,
+        branch_id: 3,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+        discharge_date: new Date("2026-04-26T11:30:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.discharged");
+    expect(arg.payload.careLevel).toBeNull();
   });
 
   it("emits admission.transferred with old/new bed and branch ids; cross-branch transfer fans out to dest branch too", async () => {
