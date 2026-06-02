@@ -3435,6 +3435,10 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
     }
 
     const format = req.query.format ? String(req.query.format).toLowerCase() : "json";
+    // Optional grouping for the PDF summary: subtotal per supplier or approver.
+    const groupByRaw = req.query.group_by ? String(req.query.group_by).toLowerCase() : "none";
+    const groupBy: "supplier" | "approver" | "none" =
+      groupByRaw === "supplier" || groupByRaw === "approver" ? groupByRaw : "none";
     // Registry of every column finance can include in the consolidated export.
     // Order here defines the canonical default ordering. `csv` returns a string
     // cell; `xlsx` returns a typed value (number/Date/string) so Excel keeps
@@ -3591,6 +3595,11 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       doc.font("Helvetica").fontSize(9).text(
         `Overrides: ${totals.count}    Total Breach: ${fmtMoney(totals.total_breach)}    Invoice Value: ${fmtMoney(totals.total_invoice_amount)}`,
       );
+      if (groupBy !== "none") {
+        doc.font("Helvetica").fontSize(9).text(
+          `Grouped by: ${groupBy === "supplier" ? "Supplier" : "Approver"} (subtotals per group, sorted by total breach)`,
+        );
+      }
       doc.moveDown(0.5);
 
       const headers = [
@@ -3656,26 +3665,69 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
         curY += needed;
       };
 
+      const renderDataRow = (row: any) => {
+        drawRow([
+          row.system_reference || "",
+          row.invoice_number || "",
+          row.supplier_code || "",
+          row.supplier_name || "",
+          row.branch_name || (row.branch_id ? `#${row.branch_id}` : ""),
+          fmtDate(row.invoice_date),
+          fmtMoney(row.total_amount),
+          fmtMoney(row.breach_value),
+          row.match_status || "",
+          row.override_by_name || (row.override_by ? `User #${row.override_by}` : ""),
+          fmtDateTime(row.override_at),
+          row.override_reason || "",
+        ]);
+      };
+
+      // Render a subtotal row for a group: label in the Supplier column,
+      // invoice value + breach value right-aligned under their columns.
+      const renderSubtotalRow = (label: string, count: number, invoiceTotal: number, breachTotal: number) => {
+        drawRow([
+          "",
+          "",
+          "",
+          `${label} (${count} override${count === 1 ? "" : "s"})`,
+          "",
+          "Subtotal",
+          fmtMoney(invoiceTotal),
+          fmtMoney(breachTotal),
+          "",
+          "",
+          "",
+          "",
+        ], { bold: true, fill: "#eef2ff" });
+      };
+
       drawRow(headers, { bold: true, fill: "#f3f4f6" });
       if (rows.length === 0) {
         doc.font("Helvetica-Oblique").fontSize(9).fillColor("#666").text("No overrides match the selected filters.", startX, curY + 6);
         doc.fillColor("#000");
+      } else if (groupBy === "none") {
+        for (const row of rows) renderDataRow(row);
       } else {
+        // Build ordered groups (sorted by total breach descending). Rows with
+        // no approver fall into a trailing "Unassigned" group.
+        const keyOf = (r: any) => (groupBy === "supplier" ? r.supplier_id : r.override_by);
+        const labelOf = (r: any) =>
+          groupBy === "supplier"
+            ? (r.supplier_name || `Supplier #${r.supplier_id}`)
+            : (r.override_by_name || (r.override_by != null ? `User #${r.override_by}` : "Unassigned"));
+        const groups = new Map<string, { label: string; rows: any[]; invoiceTotal: number; breachTotal: number }>();
         for (const row of rows) {
-          drawRow([
-            row.system_reference || "",
-            row.invoice_number || "",
-            row.supplier_code || "",
-            row.supplier_name || "",
-            row.branch_name || (row.branch_id ? `#${row.branch_id}` : ""),
-            fmtDate(row.invoice_date),
-            fmtMoney(row.total_amount),
-            fmtMoney(row.breach_value),
-            row.match_status || "",
-            row.override_by_name || (row.override_by ? `User #${row.override_by}` : ""),
-            fmtDateTime(row.override_at),
-            row.override_reason || "",
-          ]);
+          const k = String(keyOf(row) ?? "__none__");
+          let g = groups.get(k);
+          if (!g) { g = { label: labelOf(row), rows: [], invoiceTotal: 0, breachTotal: 0 }; groups.set(k, g); }
+          g.rows.push(row);
+          g.invoiceTotal += Number(row.total_amount || 0);
+          g.breachTotal += row.breach_value || 0;
+        }
+        const ordered = Array.from(groups.values()).sort((a, b) => b.breachTotal - a.breachTotal);
+        for (const g of ordered) {
+          for (const row of g.rows) renderDataRow(row);
+          renderSubtotalRow(g.label, g.rows.length, g.invoiceTotal, g.breachTotal);
         }
       }
 

@@ -1680,6 +1680,7 @@ function OverrideHistoryTab() {
   const { accessToken } = useAuth();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [pdfGroupBy, setPdfGroupBy] = useState<"none" | "supplier" | "approver">("none");
   const { data: approvers } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/approvers");
   const { data: branches } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/branches");
   const supplierOptions = useMemo(
@@ -1708,6 +1709,7 @@ function OverrideHistoryTab() {
     try {
       const expQs = new URLSearchParams(qs);
       expQs.set("format", format);
+      if (format === "pdf" && pdfGroupBy !== "none") expQs.set("group_by", pdfGroupBy);
       const resp = await authFetch(`${API}/api/finance/reports/override-history?${expQs.toString()}`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -1802,6 +1804,19 @@ function OverrideHistoryTab() {
           className="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded disabled:opacity-50">
           {exporting ? "Exporting…" : "Export Excel"}
         </button>
+        <div>
+          <label className="block text-xs text-gray-500" htmlFor="override-history-pdf-group-by">PDF group by</label>
+          <select
+            id="override-history-pdf-group-by"
+            data-testid="override-history-pdf-group-by"
+            value={pdfGroupBy}
+            onChange={(e) => setPdfGroupBy(e.target.value as "none" | "supplier" | "approver")}
+            className="border rounded px-2 py-1 text-sm">
+            <option value="none">No grouping</option>
+            <option value="supplier">Supplier</option>
+            <option value="approver">Approver</option>
+          </select>
+        </div>
         <button
           onClick={() => exportFile("pdf")}
           disabled={exporting || loading}
