@@ -527,7 +527,7 @@ export default function WebhookSubscriptionDetail() {
             >
               {(auditQuery.error as Error).message}
             </p>
-          ) : (auditQuery.data?.rows.length ?? 0) === 0 ? (
+          ) : (auditQuery.data?.rows?.length ?? 0) === 0 ? (
             <p
               className="text-xs text-muted-foreground"
               data-testid="text-subscription-history-empty"
