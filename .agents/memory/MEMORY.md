@@ -5,3 +5,4 @@
 - [Per-org override email threshold](digest-threshold-per-org.md) — high-value finance override email threshold is per-org (parallel table) with singleton fallback; global digest fields stay on the singleton.
 - [Override digest recipient lists](override-digest-recipients.md) — admin-managed global+per-branch override-email recipients; bypass per-user opt-out, weekly path skips excluded list but immediate path applies it.
 - [Webhook delivery-body purger NULLs, never deletes](webhook-body-purger-nulls.md) — purgeOldDeliveryBodies only NULLs response_body/headers; parent rows + child attempt rows stay, so FK CASCADE never fires.
+- [Emit helper eventId override drift](emit-helper-eventid-override.md) — emitBillingCancelled's async inner closure can ignore opts.eventId; verify the actual fire() call honors overrides, not just the param/doc.

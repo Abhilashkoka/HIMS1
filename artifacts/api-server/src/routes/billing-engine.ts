@@ -3000,6 +3000,94 @@ router.post("/billing/ot/cancel", requireAuth, async (req: Request, res: Respons
       `).catch(() => {});
     }
 
+    // ── Partner webhooks ──────────────────────────────────────────────
+    // Unlike the OPD/pharmacy/IPD bill cancel and receipt cancel flows,
+    // this OT slot cancel previously fired no webhook, so connected
+    // billing/CRM systems went out-of-sync the moment an OT booking was
+    // cancelled. Emit a `billing.cancelled`-style event for the cancelled
+    // OT request, plus a `billing.refunded`-style event when an advance
+    // refund is generated. The route already returns 400 for an
+    // already-cancelled request, so a re-cancel attempt never reaches here
+    // — guaranteeing exactly one delivery per event per real cancel.
+    // Event ids are namespaced (`...:ot-advance:<id>`) so they cannot
+    // collide with patient_bills / payment_receipts ids (task-803).
+    const cancelReason = cancellationReason || 'Cancelled by user';
+    const otOrgId = Number(req.user?.orgId ?? request.org_id ?? 0);
+    const otBranchId =
+      request.branch_id != null
+        ? Number(request.branch_id)
+        : (req.user?.branchId ?? null);
+
+    // Resolve the canceller's display name + role so partner consumers
+    // don't have to translate the user id themselves (mirrors the bill
+    // cancel flow).
+    let cancelledByName: string | null = null;
+    let cancelledByRole: string | null = null;
+    if (req.user?.userId) {
+      try {
+        const u = await db.execute(sql`
+          SELECT full_name, role FROM auth_users WHERE id = ${req.user.userId} LIMIT 1
+        `);
+        const row = u.rows[0] as any;
+        if (row) {
+          cancelledByName = row.full_name ?? null;
+          cancelledByRole = row.role ?? null;
+        }
+      } catch (e: any) {
+        console.error("[billing.ot-cancel] user lookup failed:", e?.message || e);
+      }
+    }
+
+    emitBillingCancelled({
+      orgId: otOrgId,
+      eventId: `billing.cancelled:ot-advance:${request.id}`,
+      bill: {
+        id: Number(request.id),
+        bill_number: request.advance_receipt_number ?? null,
+        patient_id: request.patient_id ?? null,
+        bill_type: 'ot_advance',
+        branch_id: otBranchId,
+        net_amount: request.estimated_procedure_cost ?? null,
+        amount_paid: request.advance_received ?? null,
+        balance_due: null,
+        payment_status: 'cancelled',
+      },
+      reason: cancelReason,
+      cancelledBy: req.user?.userId ?? null,
+      cancelledByName,
+      cancelledByRole,
+    });
+
+    // Only fire a refund event when an advance refund is actually
+    // generated (i.e. an advance had been received and the policy yields a
+    // positive refund). `emitBillingRefunded` itself no-ops on a
+    // non-positive amount, but we gate explicitly for clarity.
+    if (refundAmount > 0) {
+      emitBillingRefunded({
+        orgId: otOrgId,
+        eventId: `billing.refunded:ot-advance:${request.id}`,
+        bill: {
+          id: Number(request.id),
+          bill_number: request.advance_receipt_number ?? null,
+          patient_id: request.patient_id ?? null,
+          bill_type: 'ot_advance',
+          branch_id: otBranchId,
+          net_amount: request.estimated_procedure_cost ?? null,
+        },
+        originalReceipt: {
+          id: Number(request.id),
+          receipt_number: request.advance_receipt_number ?? null,
+          payment_mode: null,
+          amount: refundAmount,
+          card_last_4: null,
+        },
+        reason: cancelReason,
+        amountPaidAfter: String(Math.max(0, advanceReceived - refundAmount)),
+        balanceDueAfter: "0",
+        paymentStatusAfter: "refunded",
+      });
+    }
+
     res.json({
       success: true,
       refundAmount,

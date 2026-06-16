@@ -245,6 +245,16 @@ export function emitBillingRefunded(opts: {
   balanceDueAfter: string | number;
   paymentStatusAfter: string;
   refundedAt?: string | Date | null;
+  /**
+   * Override the deduplication event id. Defaults to
+   * `billing.refunded:${originalReceipt.id}`, which is keyed off the
+   * `payment_receipts` id-space. Sources that are NOT payment_receipts
+   * rows (e.g. the OT advance cancel/refund flow, which keys off
+   * `ot_advance_requests`) must pass a namespaced id so their event ids
+   * cannot collide with a real receipt refund that happens to share the
+   * same numeric id (task-803).
+   */
+  eventId?: string;
 }): void {
   const r = opts.originalReceipt;
   const amount = r.amount == null ? 0 : Math.abs(Number(r.amount));
@@ -254,7 +264,7 @@ export function emitBillingRefunded(opts: {
   fire({
     orgId: opts.orgId,
     eventType: "billing.refunded",
-    eventId: `billing.refunded:${r.id}`,
+    eventId: opts.eventId ?? `billing.refunded:${r.id}`,
     sourceBranchId: branch,
     payload: {
       originalReceiptId: r.id,
@@ -369,6 +379,15 @@ export function emitBillingCancelled(opts: {
   cancellationCategory?: CancellationCategory | null;
   cancelledAt?: string | Date | null;
   wasAlreadyCancelled?: boolean;
+  /**
+   * Override the deduplication event id. Defaults to
+   * `billing.cancelled:${bill.id}`, which is keyed off the `patient_bills`
+   * id-space. Sources that are NOT patient_bills rows (e.g. the OT advance
+   * cancel flow, which keys off `ot_advance_requests`) must pass a
+   * namespaced id so their event ids cannot collide with a real bill
+   * cancellation that happens to share the same numeric id (task-803).
+   */
+  eventId?: string;
 }): void {
   if (opts.wasAlreadyCancelled) return;
   const b = opts.bill;
@@ -384,7 +403,7 @@ export function emitBillingCancelled(opts: {
     fire({
       orgId: opts.orgId,
       eventType: "billing.cancelled",
-      eventId: `billing.cancelled:${b.id}`,
+      eventId: opts.eventId ?? `billing.cancelled:${b.id}`,
       sourceBranchId: branch,
       payload: {
         id: b.id,
