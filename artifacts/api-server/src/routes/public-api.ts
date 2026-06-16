@@ -45,7 +45,7 @@ import {
   undoDeleteSubscription,
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
-  getSubscription, listDeliveriesForSubscription, streamDeliveriesForSubscription,
+  getSubscription, listDeliveriesForSubscription, countDeliveriesForSubscription, streamDeliveriesForSubscription,
   redeliverDelivery, replayDelivery,
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   ALLOWED_DELIVERY_DATE_FIELDS,
@@ -2623,6 +2623,61 @@ router.get(
     );
     const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
     res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
+  }
+);
+
+// Cheap COUNT(*) of the deliveries matching the current
+// status / eventType / since / until (with the `dateField` toggle)
+// filter — same RBAC, same filter shape, same branch scoping as the
+// JSON / CSV deliveries routes. Powers the "(~N matching rows)" hint
+// next to the Download CSV button so admins know whether their filter
+// will export 12 rows or 120,000 before kicking off the download.
+router.get(
+  "/public-api/webhooks/:id/deliveries/count",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    // Verify scope first so an out-of-scope subscription gets the same
+    // 404 as the JSON / CSV endpoints rather than leaking a count.
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    const eventType = typeof req.query.eventType === "string" ? req.query.eventType : undefined;
+    const since = typeof req.query.since === "string" ? req.query.since : undefined;
+    const until = typeof req.query.until === "string" ? req.query.until : undefined;
+    // Same `dateField=created_at|effective` toggle / validation as the
+    // JSON list + CSV endpoints so the count reflects exactly the same
+    // window the export will stream.
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim().toLowerCase()
+      : "";
+    if (dateFieldRaw !== "" &&
+        !ALLOWED_DELIVERY_DATE_FIELDS.includes(
+          dateFieldRaw as typeof ALLOWED_DELIVERY_DATE_FIELDS[number],
+        )) {
+      res.status(400).json({
+        error: `invalid 'dateField'; expected one of: ${ALLOWED_DELIVERY_DATE_FIELDS.join(", ")}`,
+        allowed: ALLOWED_DELIVERY_DATE_FIELDS,
+      });
+      return;
+    }
+    const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
+
+    const count = await countDeliveriesForSubscription(
+      orgIdOf(req), subId,
+      {
+        ...(status !== undefined ? { status } : {}),
+        ...(eventType !== undefined ? { eventType } : {}),
+        ...(since !== undefined ? { since } : {}),
+        ...(until !== undefined ? { until } : {}),
+        ...(dateField !== undefined ? { dateField } : {}),
+      },
+    );
+    res.json({ count });
   }
 );
 

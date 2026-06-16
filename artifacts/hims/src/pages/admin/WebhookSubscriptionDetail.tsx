@@ -15,7 +15,7 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal, ArrowUpDown, ArrowUp, ArrowDown, AlertTriangle } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -140,6 +140,9 @@ interface SubscriptionAuditRow {
 
 const STATUS_OPTIONS = ["pending", "retry", "failed", "delivered"] as const;
 const PAGE_SIZE = 50;
+// Above this many matching rows, the Download CSV button warns the
+// admin (icon + tooltip) that the export may take a while to stream.
+const LARGE_EXPORT_THRESHOLD = 50_000;
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return authFetch(`${API}${url}`, init).then(async (r) => {
@@ -289,6 +292,20 @@ export default function WebhookSubscriptionDetail() {
     refetchInterval: cursor == null ? 5_000 : false,
     placeholderData: keepPreviousData,
   });
+
+  // Cheap COUNT(*) of the rows the Download CSV button would export,
+  // sharing the exact filterParams so it tracks status / event type /
+  // date-range changes. Lets admins see "(~1,247 rows)" before
+  // committing to a potentially multi-minute export.
+  const countQuery = useQuery<{ count: number }>({
+    queryKey: ["public-api-webhook-deliveries-count", subId, filterParams],
+    queryFn: () => jsonFetch<{ count: number }>(
+      `/public-api/webhooks/${subId}/deliveries/count${filterParams ? `?${filterParams}` : ""}`,
+    ),
+    enabled: Number.isInteger(subId) && subId > 0,
+    placeholderData: keepPreviousData,
+  });
+  const matchingCount = countQuery.data?.count;
 
   const branchesQuery = useQuery<Branch[]>({
     queryKey: ["admin-branches"],
@@ -729,14 +746,28 @@ export default function WebhookSubscriptionDetail() {
                 onClick={downloadCsv}
                 disabled={downloadingCsv}
                 title={
-                  hasActiveFilters
-                    ? "Export the currently-filtered deliveries as CSV"
-                    : "Export every delivery for this subscription as CSV"
+                  matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD
+                    ? `This export has ~${matchingCount.toLocaleString()} rows and may take a while to download.`
+                    : hasActiveFilters
+                      ? "Export the currently-filtered deliveries as CSV"
+                      : "Export every delivery for this subscription as CSV"
                 }
                 data-testid="button-download-deliveries-csv"
               >
                 <Download className="h-4 w-4 mr-1" />
-                {downloadingCsv ? "Downloading…" : "Download CSV"}
+                {downloadingCsv
+                  ? "Downloading…"
+                  : matchingCount != null
+                    ? `Download CSV (~${matchingCount.toLocaleString()} ${matchingCount === 1 ? "row" : "rows"})`
+                    : "Download CSV"}
+                {matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD ? (
+                  <span
+                    className="ml-1 inline-flex items-center text-amber-600"
+                    data-testid="text-large-export-warning"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  </span>
+                ) : null}
               </Button>
             </div>
           </div>

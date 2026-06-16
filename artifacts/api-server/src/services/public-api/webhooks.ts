@@ -1619,6 +1619,57 @@ export async function listDeliveriesForSubscription(
 }
 
 /**
+ * Cheap COUNT(*) companion to `listDeliveriesForSubscription` /
+ * `streamDeliveriesForSubscription`. Reuses the exact same
+ * status / eventType / since / until (with the `dateField` toggle)
+ * filter clauses so the admin panel can show "(~N matching rows)"
+ * next to the Download CSV button before committing to a potentially
+ * multi-minute export.
+ *
+ * Pagination/sort options (limit, cursor, offset, sort) are
+ * deliberately ignored — the count reflects the entire filtered set,
+ * the same population the CSV export streams. Like the list/stream
+ * functions, this only enforces the org_id boundary in SQL; the
+ * caller MUST first verify branch scope via `getSubscription`.
+ */
+export async function countDeliveriesForSubscription(
+  orgId: number,
+  subscriptionId: number,
+  opts: Pick<ListDeliveriesOptions, "status" | "eventType" | "since" | "until" | "dateField"> = {},
+): Promise<number> {
+  await bootstrapWebhooks();
+
+  const statusRaw = typeof opts.status === "string" ? opts.status.trim().toLowerCase() : "";
+  const statusClause = ALLOWED_DELIVERY_STATUSES.has(statusRaw)
+    ? sql`AND status = ${statusRaw}`
+    : sql``;
+
+  const eventQ = typeof opts.eventType === "string" ? opts.eventType.trim() : "";
+  const eventClause = eventQ
+    ? sql`AND event_type ILIKE ${"%" + eventQ + "%"}`
+    : sql``;
+
+  const since = parseIsoOrNull(opts.since);
+  const until = parseIsoOrNull(opts.until);
+  const dateCol = resolveDeliveryDateColumn(opts.dateField);
+  const sinceClause = since ? sql`AND ${dateCol} >= ${since.toISOString()}::timestamptz` : sql``;
+  const untilClause = until ? sql`AND ${dateCol} <= ${until.toISOString()}::timestamptz` : sql``;
+
+  const res = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS count
+    FROM webhook_deliveries
+    WHERE subscription_id = ${subscriptionId}
+      AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
+      ${statusClause}
+      ${eventClause}
+      ${sinceClause}
+      ${untilClause}
+  `);
+  const raw = (res as unknown as { rows: Array<{ count: number | string | null }> }).rows[0]?.count;
+  return Number(raw ?? 0);
+}
+
+/**
  * Streaming companion to `listDeliveriesForSubscription` for the
  * "Download CSV" button on /admin/webhooks/:id (Task #186). Yields
  * deliveries in batches (newest-first) so a multi-thousand-row export
