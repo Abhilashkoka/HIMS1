@@ -284,6 +284,107 @@ interface DeliveryDetail {
   } | null;
 }
 
+// Turn a delivery detail record into a single-entry HAR 1.2 document.
+// Partner engineers can drop the resulting file straight into Chrome
+// DevTools, Postman or Insomnia to replay the exact request HIMS sent.
+// We prefer the captured latestAttempt bytes (the partner's actual
+// view) and fall back to the synthesised top-level fields for legacy
+// rows that pre-date per-attempt capture.
+function buildDeliveryHar(d: DeliveryDetail): unknown {
+  const attempt = d.latestAttempt ?? null;
+  const reqHeaders: Record<string, string> =
+    attempt?.request_headers ?? d.requestHeaders ?? {};
+  const reqBody: string =
+    (attempt ? attempt.request_body : d.requestBody) ?? "";
+  const resStatus: number =
+    (attempt ? attempt.response_code : d.row.response_code) ?? 0;
+  const resHeaders: Record<string, string> =
+    (attempt ? attempt.response_headers : d.row.response_headers) ?? {};
+  const resBody: string =
+    (attempt ? attempt.response_body : d.row.response_body) ?? "";
+
+  const toHeaderArray = (h: Record<string, string>) =>
+    Object.entries(h).map(([name, value]) => ({ name, value: String(value) }));
+
+  const headerMime = (h: Record<string, string>, fallback: string) => {
+    const key = Object.keys(h).find((k) => k.toLowerCase() === "content-type");
+    return (key ? h[key] : undefined) ?? fallback;
+  };
+
+  // Query string params, parsed from the URL when it is absolute.
+  let queryString: { name: string; value: string }[] = [];
+  try {
+    const parsed = new URL(d.row.url);
+    queryString = Array.from(parsed.searchParams.entries()).map(([name, value]) => ({ name, value }));
+  } catch {
+    queryString = [];
+  }
+
+  // Best-effort wall-clock timing from queued -> delivered. HAR wants
+  // non-negative milliseconds; -1 means "not available".
+  const startMs = d.row.created_at ? Date.parse(d.row.created_at) : NaN;
+  const endMs = d.row.delivered_at ? Date.parse(d.row.delivered_at) : NaN;
+  const waitMs =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+      ? endMs - startMs
+      : -1;
+  const totalTime = waitMs >= 0 ? waitMs : -1;
+  const startedDateTime = Number.isFinite(startMs)
+    ? new Date(startMs).toISOString()
+    : new Date().toISOString();
+
+  const reqBodySize = new TextEncoder().encode(reqBody).length;
+  const resBodySize = new TextEncoder().encode(resBody).length;
+
+  return {
+    log: {
+      version: "1.2",
+      creator: { name: "HIMS Webhook Console", version: "1.0" },
+      entries: [
+        {
+          startedDateTime,
+          time: totalTime,
+          request: {
+            method: "POST",
+            url: d.row.url,
+            httpVersion: "HTTP/1.1",
+            cookies: [],
+            headers: toHeaderArray(reqHeaders),
+            queryString,
+            postData: {
+              mimeType: headerMime(reqHeaders, "application/json"),
+              text: reqBody,
+            },
+            headersSize: -1,
+            bodySize: reqBodySize,
+          },
+          response: {
+            status: resStatus,
+            statusText: "",
+            httpVersion: "HTTP/1.1",
+            cookies: [],
+            headers: toHeaderArray(resHeaders),
+            content: {
+              size: resBodySize,
+              mimeType: headerMime(resHeaders, "text/plain"),
+              text: resBody,
+            },
+            redirectURL: "",
+            headersSize: -1,
+            bodySize: resBodySize,
+          },
+          cache: {},
+          timings: {
+            send: 0,
+            wait: waitMs >= 0 ? waitMs : 0,
+            receive: 0,
+          },
+        },
+      ],
+    },
+  };
+}
+
 interface DeliveryAuditRow {
   id: number;
   action: string;
@@ -22870,6 +22971,34 @@ export default function WebhookSubscriptions() {
                 }}
               >
                 <Download className="h-4 w-4 mr-2" /> Download JSON
+              </Button>
+            ) : null}
+            {detailQuery.data ? (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="button-download-delivery-har"
+                title="Download a HAR 1.2 file you can import straight into Chrome DevTools, Postman or Insomnia to reproduce the partner-facing request."
+                onClick={() => {
+                  const d = detailQuery.data!;
+                  try {
+                    const har = buildDeliveryHar(d);
+                    const fileBlob = new Blob([JSON.stringify(har, null, 2)], { type: "application/json" });
+                    const url = URL.createObjectURL(fileBlob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `webhook-delivery-${d.row.id}.har`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 0);
+                    toast({ title: "Download started", description: `webhook-delivery-${d.row.id}.har` });
+                  } catch (e) {
+                    toast({ title: "Download failed", description: e instanceof Error ? e.message : "Unable to download.", variant: "destructive" });
+                  }
+                }}
+              >
+                <Download className="h-4 w-4 mr-2" /> Download HAR
               </Button>
             ) : null}
             {detailQuery.data?.replayable ? (
