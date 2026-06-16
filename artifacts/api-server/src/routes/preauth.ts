@@ -154,8 +154,8 @@ router.get("/preauth/dashboard", requireRbac("billing","billing_tpa",null,"view"
       FROM preauth_requests
       ${branchClause}
     `);
-    res.json(result.rows[0] || {});
-  } catch (e: any) { handleError(res, e); }
+    return res.json(result.rows[0] || {});
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -199,8 +199,8 @@ router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view")
     if (conds.length) { parts.push(sql`WHERE`); parts.push(sql.join(conds, sql` AND `)); }
     parts.push(sql`ORDER BY pr.created_at DESC`);
     const result = await db.execute(sql.join(parts, sql` `));
-    res.json(result.rows);
-  } catch (e: any) { handleError(res, e); }
+    return res.json(result.rows);
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -230,8 +230,8 @@ router.get("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"vi
         return res.status(403).json({ error: "Access denied: not your patient" });
       }
     }
-    res.json(result.rows[0]);
-  } catch (e: any) { handleError(res, e); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.post("/preauth/requests", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -280,8 +280,8 @@ router.post("/preauth/requests", requireRbac("billing","billing_tpa",null,"creat
     if (result.rows[0]) {
       await logAuditTrail(req, { entityType: "preauth", entityId: (result.rows[0] as any).id, action: "create" });
     }
-    res.json({ message: "Pre-auth request created", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Pre-auth request created", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.patch("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -322,8 +322,8 @@ router.patch("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"
         }
       }
     }
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -366,8 +366,8 @@ router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",
 
     const result = await db.execute(sql`UPDATE preauth_requests SET ${sql.join(updates, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
     await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: currentStatus, newValue: status });
-    res.json({ message: "Status updated", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Status updated", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/approvals/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -402,8 +402,8 @@ router.post("/preauth/approvals", requireRbac("billing","billing_tpa",null,"crea
       await logAuditTrail(req, { entityType: "preauth_approval", entityId: (result.rows[0] as any).id, action: "create", metadata: { preauthId: b.preauth_id, approvedAmount: b.approved_amount } });
       await logAuditTrail(req, { entityType: "preauth", entityId: b.preauth_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: newStatus });
     }
-    res.json({ message: "Approval recorded", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Approval recorded", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -431,8 +431,8 @@ router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null
       WHERE pq.status = 'pending' ${branchClause}
       ORDER BY pq.query_date DESC
     `);
-    res.json(result.rows);
-  } catch (e: any) { handleError(res, e); }
+    return res.json(result.rows);
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/queries/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -458,8 +458,8 @@ router.post("/preauth/queries", requireRbac("billing","billing_tpa",null,"create
     const currentLog = (existing.rows[0] as any)?.status_log || [];
     const newLog = [...currentLog, { status: "query_raised", timestamp: new Date().toISOString(), user: b.created_by || "system", notes: "TPA query received" }];
     await db.execute(sql`UPDATE preauth_requests SET status = 'query_raised', status_log = ${JSON.stringify(newLog)}, updated_at = NOW() WHERE id = ${b.preauth_id}`);
-    res.json({ message: "Query recorded", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Query recorded", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -488,8 +488,8 @@ router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa"
         await db.execute(sql`UPDATE preauth_requests SET status = 'submitted', status_log = ${JSON.stringify(newLog)}, updated_at = NOW() WHERE id = ${preauthId}`);
       }
     }
-    res.json({ message: "Response submitted", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Response submitted", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/documents/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -524,8 +524,8 @@ router.post("/preauth/documents", requireRbac("billing","billing_tpa",null,"crea
       await db.execute(sql`UPDATE preauth_documents SET replaced_by_doc_id = ${(result.rows[0] as any).id} WHERE id = ${Number(b.replace_doc_id)}`);
     }
 
-    res.json({ message: "Document uploaded", data: result.rows[0] });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Document uploaded", data: result.rows[0] });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -571,8 +571,8 @@ router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing
     await db.execute(sql`UPDATE preauth_requests SET status = 'submitted', submitted_at = NOW(), submitted_by = ${req.body.user || 'system'}, submission_mode = 'email', status_log = ${JSON.stringify(newLog)}, tat_deadline = ${new Date(Date.now() + (pa.admission_type === 'emergency' ? 2 : 6) * 60 * 60 * 1000).toISOString()}, updated_at = NOW() WHERE id = ${Number(id)}`);
     await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "submitted", metadata: { submissionMode: "email" } });
 
-    res.json({ message: "Email composed", email: emailData });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Email composed", email: emailData });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.post("/preauth/requests/:id/submit-portal", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -595,8 +595,8 @@ router.post("/preauth/requests/:id/submit-portal", requireRbac("billing","billin
     await db.execute(sql`UPDATE preauth_requests SET status = 'submitted', submitted_at = NOW(), submitted_by = ${req.body.user || 'system'}, submission_mode = 'online_portal', status_log = ${JSON.stringify(newLog)}, tat_deadline = ${new Date(Date.now() + (pa.admission_type === 'emergency' ? 2 : 6) * 60 * 60 * 1000).toISOString()}, updated_at = NOW() WHERE id = ${Number(id)}`);
     await logAuditTrail(req, { entityType: "preauth", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "submitted", metadata: { submissionMode: "online_portal" } });
 
-    res.json({ message: "Portal submission logged", portal_url: pa.preauth_portal_url || null });
-  } catch (e: any) { handleError(res, e); }
+    return res.json({ message: "Portal submission logged", portal_url: pa.preauth_portal_url || null });
+  } catch (e: any) { return handleError(res, e); }
 });
 
 router.get("/preauth/admissions-lookup", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -618,8 +618,8 @@ router.get("/preauth/admissions-lookup", requireRbac("billing","billing_tpa",nul
     if (search) parts.push(sql`AND (p.first_name ILIKE ${'%' + search + '%'} OR p.last_name ILIKE ${'%' + search + '%'} OR CAST(ia.id AS TEXT) = ${search})`);
     parts.push(sql`ORDER BY ia.admission_date DESC LIMIT 20`);
     const result = await db.execute(sql.join(parts, sql` `));
-    res.json(result.rows);
-  } catch (e: any) { handleError(res, e); }
+    return res.json(result.rows);
+  } catch (e: any) { return handleError(res, e); }
 });
 
 export default router;

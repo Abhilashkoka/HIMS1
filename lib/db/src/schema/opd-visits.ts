@@ -10,6 +10,7 @@ export const opdVisitsTable = pgTable("opd_visits", {
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
   caseId: integer("case_id").references(() => casesTable.id),
+  branchId: integer("branch_id"),
   visitDate: timestamp("visit_date", { withTimezone: true }).notNull().defaultNow(),
   chiefComplaint: text("chief_complaint"),
   diagnosis: text("diagnosis"),

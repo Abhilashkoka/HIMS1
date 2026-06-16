@@ -129,7 +129,7 @@ router.post("/opd/cdss/analyse-diagnosis", requireAuth, requireRbac("opd",null,n
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiDiagnosis = data.result;
       }
     } catch {}
@@ -169,7 +169,7 @@ router.post("/opd/cdss/analyse-diagnosis", requireAuth, requireRbac("opd",null,n
           })
         });
         if (aiProto.ok) {
-          const data = await aiProto.json();
+          const data: any = await aiProto.json();
           protocolAdherence = data.result;
         }
       } catch {}

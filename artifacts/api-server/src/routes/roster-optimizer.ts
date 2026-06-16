@@ -19,7 +19,7 @@ const OPTIMIZER_URL = process.env.OPTIMIZER_URL || "http://localhost:8001";
 router.get("/roster/optimizer/health", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (_req: Request, res: Response) => {
   try {
     const resp = await fetch(`${OPTIMIZER_URL}/optimizer/health`);
-    const data = await resp.json();
+    const data: any = await resp.json();
     res.json(data);
   } catch (err: any) {
     res.json({ status: "unavailable", error: err.message });
@@ -249,7 +249,7 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
       return res.status(500).json({ error: `Optimizer error: ${errText}` });
     }
 
-    const solution = await resp.json();
+    const solution: any = await resp.json();
 
     await pool.query(`
       INSERT INTO optimization_run_history
@@ -292,8 +292,8 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
       }
     }
 
-    res.json(solution);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(solution);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.post("/roster/optimizer/compare", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
@@ -303,7 +303,7 @@ router.post("/roster/optimizer/compare", requireAuth, requireRbac("hr","hr_duty_
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req.body)
     });
-    const data = await resp.json();
+    const data: any = await resp.json();
     res.json(data);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -326,8 +326,8 @@ router.get("/roster/optimizer/run/:id", requireAuth, requireRbac("hr","hr_duty_r
   try {
     const result = await pool.query("SELECT * FROM optimization_run_history WHERE id = $1", [req.params.id]);
     if (!result.rows[0]) return res.status(404).json({ error: "Run not found" });
-    res.json(result.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(result.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 export default router;

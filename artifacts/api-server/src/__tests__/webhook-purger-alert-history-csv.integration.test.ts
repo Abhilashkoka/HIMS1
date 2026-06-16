@@ -323,13 +323,13 @@ describe("Task #1299 — GET /public-api/webhooks/purger-alert-history.csv", () 
     expect(filtered.status).toBe(200);
 
     const body = filtered.text.slice(1); // strip BOM
-    const dataLines = body.split("\n").slice(1).filter(l => l.length > 0);
+    const dataLines = body.split("\n").slice(1).filter((l: any) => l.length > 0);
 
     // Only our two TAG-tagged delivery_body rows should be
     // present — assert against the marker we control rather than
     // the row count, so any unrelated history the dev DB picked up
     // doesn't poison the assertion.
-    const ours = dataLines.filter(l => l.includes(TAG));
+    const ours = dataLines.filter((l: any) => l.includes(TAG));
     expect(ours).toHaveLength(2);
     for (const line of ours) {
       // Every CSV row's second column is the purger key. Bail loud
@@ -418,7 +418,7 @@ describe("Task #1299 — GET /public-api/webhooks/purger-alert-history.csv", () 
       // In-band surface: the last data row is the TRUNCATED sentinel
       // and carries the warning text in the latest_error column.
       const body = r.text.slice(1); // strip BOM
-      const dataLines = body.split("\n").slice(1).filter(l => l.length > 0);
+      const dataLines = body.split("\n").slice(1).filter((l: any) => l.length > 0);
       // 2 capped real rows + 1 sentinel = 3 lines.
       expect(dataLines).toHaveLength(3);
       const sentinel = dataLines[dataLines.length - 1];

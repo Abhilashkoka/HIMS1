@@ -6,3 +6,4 @@
 - [Override digest recipient lists](override-digest-recipients.md) — admin-managed global+per-branch override-email recipients; bypass per-user opt-out, weekly path skips excluded list but immediate path applies it.
 - [Webhook delivery-body purger NULLs, never deletes](webhook-body-purger-nulls.md) — purgeOldDeliveryBodies only NULLs response_body/headers; parent rows + child attempt rows stay, so FK CASCADE never fires.
 - [Emit helper eventId override drift](emit-helper-eventid-override.md) — emitBillingCancelled's async inner closure can ignore opts.eventId; verify the actual fire() call honors overrides, not just the param/doc.
+- [bwip-js import resolution](bwip-js-exports-resolution.md) — bare `import "bwip-js"` fails TS2307 under bundler resolution; use the `bwip-js/node` subpath (same runtime file).

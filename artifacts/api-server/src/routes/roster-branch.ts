@@ -115,8 +115,8 @@ router.put("/roster/branch/staff/:staffId/cross-branch", requireAuth, requireRba
       [can_cross_branch ?? false, req.params.staffId]
     );
     const updated = await pool.query(`SELECT * FROM staff_roster_profile WHERE staff_id = $1`, [req.params.staffId]);
-    res.json(updated.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(updated.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.post("/roster/branch/cross-assign", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {

@@ -52,8 +52,8 @@ router.post("/pharmacy/abdm/patient-links", requireAuth, requireRbac("pharmacy",
       VALUES (${patient_id}, ${abha_id}, ${abha_address || null}, ${consent_given || false}, ${consent_expiry || null}, 'active')
       RETURNING *
     `);
-    res.json({ message: "ABHA linked", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "ABHA linked", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/abdm/patient-links/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -69,8 +69,8 @@ router.patch("/pharmacy/abdm/patient-links/:id", requireAuth, requireRbac("pharm
     setParts.push(sql`updated_at = NOW()`);
     if (setParts.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE abdm_patient_links SET ${sql.join(setParts, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/abdm/eprescriptions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
@@ -98,8 +98,8 @@ router.post("/pharmacy/abdm/eprescriptions", requireAuth, requireRbac("pharmacy"
       VALUES (${source}, ${eprescription_id || null}, ${fhir_resource_id || null}, ${JSON.stringify(prescription_content || {})}, ${patient_id || null}, ${doctor_name || null}, ${doctor_hpr_id || null}, ${notes || null})
       RETURNING *
     `);
-    res.json({ message: "e-Prescription received", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "e-Prescription received", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/abdm/eprescriptions/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -115,8 +115,8 @@ router.patch("/pharmacy/abdm/eprescriptions/:id", requireAuth, requireRbac("phar
     setParts.push(sql`updated_at = NOW()`);
     if (setParts.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE eprescriptions_received SET ${sql.join(setParts, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/abdm/consents", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
@@ -143,8 +143,8 @@ router.post("/pharmacy/abdm/consents", requireAuth, requireRbac("pharmacy",null,
       VALUES (${patient_id}, ${purpose}, ${JSON.stringify(hi_types || [])}, ${consent_id || null}, ${valid_from || null}, ${valid_to || null}, ${notes || null}, 'requested')
       RETURNING *
     `);
-    res.json({ message: "Consent requested", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Consent requested", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/abdm/consents/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -162,8 +162,8 @@ router.patch("/pharmacy/abdm/consents/:id", requireAuth, requireRbac("pharmacy",
     setParts.push(sql`updated_at = NOW()`);
     if (setParts.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE consent_artefacts SET ${sql.join(setParts, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/abdm/reports/adoption", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req: Request, res: Response) => {
@@ -213,8 +213,8 @@ router.post("/pharmacy/abdm/verify-abha", requireAuth, requireRbac("pharmacy",nu
     const { abha_id } = req.body;
     if (!abha_id) return res.status(400).json({ error: "abha_id required" });
     const valid = /^\d{2}-\d{4}-\d{4}-\d{4}$/.test(abha_id);
-    res.json({ abha_id, valid, message: valid ? "ABHA ID format valid" : "Invalid ABHA ID format (expected XX-XXXX-XXXX-XXXX)" });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ abha_id, valid, message: valid ? "ABHA ID format valid" : "Invalid ABHA ID format (expected XX-XXXX-XXXX-XXXX)" });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/pharmacy/abdm/parse-fhir", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req: Request, res: Response) => {
@@ -239,8 +239,8 @@ router.post("/pharmacy/abdm/parse-fhir", requireAuth, requireRbac("pharmacy",nul
         });
       }
     }
-    res.json({ parsed: true, medication_count: medications.length, medications });
-  } catch (e: any) { res.status(400).json({ error: "Failed to parse FHIR: " + e.message }); }
+    return res.json({ parsed: true, medication_count: medications.length, medications });
+  } catch (e: any) { return res.status(400).json({ error: "Failed to parse FHIR: " + e.message }); }
 });
 
 export default router;

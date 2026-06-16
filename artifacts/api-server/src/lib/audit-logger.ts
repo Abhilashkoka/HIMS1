@@ -130,8 +130,8 @@ export async function logEntityChanges(
         entityId,
         action: action === "status_change" ? "status_change" : "update",
         fieldName: field,
-        oldValue: oldVal != null ? String(oldVal) : null,
-        newValue: newVal != null ? String(newVal) : null,
+        oldValue: oldVal != null ? String(oldVal) : undefined,
+        newValue: newVal != null ? String(newVal) : undefined,
         changeReason: reason,
       });
     }

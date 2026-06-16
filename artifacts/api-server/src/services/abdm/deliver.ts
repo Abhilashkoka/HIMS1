@@ -125,7 +125,7 @@ async function notifyGateway(
  * states (consent revoked, expired, no HIU push URL — those won't change on
  * retry).
  */
-export async function runHiDeliveryJob(payload: DeliverHiPayload): Promise<{ status: string; count?: number; reason?: string }> {
+export async function runHiDeliveryJob(payload: DeliverHiPayload): Promise<{ status: string; count?: number; reason?: string; encrypted?: boolean }> {
   const txn = payload.transactionId;
   const dataReq = await loadDataRequest(txn);
   if (!dataReq) {

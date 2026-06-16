@@ -59,8 +59,8 @@ router.get("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",nu
       WHERE ib.id = ${Number(req.params.id)}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Bill not found" });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/bills", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -90,8 +90,8 @@ router.post("/cashless-billing/bills", requireRbac("billing","billing_tpa",null,
     if (result.rows[0]) {
       await logAuditTrail(req, { entityType: "insurance_bill", entityId: (result.rows[0] as any).id, action: "create" });
     }
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/bills/:id/status", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -139,8 +139,8 @@ router.patch("/cashless-billing/bills/:id/status", requireRbac("billing","billin
       }
     }
 
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -209,8 +209,8 @@ router.patch("/cashless-billing/bills/:id", requireRbac("billing","billing_tpa",
         }
       }
     }
-    res.json(txResult.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(txResult.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/items/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -250,8 +250,8 @@ router.post("/cashless-billing/items", requireRbac("billing","billing_tpa",null,
     if (result.rows[0]) {
       await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: (result.rows[0] as any).id, action: "create", metadata: { billId: b.bill_id, itemName: b.item_name } });
     }
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -280,8 +280,8 @@ router.patch("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",
         }
       }
     }
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.delete("/cashless-billing/items/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -435,8 +435,8 @@ router.post("/cashless-billing/auto-classify", requireRbac("billing","billing_tp
 
     await recalculateBillTotals(bill_id);
     await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "auto_classify", metadata: { itemsClassified: totalUpdated, admissionId: admission_id } });
-    res.json({ message: `Classified ${totalUpdated} items`, updated: totalUpdated });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json({ message: `Classified ${totalUpdated} items`, updated: totalUpdated });
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -503,8 +503,8 @@ router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa"
     for (const ins of inserted) {
       await logAuditTrail(req, { entityType: "insurance_bill_item", entityId: ins.id, action: "create", metadata: { billId, itemName: ins.item_name, source: "charge-post" } });
     }
-    res.status(201).json({ bill_id: billId, items_added: inserted.length, items: inserted });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json({ bill_id: billId, items_added: inserted.length, items: inserted });
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/packages/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -536,8 +536,8 @@ router.post("/cashless-billing/packages", requireRbac("billing","billing_tpa",nu
         ${b.max_stay_days || null}, ${b.implants_billed_separately !== false})
       RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/packages/:id/assign-items", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -566,8 +566,8 @@ router.post("/cashless-billing/packages/:id/assign-items", requireRbac("billing"
       UPDATE package_billing_groups SET actual_charges_total = ${total}, package_savings = ${savings},
         excess_over_package = ${excess} WHERE id = ${Number(id)}
     `);
-    res.json({ message: "Items assigned", total_charges: total, savings });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json({ message: "Items assigned", total_charges: total, savings });
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/non-payables/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -596,8 +596,8 @@ router.post("/cashless-billing/non-payables", requireRbac("billing","billing_tpa
     if (result.rows[0]) {
       await logAuditTrail(req, { entityType: "bill_non_payable", entityId: (result.rows[0] as any).id, action: "create", metadata: { billId: b.bill_id, itemName: b.item_name, amount: b.amount } });
     }
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.patch("/cashless-billing/non-payables/:id/dispute", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -670,7 +670,7 @@ router.post("/cashless-billing/room-rent-check", requireRbac("billing","billing_
     `);
 
     const alertThreshold = roomLimit * 3;
-    res.json({
+    return res.json({
       room_limit: roomLimit,
       room_entitlement: billData.room_entitlement,
       cumulative_upgrade: cumulativeUpgrade,
@@ -680,7 +680,7 @@ router.post("/cashless-billing/room-rent-check", requireRbac("billing","billing_
         ? `Room upgrade amount (₹${cumulativeUpgrade.toLocaleString()}) exceeds threshold. Patient owes significant upgrade charges.`
         : null,
     });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/cghs-check", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -734,7 +734,7 @@ router.post("/cashless-billing/cghs-check", requireRbac("billing","billing_tpa",
       }
     }
 
-    res.json({
+    return res.json({
       is_cghs: true,
       scheme_name: (scheme as any).scheme_name,
       ward_entitlement: billData.room_entitlement,
@@ -742,7 +742,7 @@ router.post("/cashless-billing/cghs-check", requireRbac("billing","billing_tpa",
       mismatches,
       mismatch_count: mismatches.length,
     });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/pmjay-check", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -781,7 +781,7 @@ router.post("/cashless-billing/pmjay-check", requireRbac("billing","billing_tpa"
 
     const balanceBillingItems = (items as any[]).filter((i: any) => i.patient_payable > 0 && !i.is_excluded);
 
-    res.json({
+    return res.json({
       is_pmjay: true,
       scheme_name: (scheme as any).scheme_name,
       total_billed: totalBilled,
@@ -793,7 +793,7 @@ router.post("/cashless-billing/pmjay-check", requireRbac("billing","billing_tpa"
       })),
       compliance_status: balanceBillingItems.length === 0 ? 'compliant' : 'violation',
     });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/generate-interim", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -811,8 +811,8 @@ router.post("/cashless-billing/generate-interim", requireRbac("billing","billing
     if (!result.rows[0]) return res.status(404).json({ error: "Bill not found" });
     await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "generated", metadata: { billType: "interim" } });
     await runFraudDetectionEngine(bill_id);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/generate-final", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -836,8 +836,8 @@ router.post("/cashless-billing/generate-final", requireRbac("billing","billing_t
     `);
     await logAuditTrail(req, { entityType: "insurance_bill", entityId: bill_id, action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: "generated", metadata: { billType: "final", shortfall } });
     await runFraudDetectionEngine(bill_id);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.post("/cashless-billing/revise", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -897,8 +897,8 @@ router.post("/cashless-billing/revise", requireRbac("billing","billing_tpa",null
     `);
     await logAuditTrail(req, { entityType: "insurance_bill", entityId: newBillId, action: "create", metadata: { parentBillId: bill_id, version: (orig.version || 1) + 1, revisionNotes: revision_notes } });
 
-    res.status(201).json(newBill.rows[0]);
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+    return res.status(201).json(newBill.rows[0]);
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 router.get("/cashless-billing/summary/:admissionId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -920,7 +920,7 @@ router.get("/cashless-billing/summary/:admissionId", requireRbac("billing","bill
       SELECT * FROM package_billing_groups WHERE bill_id = ${activeBill.id}
     `);
 
-    res.json({
+    return res.json({
       has_bill: true,
       bill: activeBill,
       items: items.rows,
@@ -939,7 +939,7 @@ router.get("/cashless-billing/summary/:admissionId", requireRbac("billing","bill
         settlement: activeBill.settlement_amount,
       },
     });
-  } catch (e: any) { res.status(e.statusCode || 500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
 async function recalculateBillTotals(billId: number) {

@@ -1036,8 +1036,7 @@ router.get(
     const failedOnlyRaw = req.query.failedOnly;
     const failedOnly =
       failedOnlyRaw === "1" ||
-      failedOnlyRaw === "true" ||
-      failedOnlyRaw === true;
+      failedOnlyRaw === "true";
     // Task #671 — `scheduledOnly=1|true` restricts the list to nightly
     // scheduler rows so the /crm/reports "Recent scheduled runs"
     // sub-section can show only nightly tallies without manual runs
@@ -1045,8 +1044,7 @@ router.get(
     const scheduledOnlyRaw = req.query.scheduledOnly;
     const scheduledOnly =
       scheduledOnlyRaw === "1" ||
-      scheduledOnlyRaw === "true" ||
-      scheduledOnlyRaw === true;
+      scheduledOnlyRaw === "true";
     try {
       const result = await getRecentBulkRecomputes(orgId, limit, {
         from,

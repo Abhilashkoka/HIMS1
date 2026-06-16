@@ -85,7 +85,6 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
   // Source tenant columns from the patient (single source of truth for branch).
   const [pTenant] = await db.select({
     orgId: patientsTable.orgId,
-    entityId: patientsTable.entityId,
     branchId: patientsTable.registrationBranchId,
   }).from(patientsTable).where(eq(patientsTable.id, parsed.data.patientId));
 
@@ -98,7 +97,7 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
     priority: appointmentPriority,
     notes: parsed.data.notes,
     orgId: pTenant?.orgId ?? null,
-    entityId: pTenant?.entityId ?? null,
+    entityId: null,
     branchId: pTenant?.branchId ?? null,
   } as any).returning();
 
@@ -139,7 +138,7 @@ router.post("/appointments", requireAuth, requireRbac("opd",null,null,"create"),
     tokenNumber,
     priority: queuePriorityMap[appointmentPriority] || "normal",
     chiefComplaint: parsed.data.notes,
-  });
+  } as any);
 
   await db.insert(activityLogTable).values({
     type: "queue_add",

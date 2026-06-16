@@ -260,8 +260,8 @@ router.put("/roster/locum/requests/:id/assign", requireAuth, requireRbac("hr","h
     await pool.query(
       `UPDATE locum_staff SET total_shifts_completed = total_shifts_completed + 1 WHERE id = $1`, [locum_id]);
 
-    res.json(r.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(r.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
@@ -281,7 +281,7 @@ router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr",
          step2_response_deadline = $3, escalation_level = 2, status = 'sent_to_agency'
          WHERE id = $1 RETURNING *`,
         [req.params.id, agency_id, deadline]);
-      res.json(r.rows[0]);
+      return res.json(r.rows[0]);
     } else if (lr.escalation_level === 2) {
       const { agency_id } = req.body;
       const r = await pool.query(
@@ -289,11 +289,11 @@ router.put("/roster/locum/requests/:id/escalate", requireAuth, requireRbac("hr",
          escalation_level = 3, status = 'sent_to_agency'
          WHERE id = $1 RETURNING *`,
         [req.params.id, agency_id]);
-      res.json(r.rows[0]);
+      return res.json(r.rows[0]);
     } else {
-      res.status(400).json({ error: "Already at maximum escalation" });
+      return res.status(400).json({ error: "Already at maximum escalation" });
     }
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
@@ -304,8 +304,8 @@ router.put("/roster/locum/requests/:id/cancel", requireAuth, requireRbac("hr","h
     const r = await pool.query(
       `UPDATE locum_requests SET status = 'cancelled', unfilled_reason = $2 WHERE id = $1 RETURNING *`,
       [req.params.id, req.body.reason || "Cancelled"]);
-    res.json(r.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(r.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.get("/roster/locum/open-shifts", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {

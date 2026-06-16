@@ -46,8 +46,8 @@ router.post("/tpa/insurance-companies", requireRbac("billing","billing_tpa",null
       INSERT INTO insurance_companies (company_name, company_type, gstin, pan, registered_address)
       VALUES (${company_name}, ${company_type || 'private_sector'}, ${gstin || null}, ${pan || null}, ${registered_address || null})
       RETURNING *`);
-    res.json({ message: "Insurance company created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Insurance company created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/insurance-companies/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -62,8 +62,8 @@ router.patch("/tpa/insurance-companies/:id", requireRbac("billing","billing_tpa"
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE insurance_companies SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── TPA Master ──
@@ -98,8 +98,8 @@ router.post("/tpa/master", requireRbac("billing","billing_tpa",null,"create"), a
         ${b.submission_mode || 'online_portal'}, ${b.payment_cycle_days || 30},
         ${b.tds_applicable || false}, ${b.tds_rate_percent || 0}, ${b.gst_on_tds || false}, 'active')
       RETURNING *`);
-    res.json({ message: "TPA created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "TPA created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/master/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -114,8 +114,8 @@ router.patch("/tpa/master/:id", requireRbac("billing","billing_tpa",null,"edit")
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE tpa_master SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── TPA Contacts ──
@@ -134,8 +134,8 @@ router.post("/tpa/contacts", requireRbac("billing","billing_tpa",null,"create"),
       INSERT INTO tpa_contacts (tpa_id, contact_name, designation, department, phone, email, is_primary)
       VALUES (${tpa_id}, ${contact_name}, ${designation || null}, ${department || 'preauth'}, ${phone || null}, ${email || null}, ${is_primary || false})
       RETURNING *`);
-    res.json({ message: "Contact added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Contact added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/tpa/contacts/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -165,8 +165,8 @@ router.post("/tpa/rate-cards", requireRbac("billing","billing_tpa",null,"create"
       INSERT INTO tariff_rate_cards (tpa_id, card_name, effective_from, effective_to, room_type, daily_rate, approved_by)
       VALUES (${tpa_id}, ${card_name}, ${effective_from || null}, ${effective_to || null}, ${room_type || 'general'}, ${daily_rate || 0}, ${approved_by || null})
       RETURNING *`);
-    res.json({ message: "Rate card created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Rate card created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/rate-cards/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -182,8 +182,8 @@ router.patch("/tpa/rate-cards/:id", requireRbac("billing","billing_tpa",null,"ed
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE tariff_rate_cards SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Procedure Rates ──
@@ -213,8 +213,8 @@ router.post("/tpa/procedure-rates", requireRbac("billing","billing_tpa",null,"cr
         ${b.procedure_category || 'surgical'}, ${b.package_rate || 0}, ${b.includes_room || false}, ${b.includes_pharmacy || false},
         ${b.includes_consumables || false}, ${b.includes_doctor_fee || false}, ${b.max_stay_days || null}, ${b.implant_billing || 'separate'}, ${b.notes || null})
       RETURNING *`);
-    res.json({ message: "Procedure rate added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Procedure rate added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/tpa/procedure-rates/bulk", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -231,8 +231,8 @@ router.post("/tpa/procedure-rates/bulk", requireRbac("billing","billing_tpa",nul
           ${p.includes_consumables || false}, ${p.includes_doctor_fee || false}, ${p.max_stay_days || null}, ${p.implant_billing || 'separate'})`);
       inserted++;
     }
-    res.json({ message: `${inserted} procedure rates imported`, count: inserted });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: `${inserted} procedure rates imported`, count: inserted });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/tpa/procedure-rates/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -265,8 +265,8 @@ router.post("/tpa/exclusions", requireRbac("billing","billing_tpa",null,"create"
       INSERT INTO tpa_exclusion_rules (tpa_id, rate_card_id, exclusion_type, item_name, item_code, exclusion_reason, is_absolute)
       VALUES (${tpa_id}, ${rate_card_id || null}, ${exclusion_type || 'item'}, ${item_name}, ${item_code || null}, ${exclusion_reason || null}, ${is_absolute !== false})
       RETURNING *`);
-    res.json({ message: "Exclusion added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Exclusion added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/exclusions/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -277,8 +277,8 @@ router.patch("/tpa/exclusions/:id", requireRbac("billing","billing_tpa",null,"ed
     if (f.exclusion_reason !== undefined) s.push(sql`exclusion_reason = ${f.exclusion_reason}`);
     if (s.length === 0) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE tpa_exclusion_rules SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Sub-limit Rules ──
@@ -304,8 +304,8 @@ router.post("/tpa/sublimits", requireRbac("billing","billing_tpa",null,"create")
       INSERT INTO tpa_sublimit_rules (tpa_id, rate_card_id, benefit_type, limit_type, limit_value, applies_to, notes)
       VALUES (${tpa_id}, ${rate_card_id || null}, ${benefit_type}, ${limit_type || 'per_day'}, ${limit_value || 0}, ${applies_to || 'all'}, ${notes || null})
       RETURNING *`);
-    res.json({ message: "Sub-limit added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Sub-limit added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/tpa/sublimits/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -338,8 +338,8 @@ router.post("/tpa/copay-rules", requireRbac("billing","billing_tpa",null,"create
       INSERT INTO copay_rules (tpa_id, rate_card_id, copay_type, copay_percent, copay_amount, applies_to, condition_details)
       VALUES (${tpa_id}, ${rate_card_id || null}, ${copay_type || 'fixed_percent'}, ${copay_percent || null}, ${copay_amount || null}, ${applies_to || 'all'}, ${condition_details || null})
       RETURNING *`);
-    res.json({ message: "Copay rule added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Copay rule added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/tpa/copay-rules/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -368,8 +368,8 @@ router.post("/tpa/government-schemes", requireRbac("billing","billing_tpa",null,
         ${b.portal_url || null}, ${b.api_endpoint || null}, ${b.empanelment_id || null},
         ${b.empanelment_valid_upto || null}, ${b.helpdesk_phone || null}, ${b.helpdesk_email || null})
       RETURNING *`);
-    res.json({ message: "Scheme created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Scheme created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/government-schemes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -381,8 +381,8 @@ router.patch("/tpa/government-schemes/:id", requireRbac("billing","billing_tpa",
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE government_schemes SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Corporate Accounts ──
@@ -408,8 +408,8 @@ router.post("/tpa/corporate-accounts", requireRbac("billing","billing_tpa",null,
         ${b.insurance_provider || null}, ${b.policy_number || null}, ${b.policy_valid_upto || null},
         ${b.credit_limit || 0}, ${b.payment_cycle_days || 30}, ${b.billing_cycle || 'monthly'})
       RETURNING *`);
-    res.json({ message: "Corporate account created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Corporate account created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/corporate-accounts/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -422,8 +422,8 @@ router.patch("/tpa/corporate-accounts/:id", requireRbac("billing","billing_tpa",
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE corporate_accounts SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Corporate Employees ──
@@ -445,8 +445,8 @@ router.post("/tpa/corporate-employees", requireRbac("billing","billing_tpa",null
         ${b.date_of_birth || null}, ${b.gender || null}, ${b.sum_insured || 0},
         ${JSON.stringify(b.dependents || [])}, ${b.policy_start_date || null}, ${b.policy_end_date || null})
       RETURNING *`);
-    res.json({ message: "Employee added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Employee added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/tpa/corporate-employees/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -458,8 +458,8 @@ router.patch("/tpa/corporate-employees/:id", requireRbac("billing","billing_tpa"
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE corporate_employees SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Rate Comparison ──
@@ -475,8 +475,8 @@ router.get("/tpa/rate-comparison", requireRbac("billing","billing_tpa",null,"vie
       WHERE pr.procedure_name ILIKE ${'%' + procedure_name + '%'}
         AND rc.is_active = true
       ORDER BY pr.package_rate ASC`);
-    res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 export default router;

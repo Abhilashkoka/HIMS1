@@ -18,8 +18,6 @@ import { payuAdapter } from "./payu-adapter";
 import { phonepeAdapter } from "./phonepe-adapter";
 import { razorpayAdapter } from "./razorpay-adapter";
 import { stripeAdapter } from "./stripe-adapter";
-import { payuAdapter } from "./payu-adapter";
-import { phonepeAdapter } from "./phonepe-adapter";
 import {
   MissingSecretError,
   readSecret,

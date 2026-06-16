@@ -417,7 +417,7 @@ describe("DELETE /api/finance/match-tolerances writes a 'delete' history row", (
     const rows = csv.text.replace(/^\uFEFF/, "").split("\r\n").filter((l: string) => l.length > 0);
     const header = splitCsv(rows[0]);
     const idx = (name: string) => header.indexOf(name);
-    const deleteRow = rows.slice(1).map(splitCsv).find((c) => c[idx("Action")] === "delete");
+    const deleteRow = rows.slice(1).map(splitCsv).find((c: any) => c[idx("Action")] === "delete");
     expect(deleteRow).toBeTruthy();
     // "Before" carries the captured override values; every "After" cell is blank.
     expect(deleteRow![idx("Qty % (Before)")]).toBe("21%");

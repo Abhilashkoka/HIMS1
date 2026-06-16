@@ -70,8 +70,8 @@ router.post("/patient-insurance/profiles", requireRbac("billing","billing_tpa",n
         ${b.createdBy || null}
       ) RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.put("/patient-insurance/profiles/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -106,8 +106,8 @@ router.put("/patient-insurance/profiles/:id", requireRbac("billing","billing_tpa
     if (parts.length === 0) return res.json({ message: "Nothing to update" });
     const setClauses = sql.join(parts, sql`, `);
     const result = await db.execute(sql`UPDATE patient_insurance_profiles SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/patient-insurance/eligibility/:profileId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -121,8 +121,8 @@ router.get("/patient-insurance/eligibility/:profileId", requireRbac("billing","b
       WHERE insurance_profile_id = ${Number(profileId)}
       ORDER BY created_at DESC
     `);
-    res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/patient-insurance/eligibility", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -148,8 +148,8 @@ router.post("/patient-insurance/eligibility", requireRbac("billing","billing_tpa
         ${b.verifiedDocumentUrl || null}
       ) RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/patient-insurance/admission-links/:admissionId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -172,8 +172,8 @@ router.get("/patient-insurance/admission-links/:admissionId", requireRbac("billi
       LEFT JOIN corporate_accounts ca ON pip.corporate_account_id = ca.id
       WHERE ail.admission_id = ${Number(admissionId)}
     `);
-    res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/patient-insurance/admission-links", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -196,8 +196,8 @@ router.post("/patient-insurance/admission-links", requireRbac("billing","billing
         ${b.activeRateCardId || null}
       ) RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/patient-insurance/verify-policy/:tpaId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -219,7 +219,7 @@ router.get("/patient-insurance/verify-policy/:tpaId", requireRbac("billing","bil
       const p: any = profile.rows[0];
       const today = new Date().toISOString().split('T')[0];
       const policyValid = p.policy_end_date ? p.policy_end_date >= today : true;
-      res.json({
+      return res.json({
         found: true,
         policyValid,
         sumInsured: p.sum_insured,
@@ -229,9 +229,9 @@ router.get("/patient-insurance/verify-policy/:tpaId", requireRbac("billing","bil
         policyEndDate: p.policy_end_date,
       });
     } else {
-      res.json({ found: false, policyValid: false, message: "Policy not found in system. Manual verification required." });
+      return res.json({ found: false, policyValid: false, message: "Policy not found in system. Manual verification required." });
     }
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/patient-insurance/pmjay/verify-beneficiary", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -243,7 +243,7 @@ router.post("/patient-insurance/pmjay/verify-beneficiary", requireRbac("billing"
       SELECT * FROM government_schemes WHERE scheme_type = 'PMJAY' AND is_active = true LIMIT 1
     `);
 
-    res.json({
+    return res.json({
       verified: true,
       beneficiaryId,
       schemeName: "Pradhan Mantri Jan Arogya Yojana",
@@ -253,7 +253,7 @@ router.post("/patient-insurance/pmjay/verify-beneficiary", requireRbac("billing"
       networkHospital: true,
       message: "Beneficiary verified under PMJAY. Sum insured: Rs 5,00,000 per family per year.",
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/patient-insurance/summary", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -322,8 +322,8 @@ router.get("/patient-insurance/patient-search", requireRbac("billing","billing_t
         AND ${branchFilter}
       ORDER BY first_name ASC LIMIT 20
     `);
-    res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 export default router;

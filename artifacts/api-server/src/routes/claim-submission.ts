@@ -153,8 +153,8 @@ router.get("/claims/:id", requireRbac("billing","billing_tpa",null,"view"), asyn
       WHERE cs.id = ${Number(id)}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Claim not found" });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/claims", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -203,8 +203,8 @@ router.put("/claims/:id/status", requireRbac("billing","billing_tpa",null,"edit"
     const result = await db.execute(sql`UPDATE claim_submissions SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
     if (!result.rows[0]) return res.status(404).json({ error: "Claim not found" });
     await logAuditTrail(req, { entityType: "claim", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: oldStatus, newValue: status });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/claims/:claimId/checklist", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -270,8 +270,8 @@ router.put("/claims/checklist/:id", requireRbac("billing","billing_tpa",null,"ed
       const checklist: any = result.rows[0];
       await logAuditTrail(req, { entityType: "claim_checklist", entityId: Number(id), action: "update", metadata: { claimId: checklist.claim_id, updatedFields: Object.keys(b) } });
     }
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -439,8 +439,8 @@ router.put("/claims/disputes/:id", requireRbac("billing","billing_tpa",null,"edi
     if (result.rows[0] && b.status) {
       await logAuditTrail(req, { entityType: "claim_dispute", entityId: Number(id), action: "status_change", fieldName: "status", oldValue: (oldDispute.rows[0] as any)?.status, newValue: b.status, metadata: { claimId: (oldDispute.rows[0] as any)?.claim_id } });
     }
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/claims/documents", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -464,8 +464,8 @@ router.post("/claims/documents", requireRbac("billing","billing_tpa",null,"creat
       VALUES (${b.claim_id}, ${b.document_name}, ${b.document_type || 'other'}, ${b.file_url}, ${b.uploaded_by || 'mobile'}, NOW())
       RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 export default router;

@@ -25,7 +25,6 @@ async function ensurePatientAllowed(req: Request, res: Response, patientId: any)
 }
 
 import { requireUserBranchId } from "../lib/branch-scope";
-import type { Response } from "express";
 
 function getUserBranchId(req: Request, res: Response, bodyBranchId?: any): number | null {
   return requireUserBranchId(req, res, bodyBranchId);
@@ -89,7 +88,7 @@ router.post("/opd/consent/generate", requireAuth, requireRbac("opd",null,null,"c
         body: JSON.stringify(aiBody)
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
         aiLogId = data.interaction_log_id;
       }
@@ -102,7 +101,7 @@ router.post("/opd/consent/generate", requireAuth, requireRbac("opd",null,null,"c
         }\n\nRisks: ${(aiResult.risks || []).join("; ")}\n\nAlternatives: ${(aiResult.alternatives || []).join("; ")}\n\nExpected Outcomes: ${aiResult.expected_outcomes || ""}`
       : baseContent;
 
-    res.json({
+    return res.json({
       template: tpl.rows[0],
       ai_content: aiResult,
       ai_log_id: aiLogId,
@@ -110,7 +109,7 @@ router.post("/opd/consent/generate", requireAuth, requireRbac("opd",null,null,"c
       comprehension_questions: aiResult?.comprehension_questions || []
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 

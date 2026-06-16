@@ -1623,7 +1623,7 @@ describe("purger alert history (Task #508)", () => {
       webhook_attempted: false,
       webhook_sent: false,
       occurred_at: new Date("2026-03-01T00:00:00Z"), // ~67d old
-    });
+    } as HistoryEventRow);
     historyRows.push({
       id: historyNextId++,
       purger_key: "filter_rescue",
@@ -1641,7 +1641,7 @@ describe("purger alert history (Task #508)", () => {
       webhook_attempted: false,
       webhook_sent: false,
       occurred_at: new Date("2026-05-07T00:00:00Z"),
-    });
+    } as HistoryEventRow);
     const filtered = await listPurgerAlertHistory({
       purgerKey: "filter_rescue",
       sinceDays: 30,
@@ -1683,7 +1683,7 @@ function seedOpenIncident(opts: {
     open_incident_at: openedAt,
     escalated_at: opts.escalatedAt ?? null,
     escalation_count: opts.escalatedAt ? 1 : 0,
-  });
+  } as StateRow);
 }
 
 describe("evaluateOpenIncidentEscalations (Task #1291)", () => {

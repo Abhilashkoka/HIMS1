@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { db } from "@workspace/db";
+import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
@@ -64,7 +64,7 @@ async function assertFleetEntityAllowed(req: Request, res: Response, table: stri
   const scope = resolveRequestBranchScope(req);
   if (scope === null) return true;
   if (scope.length === 0) { res.status(403).json({ error: "No branch access" }); return false; }
-  const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]));
+  const r = await pool.query(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]);
   if (!r.rows.length) { res.status(404).json({ error: "Not found" }); return false; }
   const bid = (r.rows[0] as any).branch_id;
   if (bid != null && !isBranchAllowed(scope, Number(bid))) { res.status(403).json({ error: "Resource in another branch" }); return false; }
@@ -91,7 +91,7 @@ async function loadFleetParentInScope(
     res.status(400).json({ error: "Missing parent id" });
     return null;
   }
-  const r = await db.execute(sql.raw(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]));
+  const r = await pool.query(`SELECT branch_id FROM ${table} WHERE id=$1`, [id]);
   if (!r.rows.length) { res.status(404).json({ error: "Not found" }); return null; }
   const bid = (r.rows[0] as any).branch_id;
   const parentBranchId = bid == null ? null : Number(bid);
@@ -166,7 +166,7 @@ router.get("/fleet/vehicles", requireAuth, async (req: Request, res: Response) =
     }
     if (shared === "true") { q += ` AND v.shared_across_branches = true`; }
     q += ` ORDER BY v.created_at DESC`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ vehicles: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -222,7 +222,7 @@ router.get("/fleet/drivers", requireAuth, async (req: Request, res: Response) =>
       q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(branch_id); idx++;
     }
     q += ` ORDER BY first_name`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ drivers: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -270,7 +270,7 @@ router.get("/fleet/crew", requireAuth, async (req: Request, res: Response) => {
       q += ` AND (branch_id = $${idx} OR can_cross_branch = true)`; params.push(branch_id); idx++;
     }
     q += ` ORDER BY first_name`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ crew: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -363,7 +363,7 @@ router.get("/fleet/emergency-calls", requireAuth, async (req: Request, res: Resp
     }
     if (date) { q += ` AND DATE(c.call_received_at) = $${idx++}`; params.push(date); }
     q += ` ORDER BY c.call_received_at DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ calls: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -577,7 +577,7 @@ router.get("/fleet/dispatch/available-vehicles", requireAuth, async (req: Reques
       q += ` AND (v.branch_id = $${idx} OR v.shared_across_branches = true)`; params.push(branch_id); idx++;
     }
     q += ` ORDER BY v.vehicle_type, v.vehicle_number`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ vehicles: result.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -600,7 +600,7 @@ router.get("/fleet/transfers", requireAuth, async (req: Request, res: Response) 
       q += ` AND t.branch_id = $${idx++}`; params.push(branch_id);
     }
     q += ` ORDER BY t.created_at DESC LIMIT 100`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ transfers: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -771,7 +771,7 @@ router.get("/fleet/transport-bookings", requireAuth, async (req: Request, res: R
       q += ` AND b.branch_id = $${idx++}`; params.push(branch_id);
     }
     q += ` ORDER BY b.trip_date DESC, b.pickup_time DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ bookings: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -846,7 +846,7 @@ router.get("/fleet/mortuary-transport", requireAuth, async (req: Request, res: R
     let idx = 1;
     if (status) { q += ` AND m.status = $${idx++}`; params.push(status); }
     q += ` ORDER BY m.created_at DESC LIMIT 100`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ requests: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -934,7 +934,7 @@ router.get("/fleet/admin-bookings", requireAuth, async (req: Request, res: Respo
     if (trip_date) { q += ` AND b.trip_date = $${idx++}`; params.push(trip_date); }
     if (purpose_type) { q += ` AND b.purpose_type = $${idx++}`; params.push(purpose_type); }
     q += ` ORDER BY b.trip_date DESC, b.departure_time DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ bookings: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1022,7 +1022,7 @@ router.get("/fleet/staff-trips", requireAuth, async (req: Request, res: Response
     if (trip_date) { q += ` AND t.trip_date = $${idx++}`; params.push(trip_date); }
     if (status) { q += ` AND t.status = $${idx++}`; params.push(status); }
     q += ` ORDER BY t.trip_date DESC LIMIT 100`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ trips: result.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1048,7 +1048,7 @@ router.get("/fleet/fuel-logs", requireAuth, async (req: Request, res: Response) 
     if (date_from) { q += ` AND f.log_date >= $${idx++}`; params.push(date_from); }
     if (date_to) { q += ` AND f.log_date <= $${idx++}`; params.push(date_to); }
     q += ` ORDER BY f.log_date DESC, f.log_time DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ logs: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1124,7 +1124,7 @@ router.get("/fleet/maintenance", requireAuth, async (req: Request, res: Response
     if (vehicle_id) { q += ` AND m.vehicle_id = $${idx++}`; params.push(vehicle_id); }
     if (record_type) { q += ` AND m.record_type = $${idx++}`; params.push(record_type); }
     q += ` ORDER BY m.actual_date DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ records: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1156,7 +1156,7 @@ router.get("/fleet/breakdowns", requireAuth, async (req: Request, res: Response)
     if (status) { q += ` AND b.status = $${idx++}`; params.push(status); }
     if (vehicle_id) { q += ` AND b.vehicle_id = $${idx++}`; params.push(vehicle_id); }
     q += ` ORDER BY b.breakdown_date DESC LIMIT 100`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ reports: result.rows });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
@@ -1231,7 +1231,7 @@ router.get("/fleet/invoices", requireAuth, async (req: Request, res: Response) =
     if (payment_status) { q += ` AND payment_status = $${idx++}`; params.push(payment_status); }
     if (invoice_type) { q += ` AND invoice_type = $${idx++}`; params.push(invoice_type); }
     q += ` ORDER BY created_at DESC LIMIT 200`;
-    const result = await db.execute(sql.raw(q, params));
+    const result = await pool.query(q, params);
     res.json({ invoices: result.rows, total: result.rows.length });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });

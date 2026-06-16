@@ -25,6 +25,7 @@ export const invHsnCodesTable = pgTable("inv_hsn_codes", {
 export const invItemsTable = pgTable("inv_items", {
   id: serial("id").primaryKey(),
   itemCode: varchar("item_code", { length: 30 }).notNull().unique(),
+  barcode: varchar("barcode", { length: 100 }),
   name: varchar("name", { length: 250 }).notNull(),
   genericName: varchar("generic_name", { length: 250 }),
   categoryId: integer("category_id").references(() => invCategoriesTable.id),

@@ -278,7 +278,7 @@ describe("POST /physio/public/hep/:token/log — stale HEP version (Task #1199)"
        ORDER BY id ASC;
     `);
     const statusList = (
-      (statuses as { rows?: Array<{ status: string }> }).rows ?? []
+      (statuses as unknown as { rows?: Array<{ status: string }> }).rows ?? []
     ).map((s) => s.status);
     expect(statusList).toEqual(["sent", "queued"]);
   });

@@ -818,7 +818,7 @@ async function seedChartOfAccounts(orgId: number) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1)
        ON CONFLICT (org_id, account_code) DO NOTHING
        RETURNING id`,
-      [orgId, a.code, a.name, a.type, a.subtype || null, parentId, a.level, a.posting, a.balType, a.gst_applicable || false, (a as any).tds || null, (a as any).isBank || false, (a as any).bankName || null, (a as any).bankAccNo || null, (a as any).ifsc || null]
+      [orgId, a.code, a.name, a.type, a.subtype || null, parentId, a.level, a.posting, a.balType, (a as any).gst_applicable || false, (a as any).tds || null, (a as any).isBank || false, (a as any).bankName || null, (a as any).bankAccNo || null, (a as any).ifsc || null]
     );
     if (res.rows.length > 0) codeToId[a.code] = res.rows[0].id;
   }
@@ -894,9 +894,9 @@ router.get("/finance/accounts", requireAuth, requireRbac("finance",null,null,"vi
       });
       return res.json(roots);
     }
-    res.json(result.rows);
+    return res.json(result.rows);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -979,9 +979,9 @@ router.post("/finance/periods/:id/close", requireAuth, requireRbac("finance",nul
       [userId, req.params.id]
     );
     if (result.rows.length === 0) return res.status(400).json({ error: "Period not open or not found" });
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1231,9 +1231,9 @@ router.get("/finance/journals/:id", requireAuth, requireRbac("finance",null,null
       `SELECT jl.*, a.account_code, a.account_name FROM fin_journal_lines jl JOIN fin_account_master a ON a.id = jl.account_id WHERE jl.journal_entry_id = $1 ORDER BY jl.line_number`,
       [req.params.id]
     );
-    res.json({ ...entry.rows[0], lines: lines.rows });
+    return res.json({ ...entry.rows[0], lines: lines.rows });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1271,9 +1271,9 @@ router.post("/finance/journals", requireAuth, requireRbac("finance",null,null,"c
 
     const fullEntry = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [entryId]);
     const fullLines = await pool.query(`SELECT jl.*, a.account_code, a.account_name FROM fin_journal_lines jl JOIN fin_account_master a ON a.id = jl.account_id WHERE jl.journal_entry_id = $1 ORDER BY jl.line_number`, [entryId]);
-    res.json({ ...fullEntry.rows[0], lines: fullLines.rows });
+    return res.json({ ...fullEntry.rows[0], lines: fullLines.rows });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1289,9 +1289,9 @@ router.post("/finance/journals/:id/approve", requireAuth, requireRbac("finance",
       `UPDATE fin_journal_entries SET approved_by = $1, updated_by = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
       [userId, req.params.id]
     );
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1329,12 +1329,12 @@ router.post("/finance/journals/:id/post", requireAuth, requireRbac("finance",nul
     await client.query('COMMIT');
 
     const updated = await pool.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [req.params.id]);
-    res.json(updated.rows[0]);
+    return res.json(updated.rows[0]);
   } catch (e: any) {
     await client.query('ROLLBACK');
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -1370,12 +1370,12 @@ router.post("/finance/journals/:id/reverse", requireAuth, requireRbac("finance",
     await client.query(`UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`, [revEntry.rows[0].id, req.params.id]);
 
     await client.query('COMMIT');
-    res.json(revEntry.rows[0]);
+    return res.json(revEntry.rows[0]);
   } catch (e: any) {
     await client.query('ROLLBACK');
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -1541,9 +1541,9 @@ router.get("/finance/reports/cash-flow", requireAuth, requireRbac("finance",null
       else financing += net;
     }
 
-    res.json({ operating, investing, financing, net_change: operating + investing + financing });
+    return res.json({ operating, investing, financing, net_change: operating + investing + financing });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1748,9 +1748,9 @@ router.get("/finance/suppliers/:id/ledger", requireAuth, requireRbac("finance",n
       balance += parseFloat(r.debit) - parseFloat(r.credit);
       return { ...r, balance };
     });
-    res.json(ledger);
+    return res.json(ledger);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1866,9 +1866,9 @@ router.get(
         toDate,
         limit,
       });
-      res.json({ entries });
+      return res.json({ entries });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      return res.status(500).json({ error: e.message });
     }
   },
 );
@@ -1932,9 +1932,9 @@ router.post(
         branchId = parsed;
       }
       const results = await runFinanceOverrideDigest({ force: true, branchId });
-      res.json({ results });
+      return res.json({ results });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      return res.status(500).json({ error: e.message });
     }
   },
 );
@@ -1956,9 +1956,9 @@ router.get("/finance/grns/:id/draft-bill", requireAuth, requireRbac("finance",nu
       [id],
     );
     if (r.rows.length === 0) return res.json(null);
-    res.json(r.rows[0]);
+    return res.json(r.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -1976,9 +1976,9 @@ router.post("/finance/grns/:id/draft-bill", requireAuth, requireRbac("finance",n
       return res.status(400).json({ error: "Only approved GRNs can be billed" });
     }
     const result = await createDraftInvoiceFromGrns([id], { orgId, createdBy: userId, sourceType: 'manual_grn' });
-    res.status(result.existing ? 200 : 201).json(result);
+    return res.status(result.existing ? 200 : 201).json(result);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -2045,12 +2045,12 @@ router.post("/finance/purchase-invoices", requireAuth, requireRbac("finance",nul
     }
 
     await client.query("COMMIT");
-    res.json(invoice);
+    return res.json(invoice);
   } catch (e: any) {
     await client.query("ROLLBACK").catch(() => {});
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -2265,9 +2265,9 @@ router.get("/finance/purchase-invoices/:id/match", requireAuth, requireRbac("fin
     }
     const result = await runThreeWayMatch(id, orgId);
     const can_override = await callerCanOverrideMatch(req);
-    res.json({ ...result, can_override });
+    return res.json({ ...result, can_override });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -2514,13 +2514,13 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
       }
     }
 
-    res.json({ ...result.rows[0], match: lockedMatch, journal_entry_id: journalEntryId });
+    return res.json({ ...result.rows[0], match: lockedMatch, journal_entry_id: journalEntryId });
   } catch (e: any) {
     if (inTxn) { try { await client.query("ROLLBACK"); } catch {} }
     const status = e?.statusCode || 500;
-    res.status(status).json({ error: e.message, details: e.details });
+    return res.status(status).json({ error: e.message, details: e.details });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -2872,13 +2872,13 @@ router.post("/finance/purchase-invoices/:id/void", requireAuth, requireRbac("fin
       metadata: { reversed_journal_entry_id: invoice.journal_entry_id, reversal_journal_entry_id: revId },
     }).catch((e: any) => { console.error("[Finance] audit log failed:", e?.message); });
 
-    res.json({ ...updated.rows[0], reversal_journal_entry_id: revId });
+    return res.json({ ...updated.rows[0], reversal_journal_entry_id: revId });
   } catch (e: any) {
     if (inTxn) { try { await client.query("ROLLBACK"); } catch {} }
     const status = e?.statusCode || 500;
-    res.status(status).json({ error: e.message, details: e.details });
+    return res.status(status).json({ error: e.message, details: e.details });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -2898,9 +2898,9 @@ router.get("/finance/purchase-invoices/:id/items", requireAuth, requireRbac("fin
        WHERE i.invoice_id=$1 AND p.org_id=$2 ORDER BY i.line_number`,
       [id, orgId],
     );
-    res.json(r.rows);
+    return res.json(r.rows);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -2926,9 +2926,9 @@ router.get("/finance/purchase-invoices/:id/grns", requireAuth, requireRbac("fina
        ORDER BY g.receive_date, g.id`,
       [id],
     );
-    res.json(r.rows);
+    return res.json(r.rows);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -2957,9 +2957,9 @@ router.get("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
       return res.status(403).json({ error: "Forbidden: out of branch scope" });
     }
     const effective = await getMatchTolerance(orgId, branchIdRaw);
-    res.json({ records: r.rows, effective, defaults: DEFAULT_TOLERANCE });
+    return res.json({ records: r.rows, effective, defaults: DEFAULT_TOLERANCE });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -3016,9 +3016,9 @@ router.delete("/finance/match-tolerances", requireAuth, requireRbac("finance",nu
     } finally {
       client.release();
     }
-    res.json({ deleted: deletedCount });
+    return res.json({ deleted: deletedCount });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -3178,9 +3178,9 @@ router.get("/finance/match-tolerances/history", requireAuth, requireRbac("financ
       return res.send(Buffer.from(buf));
     }
 
-    res.json({ records: r.rows });
+    return res.json({ records: r.rows });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -3255,9 +3255,9 @@ router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
     } finally {
       client.release();
     }
-    res.json(saved);
+    return res.json(saved);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -3817,7 +3817,7 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       return;
     }
 
-    res.json({
+    return res.json({
       rows,
       totals,
       by_supplier: Array.from(bySupplier.values()).sort((a, b) => b.total_breach - a.total_breach),
@@ -3825,7 +3825,7 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       filters: { from_date: fromDate, to_date: toDate, supplier_id: supplierId, branch_id: branchIdRaw, override_by: overrideBy },
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -4205,9 +4205,9 @@ router.get("/finance/vendor-payments/:id", requireAuth, requireRbac("finance",nu
     if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) return;
     const detail = await loadPaymentJournalDetail(id, orgId);
     if (!detail) return res.status(404).json({ error: "Not found" });
-    res.json(detail);
+    return res.json(detail);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -4266,13 +4266,13 @@ router.post("/finance/vendor-payments/:id/approve", requireAuth, requireRbac("fi
     }).catch(() => {});
 
     const detail = await loadPaymentJournalDetail(id, orgId);
-    res.json(detail);
+    return res.json(detail);
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
     const status = e?.statusCode || 500;
-    res.status(status).json({ error: e.message, details: e.details });
+    return res.status(status).json({ error: e.message, details: e.details });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -4420,13 +4420,13 @@ router.post("/finance/vendor-payments/:id/void", requireAuth, requireRbac("finan
     }).catch(() => {});
 
     const detail = await loadPaymentJournalDetail(id, orgId);
-    res.json({ ...updated.rows[0], reversal_journal_entry_id: revId, detail });
+    return res.json({ ...updated.rows[0], reversal_journal_entry_id: revId, detail });
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
     const status = e?.statusCode || 500;
-    res.status(status).json({ error: e.message, details: e.details });
+    return res.status(status).json({ error: e.message, details: e.details });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -4607,13 +4607,13 @@ router.post("/finance/vendor-payments/:id/settle", requireAuth, requireRbac("fin
     }).catch(() => {});
 
     const detail = await loadPaymentJournalDetail(id, orgId);
-    res.json({ ...detail, settlement_journal_entry_id: entryId });
+    return res.json({ ...detail, settlement_journal_entry_id: entryId });
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
     const status = e?.statusCode || 500;
-    res.status(status).json({ error: e.message, details: e.details });
+    return res.status(status).json({ error: e.message, details: e.details });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -4974,7 +4974,7 @@ router.post(
       }).catch(() => {});
 
       const detail = await loadPaymentJournalDetail(id, orgId);
-      res.json({
+      return res.json({
         ...updated.rows[0],
         reversal_journal_entry_id: advRevId,
         settlement_reversals: settlementReversals,
@@ -4983,9 +4983,9 @@ router.post(
     } catch (e: any) {
       try { await client.query("ROLLBACK"); } catch {}
       const status = e?.statusCode || 500;
-      res.status(status).json({ error: e.message, details: e.details });
+      return res.status(status).json({ error: e.message, details: e.details });
     } finally {
-      client.release();
+      return client.release();
     }
   },
 );
@@ -5016,9 +5016,9 @@ router.get("/finance/payroll/run/:id", requireAuth, requireRbac("finance",null,n
     const run = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
     if (run.rows.length === 0) return res.status(404).json({ error: "Not found" });
     const lines = await pool.query(`SELECT * FROM fin_payroll_lines WHERE payroll_run_id = $1`, [req.params.id]);
-    res.json({ ...run.rows[0], lines: lines.rows });
+    return res.json({ ...run.rows[0], lines: lines.rows });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5090,9 +5090,9 @@ router.post("/finance/payroll/run/:id/calculate", requireAuth, requireRbac("fina
 
     const updated = await pool.query(`SELECT * FROM fin_payroll_runs WHERE id = $1`, [req.params.id]);
     const lines = await pool.query(`SELECT * FROM fin_payroll_lines WHERE payroll_run_id = $1`, [req.params.id]);
-    res.json({ ...updated.rows[0], lines: lines.rows });
+    return res.json({ ...updated.rows[0], lines: lines.rows });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5104,9 +5104,9 @@ router.post("/finance/payroll/run/:id/approve", requireAuth, requireRbac("financ
       [userId, req.params.id]
     );
     if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5118,9 +5118,9 @@ router.post("/finance/payroll/run/:id/process", requireAuth, requireRbac("financ
       [req.params.id]
     );
     if (result.rows.length === 0) return res.status(400).json({ error: "Cannot process" });
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5264,9 +5264,9 @@ router.post("/finance/tds/challan", requireAuth, requireRbac("finance",null,null
       `UPDATE fin_tds_transactions SET challan_number = $1, challan_date = $2, bsr_code = $3 WHERE id = ANY($4)`,
       [challan_number, challan_date, bsr_code, transaction_ids]
     );
-    res.json({ updated: transaction_ids.length });
+    return res.json({ updated: transaction_ids.length });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5437,9 +5437,9 @@ router.post("/finance/budget/:id/approve", requireAuth, requireRbac("finance",nu
       [userId, req.params.id]
     );
     if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve" });
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5512,9 +5512,9 @@ router.get("/finance/bank-recon/unmatched", requireAuth, requireRbac("finance",n
         ORDER BY transaction_date, id`,
       [bankAccountId],
     );
-    res.json(result.rows);
+    return res.json(result.rows);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5570,9 +5570,9 @@ router.get("/finance/bank-recon/matched", requireAuth, requireRbac("finance",nul
         ORDER BY bs.matched_at DESC NULLS LAST, bs.transaction_date DESC, bs.id DESC`,
       [bankAccountId, orgId],
     );
-    res.json(result.rows);
+    return res.json(result.rows);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5710,9 +5710,9 @@ router.get("/finance/bank-recon/unmatched-payments", requireAuth, requireRbac("f
 
     const outgoing = outResult.rows.map((r: any) => ({ ...r, direction: "outgoing" }));
     const incoming = inResult.rows.map((r: any) => ({ ...r, direction: "incoming" }));
-    res.json([...outgoing, ...incoming]);
+    return res.json([...outgoing, ...incoming]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -5928,9 +5928,9 @@ router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance"
     }
 
     suggestions.sort((a, b) => b.score - a.score);
-    res.json(suggestions);
+    return res.json(suggestions);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -6132,12 +6132,12 @@ router.post("/finance/bank-recon/match", requireAuth, requireRbac("finance",null
       },
     }).catch(() => {});
 
-    res.json(updated.rows[0]);
+    return res.json(updated.rows[0]);
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -6197,12 +6197,12 @@ router.post("/finance/bank-recon/unmatch", requireAuth, requireRbac("finance",nu
       metadata: { previous_journal_entry_id: prevJe, bank_account_id: stmt.bank_account_id },
     }).catch(() => {});
 
-    res.json(updated.rows[0]);
+    return res.json(updated.rows[0]);
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -6433,7 +6433,7 @@ router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",
     const debitCount = debitsRes.rows[0]?.c ?? 0;
     const needsReview = Math.max(0, debitCount - autoMatched);
 
-    res.json({
+    return res.json({
       inserted,
       auto_matched: autoMatched,
       needs_review: needsReview,
@@ -6441,9 +6441,9 @@ router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",
     });
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   } finally {
-    client.release();
+    return client.release();
   }
 });
 
@@ -6539,9 +6539,9 @@ router.put("/finance/bank-recon/settings", requireAuth, requireRbac("finance",nu
       metadata: { auto_match_enabled: enabled, bank_account_id: bankAccountId },
     }).catch(() => {});
 
-    res.json({ org_id: orgId, bank_account_id: bankAccountId, auto_match_enabled: enabled });
+    return res.json({ org_id: orgId, bank_account_id: bankAccountId, auto_match_enabled: enabled });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -6728,7 +6728,7 @@ router.post("/finance/ai/bill-anomaly", requireAuth, requireRbac("finance",null,
     const zScore = stddev > 0 ? (billAmount - avg) / stddev : 0;
     const isAnomaly = Math.abs(zScore) > 2;
 
-    res.json({
+    return res.json({
       bill_id,
       bill_amount: billAmount,
       average_amount: Math.round(avg),
@@ -6740,7 +6740,7 @@ router.post("/finance/ai/bill-anomaly", requireAuth, requireRbac("finance",null,
         : 'Bill amount is within normal range.',
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 

@@ -122,8 +122,8 @@ router.post("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,nul
       }
     }
 
-    res.status(201).json(order);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(order);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -160,8 +160,8 @@ router.get("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,
       WHERE o.id = ${id}
     `);
     if (result.rows.length === 0) return res.status(404).json({ error: "Order not found" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/orders/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -201,8 +201,8 @@ router.patch("/pharmacy/udd/orders/:id/status", requireAuth, requireRbac("pharma
     }
 
     if (result.rows.length === 0) return res.status(404).json({ error: "Order not found" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -248,8 +248,8 @@ router.patch("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",nul
       }
     }
 
-    res.json(order);
-  } catch (err) { dbError(res, err); }
+    return res.json(order);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/schedules", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -303,8 +303,8 @@ router.post("/pharmacy/udd/schedules/generate", requireAuth, requireRbac("pharma
         }
       }
     }
-    res.json({ generated: count });
-  } catch (err) { dbError(res, err); }
+    return res.json({ generated: count });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/udd/cart-fills/generate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -360,8 +360,8 @@ router.post("/pharmacy/udd/cart-fills/generate", requireAuth, requireRbac("pharm
       itemCount++;
     }
 
-    res.status(201).json({ ...cart, item_count: itemCount });
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json({ ...cart, item_count: itemCount });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/cart-fills", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -407,8 +407,8 @@ router.get("/pharmacy/udd/cart-fills/:id", requireAuth, requireRbac("pharmacy",n
       ORDER BY p.last_name, p.first_name, cfi.scheduled_time
     `);
 
-    res.json({ ...(cartResult.rows[0] as any), items: items.rows });
-  } catch (err) { dbError(res, err); }
+    return res.json({ ...(cartResult.rows[0] as any), items: items.rows });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/cart-fill-items/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -432,8 +432,8 @@ router.patch("/pharmacy/udd/cart-fill-items/:id", requireAuth, requireRbac("phar
       WHERE id = ${id} RETURNING *
     `);
     if (result.rows.length === 0) return res.status(404).json({ error: "Item not found" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/cart-fills/:id/verify", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -464,15 +464,15 @@ router.patch("/pharmacy/udd/cart-fills/:id/verify", requireAuth, requireRbac("ph
         UPDATE udd_cart_fills SET second_verified_by_name = ${verifiedByName}, second_verified_at = NOW(),
           status = 'verified', updated_at = NOW() WHERE id = ${id} RETURNING *
       `);
-      res.json(result.rows[0]);
+      return res.json(result.rows[0]);
     } else {
       const result = await db.execute(sql`
         UPDATE udd_cart_fills SET verified_by_name = ${verifiedByName}, verified_at = NOW(),
           status = 'first_verified', updated_at = NOW() WHERE id = ${id} RETURNING *
       `);
-      res.json(result.rows[0]);
+      return res.json(result.rows[0]);
     }
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/cart-fills/:id/dispatch", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -489,8 +489,8 @@ router.patch("/pharmacy/udd/cart-fills/:id/dispatch", requireAuth, requireRbac("
     const result = await db.execute(sql`
       UPDATE udd_cart_fills SET status = 'dispatched', dispatched_at = NOW(), updated_at = NOW() WHERE id = ${id} RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -527,8 +527,8 @@ router.post("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"
       `);
     }
 
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/mar", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -594,8 +594,8 @@ router.get("/pharmacy/udd/mar/grid", requireAuth, requireRbac("pharmacy",null,nu
       });
     }
 
-    res.json({ date: targetDate, medications: Object.values(drugs) });
-  } catch (err) { dbError(res, err); }
+    return res.json({ date: targetDate, medications: Object.values(drugs) });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/reconciliation", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -702,8 +702,8 @@ router.get("/pharmacy/udd/reconciliation", requireAuth, requireRbac("pharmacy",n
       discrepancies: reconciliation.filter(r => r.discrepancy).length,
     };
 
-    res.json({ summary, details: reconciliation });
-  } catch (err) { dbError(res, err); }
+    return res.json({ summary, details: reconciliation });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -759,8 +759,8 @@ router.post("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",nu
       RETURNING *
     `);
 
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -801,8 +801,8 @@ router.patch("/pharmacy/udd/prn-requests/:id/review", requireAuth, requireRbac("
       WHERE id = ${id} AND status = 'requested' RETURNING *
     `);
     if (result.rows.length === 0) return res.status(404).json({ error: "PRN request not found or already reviewed" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/udd/prn-requests/:id/dispense", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -817,8 +817,8 @@ router.patch("/pharmacy/udd/prn-requests/:id/dispense", requireAuth, requireRbac
       WHERE id = ${id} AND status = 'approved' RETURNING *
     `);
     if (result.rows.length === 0) return res.status(404).json({ error: "PRN request not found or not approved" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/prn-requests/:orderId/usage", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -838,12 +838,12 @@ router.get("/pharmacy/udd/prn-requests/:orderId/usage", requireAuth, requireRbac
 
     const order = await db.execute(sql`SELECT prn_min_interval_minutes, drug_name FROM udd_medication_orders WHERE id = ${orderId}`);
 
-    res.json({
+    return res.json({
       order: order.rows[0] || null,
       usage: usage.rows,
       totalRequests: usage.rows.length
     });
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -993,8 +993,8 @@ router.get("/pharmacy/udd/ward-patients", requireAuth, requireRbac("pharmacy",nu
       ORDER BY b.bed_number
     `);
 
-    res.json(result.rows);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/udd/frequency-config", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {
@@ -1009,9 +1009,9 @@ router.get("/pharmacy/udd/frequency-config", requireAuth, requireRbac("pharmacy"
       }
       return res.json(config);
     }
-    res.json(FREQUENCY_TIMES);
+    return res.json(FREQUENCY_TIMES);
   } catch {
-    res.json(FREQUENCY_TIMES);
+    return res.json(FREQUENCY_TIMES);
   }
 });
 
@@ -1034,8 +1034,8 @@ router.put("/pharmacy/udd/frequency-config", requireAuth, requireRbac("pharmacy"
       `);
     }
     Object.assign(FREQUENCY_TIMES, config);
-    res.json({ success: true, config: FREQUENCY_TIMES });
-  } catch (err) { dbError(res, err); }
+    return res.json({ success: true, config: FREQUENCY_TIMES });
+  } catch (err) { return dbError(res, err); }
 });
 
 export default router;

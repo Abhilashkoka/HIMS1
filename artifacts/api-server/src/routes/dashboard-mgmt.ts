@@ -837,7 +837,7 @@ async function seedDashboards() {
 
     for (const a of dash.assignments) {
       await pool.query(`INSERT INTO dash_assignments (dashboard_id, assignment_type, role_name, display_mode, priority, embed_in_module, embed_position) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [dashId, a.type, a.role || null, a.mode, a.priority, (a as any).embed_in || null, (a as any).embed_pos || "top"]);
+        [dashId, a.type, (a as any).role || null, a.mode, a.priority, (a as any).embed_in || null, (a as any).embed_pos || "top"]);
     }
 
     await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,1,$2,'Initial creation',1)`,
@@ -993,8 +993,8 @@ router.post("/:id/publish", requireAuth, requireRbac("dashboard",null,null,"crea
     const { rows: widgets } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
     await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,$2,$3,'Published',$4)`,
       [req.params.id, rows[0].version, JSON.stringify({ dashboard: rows[0], widgets }), userId]);
-    res.json(rows[0]);
-  } catch (e: any) { safeError(res, e); }
+    return res.json(rows[0]);
+  } catch (e: any) { return safeError(res, e); }
 });
 
 router.post("/:id/archive", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
@@ -1017,8 +1017,8 @@ router.post("/:id/clone", requireAuth, requireRbac("dashboard",null,null,"create
       await pool.query(`INSERT INTO dash_dashboard_widgets (dashboard_id, widget_library_id, widget_key, grid_x, grid_y, grid_w, grid_h, config, visibility_condition, drill_down_enabled, drill_down_target, drill_down_params, alert_enabled, alert_conditions, sort_order, is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
         [nr[0].id, w.widget_library_id, w.widget_key, w.grid_x, w.grid_y, w.grid_w, w.grid_h, JSON.stringify(w.config), w.visibility_condition ? JSON.stringify(w.visibility_condition) : null, w.drill_down_enabled, w.drill_down_target, w.drill_down_params ? JSON.stringify(w.drill_down_params) : null, w.alert_enabled, w.alert_conditions ? JSON.stringify(w.alert_conditions) : null, w.sort_order, w.is_visible]);
     }
-    res.json(nr[0]);
-  } catch (e: any) { safeError(res, e); }
+    return res.json(nr[0]);
+  } catch (e: any) { return safeError(res, e); }
 });
 
 router.delete("/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response, next) => {
@@ -1042,8 +1042,8 @@ router.post("/:id/restore/:version", requireAuth, requireRbac("dashboard",null,n
   try {
     const { rows: vr } = await pool.query(`SELECT * FROM dash_versions WHERE dashboard_id=$1 AND version_number=$2`, [req.params.id, req.params.version]);
     if (!vr.length) return res.status(404).json({ error: "Version not found" });
-    res.json({ restored: true, version: vr[0].version_number });
-  } catch (e: any) { safeError(res, e); }
+    return res.json({ restored: true, version: vr[0].version_number });
+  } catch (e: any) { return safeError(res, e); }
 });
 
 router.post("/:id/widgets", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
@@ -1085,8 +1085,8 @@ router.post("/:id/layout", requireAuth, requireRbac("dashboard",null,null,"creat
     const { rows: allW } = await pool.query(`SELECT * FROM dash_dashboard_widgets WHERE dashboard_id=$1`, [req.params.id]);
     await pool.query(`INSERT INTO dash_versions (dashboard_id, version_number, snapshot, change_summary, created_by) VALUES ($1,$2,$3,'Layout updated',$4)`,
       [req.params.id, dr[0].version, JSON.stringify({ dashboard: dr[0], widgets: allW }), userId]);
-    res.json({ success: true, version: dr[0].version });
-  } catch (e: any) { safeError(res, e); }
+    return res.json({ success: true, version: dr[0].version });
+  } catch (e: any) { return safeError(res, e); }
 });
 
 router.post("/data/widget", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
@@ -1095,8 +1095,8 @@ router.post("/data/widget", requireAuth, requireRbac("dashboard",null,null,"crea
     const fn = queryEngine[widget_key];
     if (!fn) return res.status(404).json({ error: `Widget query not found: ${widget_key}` });
     const data = await cachedQuery(widget_key, () => fn(filters || {}), filters);
-    res.json({ widget_key, data, generated_at: new Date().toISOString() });
-  } catch (e: any) { res.status(500).json({ error: e.message, widget_key: req.body.widget_key }); }
+    return res.json({ widget_key, data, generated_at: new Date().toISOString() });
+  } catch (e: any) { return res.status(500).json({ error: e.message, widget_key: req.body.widget_key }); }
 });
 
 router.post("/data/dashboard", requireAuth, requireRbac("dashboard",null,null,"create"), async (req: Request, res: Response) => {
@@ -1682,12 +1682,12 @@ router.post("/custom-widgets/preview", requireAuth, requireRbac("dashboard",null
     }
 
     const formatted = formatCustomResult(result.rows, def, display_config || {});
-    res.json({ data: formatted, row_count: result.rows.length });
+    return res.json({ data: formatted, row_count: result.rows.length });
   } catch (e: any) {
     if (e.message?.includes("not allowed") || e.message?.includes("Invalid")) {
       return res.status(400).json({ error: e.message });
     }
-    safeError(res, e);
+    return safeError(res, e);
   }
 });
 
@@ -1743,12 +1743,12 @@ router.post("/custom-widgets", requireAuth, requireRbac("dashboard",null,null,"c
       }
     };
 
-    res.json(cw);
+    return res.json(cw);
   } catch (e: any) {
     if (e.message?.includes("not allowed") || e.message?.includes("Invalid")) {
       return res.status(400).json({ error: e.message });
     }
-    safeError(res, e);
+    return safeError(res, e);
   }
 });
 
@@ -1791,8 +1791,8 @@ router.put("/custom-widgets/:id", requireAuth, requireRbac("dashboard",null,null
       }
     };
 
-    res.json(cw);
-  } catch (e: any) { safeError(res, e); }
+    return res.json(cw);
+  } catch (e: any) { return safeError(res, e); }
 });
 
 router.delete("/custom-widgets/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
@@ -1806,8 +1806,8 @@ router.delete("/custom-widgets/:id", requireAuth, requireRbac("dashboard",null,n
     delete queryEngine[wk];
     await pool.query(`UPDATE dash_widget_library SET is_active=false WHERE widget_key=$1`, [wk]);
 
-    res.json({ success: true });
-  } catch (e: any) { safeError(res, e); }
+    return res.json({ success: true });
+  } catch (e: any) { return safeError(res, e); }
 });
 
 export { queryEngine, widgetCache };

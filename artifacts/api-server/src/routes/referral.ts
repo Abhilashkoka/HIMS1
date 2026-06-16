@@ -638,8 +638,8 @@ router.post("/referral/partners/quick-add", requireAuth, requireRbac("referral",
         [u.orgId, rows[0].id, u.id, `Quick-add RMP partner: ${doctor_name}. Incentive payments permanently blocked per NMC regulations.`]);
     }
 
-    res.status(201).json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/referral/partners", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
@@ -698,8 +698,8 @@ router.get("/referral/partners/:id", requireAuth, requireRbac("referral",null,nu
       SELECT * FROM partner_health_scores WHERE partner_id = $1 ORDER BY score_month DESC LIMIT 6
     `, [req.params.id]);
 
-    res.json({ partner: rows[0], monthly_trend: trend.rows, health_scores: healthScores.rows });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ partner: rows[0], monthly_trend: trend.rows, health_scores: healthScores.rows });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/partners", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -726,8 +726,8 @@ router.post("/referral/partners", requireAuth, requireRbac("referral",null,null,
         [u.orgId, rows[0].id, u.id, `New RMP partner registered: ${b.partner_name}. Incentive payments will be permanently blocked per NMC regulations.`]);
     }
 
-    res.status(201).json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.put("/referral/partners/:id", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
@@ -744,8 +744,8 @@ router.put("/referral/partners/:id", requireAuth, requireRbac("referral",null,nu
     if (sets.length === 0) return res.status(400).json({ error: "No fields to update" });
     sets.push("updated_at = NOW()");
     const { rows } = await pool.query(`UPDATE referral_partners SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params);
-    res.json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/partners/:id/kyc-verify", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -765,8 +765,8 @@ router.post("/referral/partners/:id/kyc-verify", requireAuth, requireRbac("refer
     await pool.query(`INSERT INTO compliance_audit_log (org_id, event_type, partner_id, user_id, event_description, severity) VALUES ($1, 'kyc_verified', $2, $3, $4, 'info')`,
       [u.orgId, req.params.id, u.id, `KYC verified for ${rows[0].partner_name}`]);
 
-    res.json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/partners/:id/assign-plan", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -788,8 +788,8 @@ router.post("/referral/partners/:id/assign-plan", requireAuth, requireRbac("refe
     if (!plan[0]) return res.status(404).json({ error: "Incentive plan not found" });
 
     await pool.query(`UPDATE referral_incentive_plans SET partner_id = $1 WHERE id = $2 AND org_id = $3`, [req.params.id, plan_id, u.orgId]);
-    res.json({ message: "Plan assigned successfully", partner: partner[0].partner_name, plan: plan[0].plan_name });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Plan assigned successfully", partner: partner[0].partner_name, plan: plan[0].plan_name });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/referral/partners/:id/ledger", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
@@ -866,7 +866,7 @@ router.post("/referral/incoming", requireAuth, requireRbac("referral",null,null,
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { clinical_text: b.clinical_summary || "" }, customPrompt: "Rate urgency of this referral: routine | urgent | emergency. Reply with ONE word only.", maxTokens: 10, temperature: 0.1 })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         const detectedUrgency = aiData?.result?.text?.trim().toLowerCase();
         if (['routine','urgent','emergency'].includes(detectedUrgency) && detectedUrgency !== b.urgency) {
           riskFactors.ai_urgency_override = detectedUrgency;
@@ -882,8 +882,8 @@ router.post("/referral/incoming", requireAuth, requireRbac("referral",null,null,
 
     await pool.query(`UPDATE referral_partners SET total_referrals_received = total_referrals_received + 1, last_referral_date = CURRENT_DATE, updated_at = NOW() WHERE id = $1`, [b.partner_id]);
 
-    res.status(201).json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/outgoing", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -905,7 +905,7 @@ router.post("/referral/outgoing", requireAuth, requireRbac("referral",null,null,
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { reason: b.referral_reason, diagnosis: b.clinical_summary, urgency: b.urgency, to_doctor: b.referred_to_doctor_name, to_hospital: b.referred_to_hospital_name, to_department: b.referred_to_department }, customPrompt: "Generate a professional medical referral letter for an Indian hospital. Use formal clinical language. Include sections: reason for referral, relevant history, specific request. Format as a proper letter.", maxTokens: 512, temperature: 0.3 })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         aiDraft = aiData?.result?.text || "";
       }
     } catch {}
@@ -925,8 +925,8 @@ router.post("/referral/outgoing", requireAuth, requireRbac("referral",null,null,
       await pool.query(`UPDATE referral_partners SET total_referrals_sent = total_referrals_sent + 1, last_referral_date = CURRENT_DATE, updated_at = NOW() WHERE id = $1`, [b.partner_id]);
     }
 
-    res.status(201).json({ ...rows[0], ai_letter_draft: aiDraft || null });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json({ ...rows[0], ai_letter_draft: aiDraft || null });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/internal", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -943,8 +943,8 @@ router.post("/referral/internal", requireAuth, requireRbac("referral",null,null,
       RETURNING *
     `, [u.orgId, writeBranch, refNum, b.referred_by_doctor_id || u.id, b.referred_to_dept_id, b.referred_to_internal_doctor_id, b.referred_to_department, b.patient_id, b.visit_id, b.referral_reason, b.clinical_summary, b.urgency || 'routine', b.specialty_needed, u.id]);
 
-    res.status(201).json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/referral/transactions", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
@@ -997,8 +997,8 @@ router.get("/referral/transactions/:id", requireAuth, requireRbac("referral",nul
     if (!rows[0]) return res.status(404).json({ error: "Transaction not found" });
 
     const letters = await pool.query("SELECT * FROM referral_letters WHERE referral_transaction_id = $1", [req.params.id]);
-    res.json({ transaction: rows[0], letters: letters.rows });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ transaction: rows[0], letters: letters.rows });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.put("/referral/transactions/:id/patient-arrived", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
@@ -1008,8 +1008,8 @@ router.put("/referral/transactions/:id/patient-arrived", requireAuth, requireRba
       UPDATE referral_transactions SET patient_arrived = TRUE, patient_arrived_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *
     `, [req.params.id]);
     if (!rows[0]) return res.status(404).json({ error: "Transaction not found" });
-    res.json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/transactions/:id/request-feedback", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1059,15 +1059,15 @@ router.post("/referral/ai/extract-letter", requireAuth, requireRbac("referral",n
         })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         let extracted: any = {};
         try { extracted = JSON.parse(aiData?.result?.text || "{}"); } catch { extracted = { raw_ai_response: aiData?.result?.text }; }
         return res.json({ extracted, ai_available: true });
       }
     } catch {}
 
-    res.json({ extracted: { raw_text: letter_text, note: "AI service unavailable. Manual data entry required." }, ai_available: false });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ extracted: { raw_text: letter_text, note: "AI service unavailable. Manual data entry required." }, ai_available: false });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/ai/detect-urgency", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1088,14 +1088,14 @@ router.post("/referral/ai/detect-urgency", requireAuth, requireRbac("referral",n
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { clinical_text }, customPrompt: "Rate urgency of this referral: routine | urgent | emergency. Reply with ONE word only.", maxTokens: 10, temperature: 0.1 })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         const u = aiData?.result?.text?.trim().toLowerCase() || 'routine';
         return res.json({ urgency: ['routine','urgent','emergency'].includes(u) ? u : 'routine', method: 'ai', confidence: 75 });
       }
     } catch {}
 
-    res.json({ urgency: 'routine', method: 'default', confidence: 50 });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ urgency: 'routine', method: 'default', confidence: 50 });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/ai/match-specialist", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1117,7 +1117,7 @@ router.post("/referral/ai/match-specialist", requireAuth, requireRbac("referral"
         })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         let match: any = {};
         try { match = JSON.parse(aiData?.result?.text || "{}"); } catch { match = { raw: aiData?.result?.text }; }
         return res.json({ match, doctors, ai_available: true });
@@ -1125,12 +1125,12 @@ router.post("/referral/ai/match-specialist", requireAuth, requireRbac("referral"
     } catch {}
 
     const filtered = doctors.filter((d: any) => d.specialty?.toLowerCase().includes((specialty_needed || '').toLowerCase()));
-    res.json({
+    return res.json({
       match: { recommended_doctor_id: filtered[0]?.id || null, recommendation_reason: "Matched by specialty keyword", confidence: 60 },
       doctors: filtered.length > 0 ? filtered : doctors.slice(0, 5),
       ai_available: false
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/ai/predict-noshow", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1194,14 +1194,14 @@ router.post("/referral/ai/generate-letter", requireAuth, requireRbac("referral",
         })
       });
       if (aiResp.ok) {
-        const aiData = await aiResp.json();
+        const aiData: any = await aiResp.json();
         return res.json({ letter: aiData?.result?.text || "", ai_generated: true });
       }
     } catch {}
 
     const fallback = `Dear Dr. ${b.to_doctor || '[Doctor Name]'},\n\nRe: Referral for ${b.reason || 'Specialist Consultation'}\n\nI am referring the above patient for your expert opinion and management.\n\nClinical Summary: ${b.diagnosis || '[To be filled]'}\nUrgency: ${b.urgency || 'Routine'}\n\nKindly evaluate and advise.\n\nWith warm regards,\nDr. ${b.referring_doctor || '[Your Name]'}\n${b.referring_hospital || '[Hospital]'}`;
-    res.json({ letter: fallback, ai_generated: false });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ letter: fallback, ai_generated: false });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/ai/detect-anomalies", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1275,8 +1275,8 @@ router.post("/referral/incentive/approve/:transactionId", requireAuth, requireRb
     await pool.query(`INSERT INTO compliance_audit_log (org_id, event_type, referral_transaction_id, partner_id, user_id, event_description, severity) VALUES ($1, 'payment_approved', $2, $3, $4, $5, 'info')`,
       [u.orgId, rows[0].id, rows[0].referred_by_partner_id, u.id, `Incentive of Rs. ${rows[0].total_incentive_net} approved for referral ${rows[0].referral_number}`]);
 
-    res.json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/incentive/approve-bulk", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1302,13 +1302,13 @@ router.post("/referral/incentive/approve-bulk", requireAuth, requireRbac("referr
       await pool.query(`UPDATE referral_transactions SET incentive_status = 'approved', incentive_approved_by = $2, incentive_approved_at = NOW(), updated_at = NOW() WHERE id = ANY($1) AND incentive_status IN ('calculated','on_hold')`, [validIds, u.id]);
     }
 
-    res.json({
+    return res.json({
       approved: validIds.length,
       blocked_rmp: blockedIds.length,
       blocked_ids: blockedIds,
       denied_out_of_scope: transaction_ids.length - allowedIds.length,
     });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.put("/referral/incentive/hold/:transactionId", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
@@ -1357,8 +1357,8 @@ router.post("/referral/incentive-plans", requireAuth, requireRbac("referral",nul
       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15)
       RETURNING *
     `, [u.orgId, b.plan_name, b.plan_description, b.partner_type, b.partner_id, JSON.stringify(b.incentive_rules || []), JSON.stringify(b.milestone_bonuses || []), b.payment_cycle || 'monthly', b.tds_applicable !== false, b.tds_section || '194H', b.tds_percent || 10, b.effective_from || new Date().toISOString().split('T')[0], b.effective_to, b.legal_disclaimer, u.id]);
-    res.status(201).json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ═══════════════════════════════════════════════════════
@@ -1602,8 +1602,8 @@ router.get("/referral/loyalty/:patientId", requireAuth, requireRbac("referral",n
     if (!await loadPatientInScope(req, res, String(req.params.patientId))) return;
     const { rows } = await pool.query("SELECT * FROM patient_loyalty WHERE patient_id = $1 AND org_id = $2", [req.params.patientId, u.orgId]);
     if (!rows[0]) return res.json({ patient_id: req.params.patientId, total_points: 0, available_points: 0, points_log: [] });
-    res.json(rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/referral/loyalty/redeem", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
@@ -1623,8 +1623,8 @@ router.post("/referral/loyalty/redeem", requireAuth, requireRbac("referral",null
       UPDATE patient_loyalty SET redeemed_points = redeemed_points + $2, available_points = available_points - $2, points_log = $3::jsonb, updated_at = NOW() WHERE patient_id = $1 AND org_id = $4 RETURNING *
     `, [patient_id, points_to_redeem, JSON.stringify(newLog), u.orgId]);
 
-    res.json({ ...updated[0], discount_amount: discount });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ ...updated[0], discount_amount: discount });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ═══════════════════════════════════════════════════════

@@ -304,8 +304,8 @@ router.post("/government-schemes/schemes", requireRbac("billing","billing_tpa",n
         ${JSON.stringify(b.config || {})})
       RETURNING *
     `);
-    res.json({ message: "Scheme created", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "create scheme"); }
+    return res.json({ message: "Scheme created", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "create scheme"); }
 });
 
 router.patch("/government-schemes/schemes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -324,8 +324,8 @@ router.patch("/government-schemes/schemes/:id", requireRbac("billing","billing_t
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE government_schemes SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Scheme updated", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "update scheme"); }
+    return res.json({ message: "Scheme updated", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "update scheme"); }
 });
 
 router.delete("/government-schemes/schemes/:id", requireRbac("billing","billing_tpa",null,"void"), async (req: Request, res: Response) => {
@@ -333,8 +333,8 @@ router.delete("/government-schemes/schemes/:id", requireRbac("billing","billing_
     const { id } = req.params;
     const result = await db.execute(sql`DELETE FROM government_schemes WHERE id = ${Number(id)} RETURNING id, scheme_name`);
     if (!result.rows[0]) return res.status(404).json({ error: "Scheme not found" });
-    res.json({ message: "Scheme deleted", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "delete scheme"); }
+    return res.json({ message: "Scheme deleted", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "delete scheme"); }
 });
 
 router.post("/government-schemes/pmjay/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -351,8 +351,8 @@ router.post("/government-schemes/pmjay/verify", requireRbac("billing","billing_t
       card_valid: true,
       message: "Beneficiary verified successfully (stub response - connect to PMJAY NHA API for live verification)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "PMJAY verify"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "PMJAY verify"); }
 });
 
 router.get("/government-schemes/pmjay/hbp-packages", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -388,8 +388,8 @@ router.post("/government-schemes/pmjay/pre-auth", requireRbac("billing","billing
         ${JSON.stringify(b.documents || [])}, ${JSON.stringify(log)}, ${b.notes || null})
       RETURNING *
     `);
-    res.json({ message: "PMJAY pre-auth submitted", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "PMJAY pre-auth"); }
+    return res.json({ message: "PMJAY pre-auth submitted", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "PMJAY pre-auth"); }
 });
 
 router.get("/government-schemes/pmjay/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -437,8 +437,8 @@ router.patch("/government-schemes/pmjay/transactions/:id", requireRbac("billing"
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE pmjay_transactions SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "PMJAY update"); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "PMJAY update"); }
 });
 
 router.post("/government-schemes/pmjay/claim-status-sync", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -455,8 +455,8 @@ router.post("/government-schemes/pmjay/claim-status-sync", requireRbac("billing"
       last_sync: new Date().toISOString(),
       message: "Claim status synced (stub response - connect to PMJAY NHA portal for live sync)"
     };
-    res.json(mockSync);
-  } catch (e: unknown) { handleError(res, e, "PMJAY claim sync"); }
+    return res.json(mockSync);
+  } catch (e: unknown) { return handleError(res, e, "PMJAY claim sync"); }
 });
 
 router.post("/government-schemes/cghs/validate", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -471,8 +471,8 @@ router.post("/government-schemes/cghs/validate", requireRbac("billing","billing_
       card_valid: true,
       message: "CGHS card validated (stub response - connect to CGHS portal for live validation)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "CGHS validate"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "CGHS validate"); }
 });
 
 router.post("/government-schemes/cghs/ward-entitlement", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -487,11 +487,11 @@ router.post("/government-schemes/cghs/ward-entitlement", requireRbac("billing","
 
     if (result.rows.length > 0) {
       const row = result.rows[0] as Record<string, unknown>;
-      res.json({ pay_level: level, ward: row.ward, room_rent_limit: row.room_rent_limit });
+      return res.json({ pay_level: level, ward: row.ward, room_rent_limit: row.room_rent_limit });
     } else {
-      res.json({ pay_level: level, ward: "general", room_rent_limit: 1000 });
+      return res.json({ pay_level: level, ward: "general", room_rent_limit: 1000 });
     }
-  } catch (e: unknown) { handleError(res, e, "CGHS entitlement"); }
+  } catch (e: unknown) { return handleError(res, e, "CGHS entitlement"); }
 });
 
 router.post("/government-schemes/cghs/transactions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -518,8 +518,8 @@ router.post("/government-schemes/cghs/transactions", requireRbac("billing","bill
         ${JSON.stringify(b.documents || [])}, ${JSON.stringify(log)}, ${b.notes || null})
       RETURNING *
     `);
-    res.json({ message: "CGHS transaction created", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "CGHS create"); }
+    return res.json({ message: "CGHS transaction created", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "CGHS create"); }
 });
 
 router.get("/government-schemes/cghs/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -561,8 +561,8 @@ router.patch("/government-schemes/cghs/transactions/:id", requireRbac("billing",
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE cghs_transactions SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "CGHS update"); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "CGHS update"); }
 });
 
 router.post("/government-schemes/echs/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -577,8 +577,8 @@ router.post("/government-schemes/echs/verify", requireRbac("billing","billing_tp
       card_valid: true,
       message: "ECHS card verified (stub response - connect to ECHS portal for live verification)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "ECHS verify"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "ECHS verify"); }
 });
 
 router.post("/government-schemes/echs/transactions", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -602,13 +602,13 @@ router.post("/government-schemes/echs/transactions", requireRbac("billing","bill
         ${JSON.stringify(b.documents || [])}, ${JSON.stringify(log)}, ${b.notes || null})
       RETURNING *
     `);
-    res.json({
+    return res.json({
       message: "ECHS transaction created",
       data: result.rows[0],
       zo_approval_required: requiresZo,
       zo_message: requiresZo ? "Procedure cost exceeds ₹50,000 — Zone Office approval required" : null
     });
-  } catch (e: unknown) { handleError(res, e, "ECHS create"); }
+  } catch (e: unknown) { return handleError(res, e, "ECHS create"); }
 });
 
 router.get("/government-schemes/echs/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -651,8 +651,8 @@ router.patch("/government-schemes/echs/transactions/:id", requireRbac("billing",
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE echs_transactions SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "ECHS update"); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "ECHS update"); }
 });
 
 router.post("/government-schemes/state/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -675,8 +675,8 @@ router.post("/government-schemes/state/verify", requireRbac("billing","billing_t
       eligible: true,
       message: `Beneficiary verified for ${schemeName} (stub response - connect to state portal for live verification)`
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "state scheme verify"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "state scheme verify"); }
 });
 
 router.get("/government-schemes/state/packages", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -736,8 +736,8 @@ router.post("/government-schemes/state/transactions", requireRbac("billing","bil
         ${JSON.stringify(b.documents || [])}, ${JSON.stringify(log)}, ${b.notes || null})
       RETURNING *
     `);
-    res.json({ message: "State scheme transaction created", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "state scheme create"); }
+    return res.json({ message: "State scheme transaction created", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "state scheme create"); }
 });
 
 router.get("/government-schemes/state/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -782,8 +782,8 @@ router.patch("/government-schemes/state/transactions/:id", requireRbac("billing"
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE state_scheme_transactions SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: unknown) { handleError(res, e, "state scheme update"); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: unknown) { return handleError(res, e, "state scheme update"); }
 });
 
 router.post("/government-schemes/esi/verify", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -801,8 +801,8 @@ router.post("/government-schemes/esi/verify", requireRbac("billing","billing_tpa
       contribution_valid: true,
       message: "ESI beneficiary verified (stub response - connect to ESIC portal for live verification)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "ESI verify"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "ESI verify"); }
 });
 
 router.post("/government-schemes/esi/referral", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -823,8 +823,8 @@ router.post("/government-schemes/esi/referral", requireRbac("billing","billing_t
       valid_until: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       message: "ESI referral generated (stub response - connect to ESIC portal for live referral)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "ESI referral"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "ESI referral"); }
 });
 
 router.post("/government-schemes/esi/claim", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -844,8 +844,8 @@ router.post("/government-schemes/esi/claim", requireRbac("billing","billing_tpa"
       submitted_at: new Date().toISOString(),
       message: "ESI claim submitted (stub response - connect to ESIC portal for live claim submission)"
     };
-    res.json(mockResponse);
-  } catch (e: unknown) { handleError(res, e, "ESI claim"); }
+    return res.json(mockResponse);
+  } catch (e: unknown) { return handleError(res, e, "ESI claim"); }
 });
 
 router.get("/government-schemes/claim-tracker", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {

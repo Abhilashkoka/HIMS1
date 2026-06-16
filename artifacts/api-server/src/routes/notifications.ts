@@ -110,8 +110,8 @@ router.post("/notifications/push-subscription", async (req: Request, res: Respon
     `);
 
     const b = req.body;
-    const userId = (req as Record<string, unknown>).user
-      ? ((req as Record<string, unknown>).user as { id?: number }).id || null
+    const userId = (req as unknown as Record<string, unknown>).user
+      ? ((req as unknown as Record<string, unknown>).user as { id?: number }).id || null
       : null;
     const result = await db.execute(sql`
       INSERT INTO push_subscriptions (endpoint, keys_p256dh, keys_auth, topics, user_id)

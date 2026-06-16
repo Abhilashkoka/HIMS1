@@ -234,14 +234,14 @@ router.get("/pharmacy/med-reconciliation/admission-status/:admissionId", require
     else if (anyPending) overallStatus = "in_progress";
     else if (hasAdmission) overallStatus = "partial";
 
-    res.json({
+    return res.json({
       overallStatus,
       hasAdmissionReconciliation: hasAdmission,
       totalReconciliations: reconciliations.length,
       unresolvedDiscrepancies: totalUnresolved,
       reconciliations,
     });
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation/trigger-transfer", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -297,12 +297,12 @@ router.post("/pharmacy/med-reconciliation/trigger-transfer", requireAuth, requir
       `);
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       reconciliation: recon,
       sendingWardMedications: sendingMeds.length,
       discrepanciesGenerated: transferDiscrepancies.length,
     });
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -362,13 +362,13 @@ router.get("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmac
       SELECT * FROM udd_medication_orders WHERE admission_id = ${recon.admission_id} AND status = 'active' ORDER BY drug_name
     `);
 
-    res.json({
+    return res.json({
       ...recon,
       homeMedications: homeMeds.rows,
       discrepancies: discrepancies.rows,
       hospitalOrders: hospitalOrders.rows,
     });
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -395,8 +395,8 @@ router.post("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",
         ${d.fromWardId || null}, ${d.toWardId || null}, ${d.orgId || null}, ${d.branchId || null}, ${d.notes || null})
       RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -446,8 +446,8 @@ router.patch("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharm
     if (d.status === "completed") sets.push(sql`completed_at = NOW()`);
     const result = await db.execute(sql`UPDATE medication_reconciliations SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
     if (result.rows.length === 0) return res.status(404).json({ error: "Not found" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation/:id/home-medications", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -487,8 +487,8 @@ router.post("/pharmacy/med-reconciliation/:id/home-medications", requireAuth, re
         ${d.isHerbalSupplement || false}, ${d.notes || null})
       RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.delete("/pharmacy/med-reconciliation/home-medications/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
@@ -497,8 +497,8 @@ router.delete("/pharmacy/med-reconciliation/home-medications/:id", requireAuth, 
   try {
     await db.execute(sql`DELETE FROM reconciliation_discrepancies WHERE home_medication_id = ${id}`);
     await db.execute(sql`DELETE FROM home_medications WHERE id = ${id}`);
-    res.json({ success: true });
-  } catch (err) { dbError(res, err); }
+    return res.json({ success: true });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -698,8 +698,8 @@ router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", requireAuth
 
     await db.execute(sql`UPDATE medication_reconciliations SET status = 'in_progress', updated_at = NOW() WHERE id = ${reconId} AND status = 'pending'`);
 
-    res.json({ detected: discrepancies.length, discrepancies });
-  } catch (err) { dbError(res, err); }
+    return res.json({ detected: discrepancies.length, discrepancies });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/pharmacy/med-reconciliation/discrepancies/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -731,8 +731,8 @@ router.patch("/pharmacy/med-reconciliation/discrepancies/:id", requireAuth, requ
     if (d.resolutionNotes !== undefined) sets.push(sql`resolution_notes = ${d.resolutionNotes}`);
     const result = await db.execute(sql`UPDATE reconciliation_discrepancies SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
     if (result.rows.length === 0) return res.status(404).json({ error: "Not found" });
-    res.json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -823,8 +823,8 @@ router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", requireA
       WHERE id = ${reconId}
     `);
 
-    res.json({ dischargeMeds });
-  } catch (err) { dbError(res, err); }
+    return res.json({ dischargeMeds });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -877,7 +877,7 @@ router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requi
       };
     });
 
-    res.json({
+    return res.json({
       labels,
       patient: {
         name: r.patient_name,
@@ -893,7 +893,7 @@ router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requi
       doseSchedule,
       language: lang,
     });
-  } catch (err) { dbError(res, err); }
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/med-reconciliation/:id/push-to-discharge-summary", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -935,8 +935,8 @@ router.post("/pharmacy/med-reconciliation/:id/push-to-discharge-summary", requir
       WHERE id = ${r.admission_id}
     `);
 
-    res.json({ success: true, medicationCount: structuredMeds.length });
-  } catch (err) { dbError(res, err); }
+    return res.json({ success: true, medicationCount: structuredMeds.length });
+  } catch (err) { return dbError(res, err); }
 });
 
 export default router;

@@ -136,8 +136,8 @@ router.get("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,
       WHERE me.id = ${id}
     `);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(maskAnonymous(r.rows)[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(maskAnonymous(r.rows)[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -172,8 +172,8 @@ router.post("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,nul
         VALUES (${row.id}, ${rcaNum}, ${d.reported_by}, 'open')
       `);
     }
-    res.status(201).json({ message: "Medication error reported", report: row });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Medication error reported", report: row });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -192,8 +192,8 @@ router.patch("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",nul
     const setCl = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE medication_errors SET ${setCl} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/ade/errors/:id/submit", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -205,8 +205,8 @@ router.post("/pharmacy/ade/errors/:id/submit", requireAuth, requireRbac("pharmac
       WHERE id = ${id} AND status = 'draft' RETURNING *
     `);
     if (!r.rows.length) return res.status(400).json({ error: "Can only submit draft reports" });
-    res.json({ message: "Report submitted", report: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Report submitted", report: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── ADE Report endpoints ─────
@@ -238,8 +238,8 @@ router.get("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null
       WHERE a.id = ${id}
     `);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -279,8 +279,8 @@ router.post("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,nu
         VALUES (${row.id}, ${rcaNum}, ${d.reported_by}, 'open')
       `);
     }
-    res.status(201).json({ message: "ADE reported", report: row });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "ADE reported", report: row });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -297,8 +297,8 @@ router.patch("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",nu
     const setCl = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE ade_reports SET ${setCl} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/ade/reports/:id/pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -313,7 +313,7 @@ router.post("/pharmacy/ade/reports/:id/pvpi", requireAuth, requireRbac("pharmacy
       UPDATE ade_reports SET reported_to_pvpi = true, pvpi_reference_number = ${pvpiRef}, updated_at = NOW()
       WHERE id = ${id}
     `);
-    res.json({
+    return res.json({
       message: "Reported to PvPI",
       pvpi_reference_number: pvpiRef,
       pvpi_report: {
@@ -329,7 +329,7 @@ router.post("/pharmacy/ade/reports/:id/pvpi", requireAuth, requireRbac("pharmacy
         report_date: report.report_date,
       }
     });
-  } catch (e) { dbError(res, e); }
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── RCA Investigation endpoints ─────
@@ -364,8 +364,8 @@ router.get("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,nul
       WHERE rca.id = ${id}
     `);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -384,8 +384,8 @@ router.post("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"
     if (d.error_id) {
       await db.execute(sql`UPDATE medication_errors SET status = 'rca_in_progress', updated_at = NOW() WHERE id = ${d.error_id}`);
     }
-    res.status(201).json({ message: "RCA investigation created", rca: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "RCA investigation created", rca: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -420,8 +420,8 @@ router.patch("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,n
     if (rca.status === 'approved' && rca.error_id) {
       await db.execute(sql`UPDATE medication_errors SET status = 'closed', updated_at = NOW() WHERE id = ${rca.error_id}`);
     }
-    res.json(rca);
-  } catch (e) { dbError(res, e); }
+    return res.json(rca);
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Dashboard & Reports ─────

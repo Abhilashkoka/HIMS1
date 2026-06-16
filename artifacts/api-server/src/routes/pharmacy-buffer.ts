@@ -31,8 +31,8 @@ router.post("/pharmacy/buffer/critical-drugs", requireAuth, requireRbac("pharmac
       VALUES (${drug_master_id || null}, ${criticality_reason}, ${minimum_buffer_days || 90}, ${approved_by || null}, ${valid_from || new Date().toISOString().slice(0, 10)}, ${valid_to || null}, ${is_nlem || false}, ${notes || null})
       RETURNING *
     `);
-    res.json({ message: "Critical drug added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Critical drug added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/buffer/critical-drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -53,8 +53,8 @@ router.patch("/pharmacy/buffer/critical-drugs/:id", requireAuth, requireRbac("ph
     const result = await db.execute(
       sql`UPDATE critical_drug_list SET ${sql.join(setParts, sql`, `)} WHERE id = ${Number(id)} RETURNING *`
     );
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/pharmacy/buffer/critical-drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req: Request, res: Response) => {
@@ -145,8 +145,8 @@ router.post("/pharmacy/buffer/alerts", requireAuth, requireRbac("pharmacy",null,
       VALUES (${drug_master_id || null}, ${drug_name || null}, ${alert_type}, ${current_doh || 0}, ${branch_id || null}, ${notes || null})
       RETURNING *
     `);
-    res.json({ message: "Alert created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Alert created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/buffer/alerts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -169,8 +169,8 @@ router.patch("/pharmacy/buffer/alerts/:id", requireAuth, requireRbac("pharmacy",
     const result = await db.execute(
       sql`UPDATE critical_drug_alerts SET ${sql.join(setParts, sql`, `)} WHERE id = ${Number(id)} RETURNING *`
     );
-    res.json({ message: "Alert updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Alert updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Buffer Stock Assessments ──
@@ -244,8 +244,8 @@ router.post("/pharmacy/buffer/assessments", requireAuth, requireRbac("pharmacy",
       `);
     }
 
-    res.json({ message: "Assessment generated", data: assessment });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Assessment generated", data: assessment });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/buffer/assessments/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
@@ -257,8 +257,8 @@ router.get("/pharmacy/buffer/assessments/:id", requireAuth, requireRbac("pharmac
       SELECT * FROM buffer_stock_items WHERE assessment_id = ${Number(id)}
       ORDER BY compliance_status DESC, days_stock_on_hand ASC
     `);
-    res.json({ ...aResult.rows[0], items: items.rows });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ ...aResult.rows[0], items: items.rows });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/buffer/assessments/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {

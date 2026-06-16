@@ -115,8 +115,8 @@ router.post("/ar/ledger", requireRbac("billing","billing_tpa",null,"create"), as
         ${transactionDate || new Date().toISOString().slice(0,10)}, ${amt}, ${newBalance}, ${referenceNumber || null}, ${narration || null}, 1)
       RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/ar/aging", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -244,8 +244,8 @@ router.post("/ar/reconciliation", requireRbac("billing","billing_tpa",null,"crea
       VALUES (${Number(tpaId)}, ${Number(month)}, ${Number(year)}, ${openingBalance}, ${Number(d.claims_amt || 0)}, ${Number(d.claims_count || 0)}, ${Number(d.settlements_amt || 0)}, ${Number(d.settlements_count || 0)}, ${Number(d.deductions_amt || 0)}, ${Number(d.tds_amt || 0)}, ${closingBalance}, 'draft')
       RETURNING *
     `);
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.put("/ar/reconciliation/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
@@ -267,8 +267,8 @@ router.put("/ar/reconciliation/:id", requireRbac("billing","billing_tpa",null,"e
     const setClauses = sql.join(parts, sql`, `);
     const result = await db.execute(sql`UPDATE tpa_monthly_reconciliation SET ${setClauses} WHERE id = ${Number(id)} RETURNING *`);
     if (!result.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/ar/tds-tracker", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {

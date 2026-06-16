@@ -55,8 +55,8 @@ router.post("/pharmacy/vial-tracking/calculate-bud", requireAuth, requireRbac("p
     }
     const openedAt = d.openedAt ? new Date(d.openedAt) : new Date();
     const result = calculateBUD(openedAt, budDays, d.manufacturerExpiry || null);
-    res.json({ budDays, beyondUseDate: result.beyondUseDate.toISOString(), budRuleSource: drugRow.beyond_use_days ? "custom" : "default" });
-  } catch (err) { dbError(res, err); }
+    return res.json({ budDays, beyondUseDate: result.beyondUseDate.toISOString(), budRuleSource: drugRow.beyond_use_days ? "custom" : "default" });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -95,8 +95,8 @@ router.get("/pharmacy/vial-tracking/vials/:id", requireAuth, requireRbac("pharma
     const usageLog = await db.execute(sql`
       SELECT * FROM vial_usage_log WHERE vial_id = ${id} ORDER BY withdrawn_at DESC
     `);
-    res.json({ vial: vial.rows[0], usageLog: usageLog.rows });
-  } catch (err) { dbError(res, err); }
+    return res.json({ vial: vial.rows[0], usageLog: usageLog.rows });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -141,8 +141,8 @@ router.post("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy"
         ${d.storageLocation || null}, ${d.storageCondition || 'room_temp'}, ${d.linkedPatientName || null}, 'active'
       ) RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/vial-tracking/vials/:id/withdraw", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -180,12 +180,12 @@ router.post("/pharmacy/vial-tracking/vials/:id/withdraw", requireAuth, requireRb
 
       return { usageLog: logResult.rows[0], remainingVolume: remaining };
     });
-    res.json(result);
+    return res.json(result);
   } catch (err: any) {
     if (err.message && !err.message.includes("Database")) {
-      res.status(400).json({ error: err.message });
+      return res.status(400).json({ error: err.message });
     } else {
-      dbError(res, err);
+      return dbError(res, err);
     }
   }
 });
@@ -208,8 +208,8 @@ router.post("/pharmacy/vial-tracking/vials/:id/discard", requireAuth, requireRba
       WHERE id = ${vialId} AND status = 'active' RETURNING *
     `);
     if (!result.rows.length) return res.status(400).json({ error: "Vial not found or already discarded" });
-    res.json({ message: "Vial discarded", vial: result.rows[0] });
-  } catch (err) { dbError(res, err); }
+    return res.json({ message: "Vial discarded", vial: result.rows[0] });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/vial-tracking/usage-log", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -283,8 +283,8 @@ router.post("/pharmacy/vial-tracking/packages", requireAuth, requireRbac("pharma
         ${d.storageLocation || null}, ${d.linkedPatientName || null}, 'active', ${d.notes || null}
       ) RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (err) { dbError(res, err); }
+    return res.status(201).json(result.rows[0]);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/pharmacy/vial-tracking/packages/:id/discard", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -304,8 +304,8 @@ router.post("/pharmacy/vial-tracking/packages/:id/discard", requireAuth, require
       WHERE id = ${id} AND status = 'active' RETURNING *
     `);
     if (!result.rows.length) return res.status(400).json({ error: "Package not found or already discarded" });
-    res.json({ message: "Package discarded", package: result.rows[0] });
-  } catch (err) { dbError(res, err); }
+    return res.json({ message: "Package discarded", package: result.rows[0] });
+  } catch (err) { return dbError(res, err); }
 });
 
 router.get("/pharmacy/vial-tracking/dashboard", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {

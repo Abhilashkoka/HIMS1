@@ -80,7 +80,7 @@ function signToken(params: {
 
 beforeAll(async () => {
   app = (await import("../app")).default;
-  request = supertest(app);
+  request = supertest(app) as unknown as typeof request;
 
   const o = await exec(sql`
     INSERT INTO auth_organizations (name, short_code, is_active)

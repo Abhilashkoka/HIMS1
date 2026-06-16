@@ -1,9 +1,11 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyApiKey, type VerifiedKey } from "../services/public-api/api-keys";
 
-declare module "express-serve-static-core" {
-  interface Request {
-    apiKey?: VerifiedKey;
+declare global {
+  namespace Express {
+    interface Request {
+      apiKey?: VerifiedKey;
+    }
   }
 }
 

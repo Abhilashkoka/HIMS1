@@ -111,7 +111,7 @@ router.get("/pharmacy/counselling/checklists", requireAuth, requireRbac("pharmac
 });
 
 router.get("/pharmacy/counselling/checklist/:category", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const category = req.params.category.toLowerCase();
+  const category = String(req.params.category).toLowerCase();
   const checklist = DEFAULT_CHECKLISTS[category] || DEFAULT_CHECKLISTS.general;
   res.json({ category, points: checklist });
 });

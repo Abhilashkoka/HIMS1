@@ -39,8 +39,8 @@ router.get("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",
   try {
     const r = await db.execute(sql`SELECT * FROM drug_quality_complaints WHERE id = ${id}`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -69,8 +69,8 @@ router.post("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",nul
         ${complaint_source || 'internal_inspection'}, ${reported_by}, ${action_taken || 'quarantine'})
       RETURNING *
     `);
-    res.status(201).json({ message: "Drug quality complaint registered", complaint: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Drug quality complaint registered", complaint: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -108,8 +108,8 @@ router.patch("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy
     const setClauses = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE drug_quality_complaints SET ${setClauses} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: "Complaint updated", complaint: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Complaint updated", complaint: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.get("/pharmacy/pvgi/complaints/batch-check/:batchNo", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
@@ -168,8 +168,8 @@ router.get("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy"
   try {
     const r = await db.execute(sql`SELECT * FROM pvpi_adr_reports WHERE id = ${id}`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -216,8 +216,8 @@ router.post("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",nu
         ${rechallenge || 'unknown'}, ${rechallenge_result || null}, ${reported_by})
       RETURNING *
     `);
-    res.status(201).json({ message: "ADR report created", report: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "ADR report created", report: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -260,8 +260,8 @@ router.patch("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmac
     const setClauses = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE pvpi_adr_reports SET ${setClauses} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: "ADR report updated", report: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "ADR report updated", report: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -279,8 +279,8 @@ router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", requireAuth, requireRb
         pvpi_submitted_at = NOW(), updated_at = NOW()
       WHERE id = ${id} RETURNING *
     `);
-    res.json({ message: "Report submitted to PvPI", report: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Report submitted to PvPI", report: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -293,7 +293,7 @@ router.post("/pharmacy/pvgi/naranjo-calculate", requireAuth, requireRbac("pharma
     return res.status(400).json({ error: "Exactly 10 answers required (each: -1, 0, 1, or 2)" });
   }
   const { score, causality } = calculateNaranjoScore(answers);
-  res.json({ score, causality, questions: NARANJO_QUESTIONS });
+  return res.json({ score, causality, questions: NARANJO_QUESTIONS });
 });
 
 router.get("/pharmacy/pvgi/naranjo-questions", requireAuth, requireRbac("pharmacy",null,null,"view"), async (_req, res) => {

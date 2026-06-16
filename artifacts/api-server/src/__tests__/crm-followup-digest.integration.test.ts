@@ -31,7 +31,7 @@ import { sendMail } from "../services/email";
 import type { MailMessage } from "../services/email";
 
 function recipientsOf(spy: ReturnType<typeof vi.mocked<typeof sendMail>>): string[] {
-  return spy.mock.calls.map(([msg]: [MailMessage]) => msg.to);
+  return spy.mock.calls.map(([msg]: [MailMessage]) => msg.to as string);
 }
 
 const TAG = `__fudtest__${process.pid}`;
@@ -75,7 +75,7 @@ async function exec(q: ReturnType<typeof sql>) {
 }
 
 function pickInsertedId(rows: readonly Record<string, unknown>[]): number {
-  const row = rows[0] as IdRow;
+  const row = rows[0] as unknown as IdRow;
   return Number(row.id);
 }
 
@@ -92,7 +92,7 @@ async function captureSettingsState() {
     return;
   }
   settingsRowExisted = true;
-  const row = r.rows[0] as SettingsFlagRow;
+  const row = r.rows[0] as unknown as SettingsFlagRow;
   originalEmailNotifEnabled = row.v;
 }
 

@@ -24,10 +24,7 @@ import {
   departmentsTable,
   authBranchesTable, authUsersTable,
   patientsTable,
-  invQrTemplatesTable,
-  invVendorPortalUsersTable,
   invVendorQrBatchesTable,
-  invQrScanLogsTable,
   invVendorDispatchNotesTable,
 } from "@workspace/db";
 import { paramId } from "../lib/query";
@@ -807,7 +804,7 @@ router.post("/inventory/indents", async (req, res) => {
       const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invIndentsTable);
       indentData.indentNumber = `IND-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
     }
-    const [indent] = await db.insert(invIndentsTable).values(indentData).returning();
+    const [indent] = await db.insert(invIndentsTable).values(indentData as any).returning();
     await db.insert(invIndentItemsTable).values(items.map(it => ({ ...it, indentId: indent.id })));
     res.status(201).json(indent);
   } catch (err: any) {
@@ -1329,7 +1326,7 @@ router.post("/inventory/purchase-orders", async (req, res) => {
       gstAmount: gstAmount.toFixed(2),
       grandTotal: (totalAmount + gstAmount).toFixed(2),
       deliveryStatus: "pending",
-    }).returning();
+    } as any).returning();
 
     await db.insert(invPoItemsTable).values(processedItems.map(it => ({ ...it, poId: po.id })));
 
@@ -1581,7 +1578,7 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
 // duplicate / no-op re-approvals, ordered newest first. Lets finance leads /
 // admins answer "who (re-)approved PO-123 and when?".
 router.get("/inventory/purchase-orders/:id/approval-audit", requireAuth, attachBranchScope(), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = validId(String(req.params.id));
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     // Branch-scope check: only callers who own the PO's branch may read its
@@ -2496,7 +2493,7 @@ router.post("/inventory/issue", async (req, res) => {
       overrideReason: overrideReason || null,
       ...issueData,
       items: issuedItems,
-    }).returning();
+    } as any).returning();
 
     for (const entry of ledgerEntries) {
       entry.transactionRefId = issue.id;
@@ -4466,8 +4463,8 @@ router.put("/inventory/gst/itc/:id", async (req, res) => {
     setClauses.push(sql`updated_at = now()`);
 
     await db.execute(sql`UPDATE inv_itc_tracking SET ${sql.join(setClauses, sql`, `)} WHERE id = ${id}`);
-    res.json({ success: true });
-  } catch (err) { dbError(res, err); }
+    return res.json({ success: true });
+  } catch (err) { return dbError(res, err); }
 });
 
 // ITC - Auto-create ITC records from approved GRNs that don't have one yet
@@ -8320,7 +8317,7 @@ router.post("/inventory/narcotic-register", requireAuth, requireRbac("inventory"
         WHERE item_id = ${d.itemId} ${batchCond} ${branchCond}
         ORDER BY transaction_date DESC, id DESC LIMIT 1
       `);
-      const priorRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+      const priorRow = lastBalance.rows[0] as unknown as NarcoticBalanceRow | undefined;
       const currentBalance = priorRow ? parseFloat(priorRow.balance_after) : 0;
 
       let newBalance: number;
@@ -8381,7 +8378,7 @@ router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireR
 
     const origRow = await db.execute(sql`SELECT * FROM narcotic_register WHERE id = ${refId}`);
     if (!origRow.rows[0]) { res.status(404).json({ error: "Original entry not found" }); return; }
-    const orig = origRow.rows[0] as NarcoticRegisterRow;
+    const orig = origRow.rows[0] as unknown as NarcoticRegisterRow;
 
     if (req.user!.role !== "org_admin" && orig.branch_id !== null && orig.branch_id !== req.user!.branchId) {
       res.status(403).json({ error: "Cannot correct entries from another branch" });
@@ -8399,7 +8396,7 @@ router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireR
         WHERE item_id = ${orig.item_id} ${batchCond} ${branchCond}
         ORDER BY transaction_date DESC, id DESC LIMIT 1
       `);
-      const priorRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+      const priorRow = lastBalance.rows[0] as unknown as NarcoticBalanceRow | undefined;
       const currentBalance = priorRow ? parseFloat(priorRow.balance_after) : 0;
 
       let newBalance: number;
@@ -8485,7 +8482,7 @@ router.post("/inventory/narcotic-reconciliation", requireAuth, requireRbac("inve
       WHERE item_id = ${d.itemId} ${batchCond} ${branchCond}
       ORDER BY transaction_date DESC, id DESC LIMIT 1
     `);
-    const priorBalRow = lastBalance.rows[0] as NarcoticBalanceRow | undefined;
+    const priorBalRow = lastBalance.rows[0] as unknown as NarcoticBalanceRow | undefined;
     const systemBalance = priorBalRow ? parseFloat(priorBalRow.balance_after) : 0;
     const variance = d.physicalCount - systemBalance;
 
@@ -8500,7 +8497,7 @@ router.post("/inventory/narcotic-reconciliation", requireAuth, requireRbac("inve
       RETURNING *
     `);
 
-    const reconId = (result.rows[0] as NarcoticReconRow).id;
+    const reconId = (result.rows[0] as unknown as NarcoticReconRow).id;
 
     if (Math.abs(variance) > 0.001) {
       const sev = Math.abs(variance) >= 5 ? "critical" : Math.abs(variance) >= 1 ? "warning" : "info";
@@ -8512,7 +8509,7 @@ router.post("/inventory/narcotic-reconciliation", requireAuth, requireRbac("inve
 
       try {
         const itemRow = await db.execute(sql`SELECT name FROM inv_items WHERE id = ${d.itemId}`);
-        const itemName = itemRow.rows[0] ? (itemRow.rows[0] as NarcoticItemRow).name : "Unknown";
+        const itemName = itemRow.rows[0] ? (itemRow.rows[0] as unknown as NarcoticItemRow).name : "Unknown";
         const alertMsg = `Physical count (${d.physicalCount}) differs from system balance (${systemBalance}). Variance: ${variance}. Immediate investigation required.`;
         const alertTitle = `Narcotic Variance Alert: ${itemName}`;
         const alertSeverity = sev === "critical" ? "critical" : "warning";
@@ -8595,8 +8592,8 @@ router.get("/inventory/narcotic-register/form6", requireAuth, requireRbac("inven
       WHERE nr.item_id = ${itemId} ${df} ${dt} ${brc}
       ORDER BY nr.transaction_date ASC, nr.id ASC
     `);
-    const item = itemRow.rows[0] as NarcoticItemRow & { item_code: string; schedule_type: string };
-    const entries = rows.rows as NarcoticRegisterRow[];
+    const item = itemRow.rows[0] as unknown as NarcoticItemRow & { item_code: string; schedule_type: string };
+    const entries = rows.rows as unknown as NarcoticRegisterRow[];
 
     if (format === "pdf") {
       const PDFDocument = (await import("pdfkit")).default;
@@ -8705,7 +8702,7 @@ router.get("/inventory/narcotic-register/form1", requireAuth, requireRbac("inven
       GROUP BY nr.item_id, i.name, i.item_code, sc.schedule_type
       ORDER BY i.name
     `);
-    const items = rows.rows as NarcoticForm1Row[];
+    const items = rows.rows as unknown as NarcoticForm1Row[];
 
     if (fmt === "pdf") {
       const PDFDocument = (await import("pdfkit")).default;

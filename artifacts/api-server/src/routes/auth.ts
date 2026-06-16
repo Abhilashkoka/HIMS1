@@ -249,7 +249,7 @@ router.get("/auth/me", requireAuth, async (req, res) => {
 
     if (user.orgId) {
       const [org] = await db.select().from(authOrganizationsTable).where(eq(authOrganizationsTable.id, user.orgId)).limit(1);
-      if (org) organization = { id: org.id, name: org.orgName };
+      if (org) organization = { id: org.id, name: org.name };
     }
 
     const isOrgAdmin = user.role === "org_admin" || user.role === "super_admin";

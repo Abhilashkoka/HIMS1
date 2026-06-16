@@ -104,7 +104,7 @@ async function seedOrg(label: string, shortCode: string): Promise<OrgFixture> {
 
 beforeAll(async () => {
   app = (await import("../app")).default;
-  request = supertest(app);
+  request = supertest(app) as unknown as typeof request;
 
   A = await seedOrg("A", SHORT_A);
   B = await seedOrg("B", SHORT_B);

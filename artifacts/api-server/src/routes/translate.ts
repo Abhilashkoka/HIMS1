@@ -86,7 +86,7 @@ router.post("/translate", requireAuth, async (req, res): Promise<void> => {
       return;
     }
 
-    const data = await upstream.json();
+    const data: any = await upstream.json();
     const translated: string = data?.choices?.[0]?.message?.content ?? "";
     if (!translated.trim()) {
       res.status(502).json({ error: "Empty translation from provider" });

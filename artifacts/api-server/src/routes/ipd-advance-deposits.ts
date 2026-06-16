@@ -62,7 +62,7 @@ async function generateDepositNumber(branchId?: number): Promise<string> {
   const branch = branchId ? `B${branchId}` : "HQ";
   await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS ipd_advance_deposit_seq`);
   const result = await db.execute(sql`SELECT nextval('ipd_advance_deposit_seq') as seq`);
-  const seq = String((result.rows[0] as SequenceRow).seq).padStart(4, "0");
+  const seq = String((result.rows[0] as unknown as SequenceRow).seq).padStart(4, "0");
   return `ADV/${year}/${branch}/${seq}`;
 }
 
@@ -71,7 +71,7 @@ async function generateReceiptNumber(branchId?: number): Promise<string> {
   const branch = branchId ? `B${branchId}` : "HQ";
   await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS payment_receipt_seq`);
   const result = await db.execute(sql`SELECT nextval('payment_receipt_seq') as seq`);
-  const seq = String((result.rows[0] as SequenceRow).seq).padStart(4, "0");
+  const seq = String((result.rows[0] as unknown as SequenceRow).seq).padStart(4, "0");
   return `RCP/${year}/${branch}/${seq}`;
 }
 
@@ -84,7 +84,7 @@ async function getDepositBalance(admissionId: number): Promise<number> {
     ), 0) as balance
     FROM ipd_deposit_ledger WHERE admission_id = ${admissionId}
   `);
-  return Number((result.rows[0] as BalanceRow).balance) || 0;
+  return Number((result.rows[0] as unknown as BalanceRow).balance) || 0;
 }
 
 async function getTotalDeposited(admissionId: number): Promise<number> {
@@ -92,7 +92,7 @@ async function getTotalDeposited(admissionId: number): Promise<number> {
     SELECT COALESCE(SUM(amount), 0) as total
     FROM ipd_advance_deposits WHERE admission_id = ${admissionId}
   `);
-  return Number((result.rows[0] as TotalRow).total) || 0;
+  return Number((result.rows[0] as unknown as TotalRow).total) || 0;
 }
 
 async function getRunningBillTotal(admissionId: number): Promise<number> {
@@ -101,7 +101,7 @@ async function getRunningBillTotal(admissionId: number): Promise<number> {
     FROM ipd_running_bills
     WHERE admission_id = ${admissionId} AND is_final_billed = false
   `);
-  return Number((result.rows[0] as TotalRow).total) || 0;
+  return Number((result.rows[0] as unknown as TotalRow).total) || 0;
 }
 
 async function createAdvanceReceipt(params: {
@@ -137,7 +137,7 @@ async function expireOverdueBlockingRequests(): Promise<void> {
     SELECT id, bed_id FROM bed_blocking_requests
     WHERE status = 'PENDING_PAYMENT' AND expires_at IS NOT NULL AND expires_at < ${now}
   `);
-  for (const row of expired.rows as ExpiredRow[]) {
+  for (const row of expired.rows as unknown as ExpiredRow[]) {
     await db.update(bedBlockingRequestsTable).set({
       status: "EXPIRED",
       cancelledReason: "Auto-expired: advance not collected within timeout period",
@@ -171,7 +171,7 @@ async function checkAndRecordUtilizationAlert(admissionId: number, patientId: nu
     LIMIT 1
   `);
 
-  if ((existing.rows as AlertRow[]).length === 0) {
+  if ((existing.rows as unknown as AlertRow[]).length === 0) {
     await db.insert(ipdUtilizationAlertsTable).values({
       admissionId,
       patientId,
@@ -193,7 +193,7 @@ async function checkBillingClearanceForDischarge(admissionId: number): Promise<{
         SELECT 1 FROM information_schema.tables WHERE table_name = 'ipd_running_bills'
       ) as table_exists
     `);
-    if (!(tableCheck.rows[0] as TableExistsRow).table_exists) {
+    if (!(tableCheck.rows[0] as unknown as TableExistsRow).table_exists) {
       return { cleared: true, message: "IPD billing not configured — billing clearance not required" };
     }
 
@@ -645,7 +645,7 @@ router.post("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"crea
       amount: String(calculatedAmount),
       departmentName: departmentName || null,
       orderedBy: orderedBy || null,
-    }).returning();
+    } as any).returning();
 
     await checkAndRecordUtilizationAlert(admissionId, patientId);
 
@@ -774,8 +774,8 @@ router.get("/ipd/running-bills/summary", requireAuth, requireRbac("ipd",null,nul
       utilizationPercent,
       alertStatus,
       alertMessage,
-      chargeBreakdown: categoryResult.rows as CategoryRow[],
-      chargeCount: Number((chargeCountResult.rows[0] as CountRow).count) || 0,
+      chargeBreakdown: categoryResult.rows as unknown as CategoryRow[],
+      chargeCount: Number((chargeCountResult.rows[0] as unknown as CountRow).count) || 0,
       activeAlerts: alertsResult.rows,
     });
   } catch (err: unknown) {
@@ -849,7 +849,7 @@ router.post("/ipd/discharge-billing/finalize", requireAuth, requireRbac("ipd",nu
       ORDER BY d.created_at ASC
     `);
 
-    const charges = chargesResult.rows as ChargeRow[];
+    const charges = chargesResult.rows as unknown as ChargeRow[];
     const totalCharges = charges.reduce((sum: number, r) => sum + Number(r.amount), 0);
     const depositBalance = await getDepositBalance(admissionId);
     const totalDeposited = await getTotalDeposited(admissionId);
@@ -868,7 +868,7 @@ router.post("/ipd/discharge-billing/finalize", requireAuth, requireRbac("ipd",nu
       charges,
       categoryTotals,
       totalCharges,
-      deposits: depositsDetail.rows as DepositDetailRow[],
+      deposits: depositsDetail.rows as unknown as DepositDetailRow[],
       totalDeposited,
       netDepositBalance: depositBalance,
       balanceDue,
@@ -896,7 +896,7 @@ router.post("/ipd/discharge-billing/clearance", requireAuth, requireRbac("ipd",n
         WHERE admission_id = ${admissionId} AND reference_type = 'discharge'
       ) as done
     `);
-    if ((alreadyFinalized.rows[0] as ExistsRow).done) {
+    if ((alreadyFinalized.rows[0] as unknown as ExistsRow).done) {
       res.json({ cleared: true, message: "Billing clearance already processed for this admission.", refundAmount: 0 });
       return;
     }
@@ -1162,7 +1162,7 @@ router.get("/ipd/deposit-dashboard", requireAuth, requireRbac("ipd",null,null,"v
       ORDER BY a.admission_date DESC
     `);
 
-    const dashboard = (result.rows as DashboardRow[]).map((row) => {
+    const dashboard = (result.rows as unknown as DashboardRow[]).map((row) => {
       const depositBalance = Number(row.deposit_balance) || 0;
       const runningBill = Number(row.running_bill_total) || 0;
       const balance = depositBalance - runningBill;

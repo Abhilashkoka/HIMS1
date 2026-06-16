@@ -143,7 +143,7 @@ router.post("/prescriptions", requireAuth, requireRbac("opd",null,null,"create")
               patientId: parsed.data.patientId,
               doctorId: parsed.data.doctorId,
               visitType,
-              caseId: parsed.data.caseId || null,
+              caseId: (parsed.data as any).caseId || null,
               priority: "routine",
             })
             .returning();

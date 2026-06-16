@@ -106,8 +106,8 @@ router.post("/roster/templates/:id/apply", requireAuth, requireRbac("hr","hr_dut
       applied++;
     }
 
-    res.json({ applied, template: t.template_name, target_start_date });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json({ applied, template: t.template_name, target_start_date });
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.post("/roster/copy", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
@@ -259,8 +259,8 @@ router.post("/roster/versions/:id/restore", requireAuth, requireRbac("hr","hr_du
     await pool.query("UPDATE roster_versions SET restored_at = NOW(), restored_by = $2 WHERE id = $1",
       [req.params.id, user.id]);
 
-    res.json({ restored, version: v.version_label });
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json({ restored, version: v.version_label });
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 export default router;

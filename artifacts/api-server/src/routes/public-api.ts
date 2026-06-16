@@ -3982,7 +3982,7 @@ router.get(
       if (!isPurgerKey(rawKey)) {
         return res.status(400).json({ error: "unknown purger key" });
       }
-      purgerKey = rawKey;
+      purgerKey = rawKey as "shared_view_events" | "delivery_body" | "filter_rescue";
     }
     const rawLimit = req.query["limit"];
     const limit =
@@ -4042,7 +4042,7 @@ router.get(
         res.status(400).json({ error: "unknown purger key" });
         return;
       }
-      purgerKey = rawKey;
+      purgerKey = rawKey as "shared_view_events" | "delivery_body" | "filter_rescue";
     }
     const rawSince = req.query["sinceDays"];
     const sinceDays =

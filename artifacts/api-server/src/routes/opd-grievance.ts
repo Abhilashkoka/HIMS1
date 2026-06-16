@@ -16,7 +16,6 @@ async function loadGrievanceBranch(id: string): Promise<number | null | undefine
 }
 
 import { requireUserBranchId } from "../lib/branch-scope";
-import type { Response } from "express";
 
 function getUserBranchId(req: Request, res: Response): number | null {
   return requireUserBranchId(req, res);
@@ -57,7 +56,7 @@ router.post("/opd/grievance/submit", requireAuth, requireRbac("opd",null,null,"c
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
         aiLogId = data.interaction_log_id;
       }
@@ -189,7 +188,7 @@ router.post("/opd/satisfaction/submit", requireAuth, requireRbac("opd",null,null
           })
         });
         if (aiResp.ok) {
-          const data = await aiResp.json();
+          const data: any = await aiResp.json();
           aiSentiment = data.result?.sentiment;
           aiTopics = data.result?.category ? [data.result.category] : null;
           aiPriority = data.result?.severity === "high" || data.result?.severity === "critical";

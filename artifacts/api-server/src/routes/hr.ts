@@ -609,7 +609,7 @@ router.post("/hr/attendance", requireAuth, requireRbac("hr",null,null,"create"),
     if (!(await assertHrConfigInScope(req, res, "hr_shifts", body.data.shiftId))) return;
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
-    const [row] = await db.insert(hrAttendanceTable).values({ ...body.data, branchId }).returning();
+    const [row] = await db.insert(hrAttendanceTable).values({ ...body.data, branchId } as any).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1288,7 +1288,7 @@ router.patch("/hr/separations/:id", requireAuth, requireRbac("hr",null,null,"edi
         dateOfLeaving: row.lastWorkingDate || new Date().toISOString().split("T")[0],
       }).where(and(
         eq(hrEmployeesTable.id, row.employeeId),
-        eq(hrEmployeesTable.branchId, row.branchId),
+        eq(hrEmployeesTable.branchId, row.branchId as number),
       ));
     }
 
@@ -1367,7 +1367,7 @@ router.post("/hr/appraisal-cycles", requireAuth, requireRbac("hr",null,null,"cre
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
-    const [row] = await db.insert(hrAppraisalCyclesTable).values({ ...stripNulls(body.data), branchId }).returning();
+    const [row] = await db.insert(hrAppraisalCyclesTable).values({ ...stripNulls(body.data), branchId } as any).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1428,7 +1428,7 @@ router.post("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"create"),
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
-    const [row] = await db.insert(hrAppraisalsTable).values({ ...stripNulls(body.data), branchId }).returning();
+    const [row] = await db.insert(hrAppraisalsTable).values({ ...stripNulls(body.data), branchId } as any).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -1604,7 +1604,7 @@ router.post("/hr/kras", requireAuth, requireRbac("hr",null,null,"create"), async
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
-    const [row] = await db.insert(hrKrasTable).values({ ...stripNulls(body.data), branchId }).returning();
+    const [row] = await db.insert(hrKrasTable).values({ ...stripNulls(body.data), branchId } as any).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });

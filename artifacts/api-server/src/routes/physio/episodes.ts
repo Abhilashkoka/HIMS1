@@ -43,7 +43,7 @@ async function allocateEpisodeNumber(tx: any, orgId: number): Promise<string> {
   const year = new Date().getUTCFullYear();
   await tx.execute(sql`SELECT pg_advisory_xact_lock(${orgId}, ${year * 31 + 19})`);
   const prefix = `PHE-${year}-`;
-  const r = await tx.execute<{ n: string }>(sql`
+  const r = await tx.execute(sql`
     SELECT COUNT(*)::text AS n FROM physio_care_episodes
      WHERE org_id = ${orgId} AND episode_number LIKE ${prefix + "%"}
   `);

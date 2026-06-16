@@ -1,5 +1,5 @@
 import PDFDocument from "pdfkit";
-import bwipjs from "bwip-js";
+import bwipjs from "bwip-js/node";
 import { format } from "date-fns";
 import { db, brandingSettingsTable } from "@workspace/db";
 import { and, eq, isNull } from "drizzle-orm";

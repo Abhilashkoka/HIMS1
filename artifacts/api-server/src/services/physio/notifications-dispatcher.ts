@@ -192,6 +192,8 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
         intro:
           "Your physiotherapist has updated your programme, so a saved update from your offline session couldn't be carried over.",
       };
+    default:
+      return { subject: "Physiotherapy update", intro: "" };
   }
 }
 

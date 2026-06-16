@@ -33,8 +33,8 @@ router.post("/pharmacy/formulary/committees", requireAuth, requireRbac("pharmacy
       VALUES (${committee_name}, ${chairperson_id || null}, ${secretary_id || null}, ${JSON.stringify(members || [])}, ${meeting_frequency || 'quarterly'})
       RETURNING *
     `);
-    res.json({ message: "Committee created", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Committee created", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/formulary/committees/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -51,8 +51,8 @@ router.patch("/pharmacy/formulary/committees/:id", requireAuth, requireRbac("pha
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE formulary_committees SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Meetings ──
@@ -77,8 +77,8 @@ router.post("/pharmacy/formulary/meetings", requireAuth, requireRbac("pharmacy",
       VALUES (${Number(committee_id)}, ${meeting_date}, ${meeting_time || null}, ${venue || null}, ${JSON.stringify(agenda || [])})
       RETURNING *
     `);
-    res.json({ message: "Meeting scheduled", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Meeting scheduled", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
@@ -92,8 +92,8 @@ router.get("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharmac
     const pending = await db.execute(sql`
       SELECT * FROM formulary_requests WHERE committee_meeting_id = ${Number(req.params.id)} OR (status = 'committee_pending' AND committee_meeting_id IS NULL) ORDER BY urgency DESC, request_date
     `);
-    res.json({ ...(result.rows[0] as any), pending_requests: pending.rows });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ ...(result.rows[0] as any), pending_requests: pending.rows });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -115,8 +115,8 @@ router.patch("/pharmacy/formulary/meetings/:id", requireAuth, requireRbac("pharm
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE formulary_meetings SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Meeting updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Meeting updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Formulary Requests ──
@@ -146,16 +146,16 @@ router.post("/pharmacy/formulary/requests", requireAuth, requireRbac("pharmacy",
         ${nlem_aligned || false}, ${who_essential || false}, ${urgency || 'routine'})
       RETURNING *
     `);
-    res.json({ message: "Request submitted", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Request submitted", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/pharmacy/formulary/requests/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const result = await db.execute(sql`SELECT * FROM formulary_requests WHERE id = ${Number(req.params.id)}`);
     if (result.rows.length === 0) return res.status(404).json({ error: "Not found" });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/pharmacy/formulary/requests/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req: Request, res: Response) => {
@@ -178,8 +178,8 @@ router.patch("/pharmacy/formulary/requests/:id", requireAuth, requireRbac("pharm
     s.push(sql`updated_at = NOW()`);
     if (s.length === 1) return res.status(400).json({ error: "No fields" });
     const result = await db.execute(sql`UPDATE formulary_requests SET ${sql.join(s, sql`, `)} WHERE id = ${Number(id)} RETURNING *`);
-    res.json({ message: "Request updated", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Request updated", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 // ── Restriction Rules ──
@@ -201,8 +201,8 @@ router.post("/pharmacy/formulary/restrictions", requireAuth, requireRbac("pharma
         ${approved_by || null}, ${valid_from || new Date().toISOString().slice(0,10)}, ${valid_to || null})
       RETURNING *
     `);
-    res.json({ message: "Restriction added", data: result.rows[0] });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ message: "Restriction added", data: result.rows[0] });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/pharmacy/formulary/restrictions/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req: Request, res: Response) => {

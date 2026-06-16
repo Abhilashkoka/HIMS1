@@ -17,7 +17,7 @@ function baseSettings(overrides: Partial<DigestSettingsLike> = {}): DigestSettin
     lastPeriodId: null,
     updatedAt: null,
     ...overrides,
-  };
+  } as DigestSettingsLike;
 }
 
 describe("computeDigestDueState", () => {

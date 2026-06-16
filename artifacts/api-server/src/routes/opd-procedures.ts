@@ -39,7 +39,6 @@ async function ensureRoomAllowed(req: Request, res: Response, roomId: any): Prom
 }
 
 import { requireUserBranchId } from "../lib/branch-scope";
-import type { Response } from "express";
 
 function getUserBranchId(req: Request, res: Response): number | null {
   return requireUserBranchId(req, res);
@@ -174,7 +173,7 @@ router.post("/opd/procedures/safety-check", requireAuth, requireRbac("opd",null,
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
       }
     } catch {}
@@ -200,14 +199,14 @@ router.post("/opd/procedures/safety-check", requireAuth, requireRbac("opd",null,
     }
 
     const hasCritical = safetyFlags.some(f => f.severity === "critical");
-    res.json({
+    return res.json({
       safety_cleared: !hasCritical,
       safety_flags: safetyFlags,
       ai_assessment: aiResult,
       requires_override: hasCritical
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -296,18 +295,18 @@ router.post("/opd/procedures/generate-note", requireAuth, requireRbac("opd",null
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
       }
     } catch {}
 
-    res.json({
+    return res.json({
       procedure_note: aiResult?.procedure_note || aiResult?.text || "Unable to generate note",
       ai_generated: true,
       disclaimer: "AI draft - review and confirm before saving"
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 

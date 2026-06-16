@@ -67,8 +67,8 @@ router.get("/budget/allocations", requireAuth, requireRbac("finance",null,null,"
       .where(and(...conds))
       .orderBy(departmentsTable.name);
 
-    res.json(rows.map(r => ({ ...r.allocation, departmentName: r.departmentName, branchName: r.branchName })));
-  } catch (err) { dbError(res, err); }
+    return res.json(rows.map(r => ({ ...r.allocation, departmentName: r.departmentName, branchName: r.branchName })));
+  } catch (err) { return dbError(res, err); }
 });
 
 router.post("/budget/allocations", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
@@ -140,8 +140,8 @@ router.post("/budget/allocations/bulk", requireAuth, requireRbac("finance",null,
         }
       }
     }
-    res.json(results);
-  } catch (err) { dbError(res, err); }
+    return res.json(results);
+  } catch (err) { return dbError(res, err); }
 });
 
 router.patch("/budget/allocations/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {

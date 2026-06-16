@@ -32,6 +32,7 @@ export const ipdAdmissionsTable = pgTable("ipd_admissions", {
   doctorId: integer("doctor_id").notNull().references(() => doctorsTable.id),
   caseId: integer("case_id").references(() => casesTable.id),
   bedId: integer("bed_id").references(() => bedsTable.id),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   admissionDate: timestamp("admission_date", { withTimezone: true }).notNull().defaultNow(),
   dischargeDate: timestamp("discharge_date", { withTimezone: true }),
   diagnosis: text("diagnosis"),

@@ -125,7 +125,7 @@ router.post("/pathology/test-master", requireAuth, requireRbac("lab",null,null,"
   const body = CreatePathTestMasterBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const [test] = await db.insert(pathTestMasterTable).values(body.data).returning();
+    const [test] = await db.insert(pathTestMasterTable).values(body.data as any).returning();
     if (test?.id) await mirrorLabTestToSrm(test.id);
     res.status(201).json(test);
   } catch (err: any) { dbError(res, err); }
@@ -885,8 +885,6 @@ async function createCriticalAlertForResult(resultId: number) {
       .select({
         id: pathOrdersTable.id,
         patientId: pathOrdersTable.patientId,
-        patientName: pathOrdersTable.patientName,
-        doctorName: pathOrdersTable.doctorName,
         doctorId: pathOrdersTable.doctorId,
       })
       .from(pathOrdersTable)
@@ -902,32 +900,38 @@ async function createCriticalAlertForResult(resultId: number) {
 
   if (orderRow?.patientId) {
     [patientRow] = await db
-      .select({ phone: patientsTable.phone })
+      .select({
+        name: sql<string>`concat_ws(' ', ${patientsTable.firstName}, ${patientsTable.lastName})`,
+        phone: patientsTable.phone,
+      })
       .from(patientsTable)
       .where(eq(patientsTable.id, orderRow.patientId));
   }
 
   if (orderRow?.doctorId) {
     [doctorRow] = await db
-      .select({ phone: doctorsTable.phone })
+      .select({
+        name: sql<string>`concat_ws(' ', ${doctorsTable.firstName}, ${doctorsTable.lastName})`,
+        phone: doctorsTable.phone,
+      })
       .from(doctorsTable)
       .where(eq(doctorsTable.id, orderRow.doctorId));
   }
 
-  const sentTo = [orderRow?.doctorName, orderRow?.patientName].filter(Boolean).join(", ");
+  const sentTo = [doctorRow?.name, patientRow?.name].filter(Boolean).join(", ");
 
   await db.insert(pathCriticalAlertsTable).values({
     resultId,
     orderId: sample?.orderId || null,
     patientId: orderRow?.patientId || null,
-    patientName: orderRow?.patientName || null,
+    patientName: patientRow?.name || null,
     testName: testRow?.name || null,
     parameter: r.parameter || null,
     criticalValue: r.value || null,
     unit: r.unit || null,
     flag: r.flag,
     normalRange: r.normalRange || null,
-    doctorName: orderRow?.doctorName || null,
+    doctorName: doctorRow?.name || null,
     sentTo,
     smsPatientPhone: patientRow?.phone || null,
     smsDoctorPhone: doctorRow?.phone || null,
@@ -2021,7 +2025,7 @@ router.post("/pathology/tat-breach-check", requireAuth, requireRbac("lab",null,n
       .where(
         and(
           eq(activityLogTable.type, "tat_breach"),
-          gte(activityLogTable.createdAt, oneHourAgo)
+          gte(activityLogTable.timestamp, oneHourAgo)
         )
       );
     const recentDescs = new Set(recentLogs.map(l => l.description));

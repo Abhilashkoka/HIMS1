@@ -1125,13 +1125,13 @@ router.get("/radiology/walkin/pending-approvals", requireAuth, requireRbac("radi
 async function generateOrderNumber(): Promise<string> {
   const year = new Date().getFullYear();
   const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE EXTRACT(YEAR FROM created_at) = ${year}`);
-  const count = parseInt(String(result.rows[0])?.cnt || "0") + 1;
+  const count = parseInt(String((result.rows[0] as any)?.cnt ?? "0")) + 1;
   return `RAD/${year}/HQ/${String(count).padStart(6, "0")}`;
 }
 async function generateAccessionNumber(): Promise<string> {
   const year = new Date().getFullYear();
   const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE accession_number IS NOT NULL AND EXTRACT(YEAR FROM created_at) = ${year}`);
-  const count = parseInt(String(result.rows[0])?.cnt || "0") + 1;
+  const count = parseInt(String((result.rows[0] as any)?.cnt ?? "0")) + 1;
   return `ACC/${year}/HQ/${String(count).padStart(6, "0")}`;
 }
 
@@ -1163,7 +1163,7 @@ router.get("/radiology/orders", requireAuth, requireRbac("radiology",null,null,"
       LIMIT ${limitNum} OFFSET ${offset}
     `);
     const countResult = await db.execute(sql`SELECT COUNT(*) as total FROM radiology_orders o WHERE ${where}`);
-    res.json({ orders: result.rows, total: parseInt(String(countResult.rows[0])?.total || "0") });
+    res.json({ orders: result.rows, total: parseInt(String((countResult.rows[0] as any)?.total ?? "0")) });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1547,7 +1547,7 @@ router.post("/radiology/slots/generate", requireAuth, requireRbac("radiology",nu
     const existing = await db.execute(sql`
       SELECT COUNT(*) as cnt FROM radiology_slots WHERE modality_id = ${modality_id} AND slot_date = ${date}
     `);
-    if (parseInt(String(existing.rows[0])?.cnt || "0") > 0) {
+    if (parseInt(String((existing.rows[0] as any)?.cnt ?? "0")) > 0) {
       res.status(400).json({ error: "Slots already generated for this modality and date" }); return;
     }
 
@@ -2183,9 +2183,9 @@ router.post("/radiology/acquisition/start", requireAuth, requireRbac("radiology"
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'in_progress', updated_at = NOW() WHERE id = ${order_id}`);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2205,9 +2205,9 @@ router.get("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",nu
       WHERE a.id = ${parseInt(String(id))}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Acquisition not found" });
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2253,9 +2253,9 @@ router.post("/radiology/acquisition/:id/complete", requireAuth, requireRbac("rad
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'images_acquired', updated_at = NOW() WHERE id = ${acq.order_id}`);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2322,9 +2322,9 @@ router.post("/radiology/reporting/start", requireAuth, requireRbac("radiology",n
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'reporting', updated_at = NOW() WHERE id = ${order_id}`);
-    res.json({ ...result.rows[0], template_sections: templateRes.rows[0]?.sections || null });
+    return res.json({ ...result.rows[0], template_sections: templateRes.rows[0]?.sections || null });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2513,9 +2513,9 @@ router.get("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,n
     const amendments = await db.execute(sql`SELECT * FROM radiology_report_amendments WHERE report_id = ${parseInt(String(id))} ORDER BY amendment_number`);
     const notifications = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE report_id = ${parseInt(String(id))} ORDER BY attempted_at`);
 
-    res.json({ ...result.rows[0], amendments: amendments.rows, critical_notifications: notifications.rows });
+    return res.json({ ...result.rows[0], amendments: amendments.rows, critical_notifications: notifications.rows });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2541,9 +2541,9 @@ router.patch("/radiology/reports/:id", requireAuth, requireRbac("radiology",null
     }
     updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
     const result = await db.execute(updateSql);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2604,9 +2604,9 @@ router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiolo
       });
     }
 
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2650,9 +2650,9 @@ router.post("/radiology/reports/:id/amend", requireAuth, requireRbac("radiology"
       WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2757,9 +2757,9 @@ router.post("/radiology/deliveries/initialize", requireAuth, requireRbac("radiol
         ${'/radiology/portal/' + portalToken}, ${expiresAt.toISOString()})
       RETURNING *
     `);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2783,9 +2783,9 @@ router.get("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",nul
     if (!result.rows[0]) return res.status(404).json({ error: "Delivery not found" });
 
     const accessLogs = await db.execute(sql`SELECT * FROM radiology_report_access_log WHERE delivery_id = ${parseInt(String(id))} ORDER BY accessed_at DESC`);
-    res.json({ ...result.rows[0], access_logs: accessLogs.rows });
+    return res.json({ ...result.rows[0], access_logs: accessLogs.rows });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -2908,9 +2908,9 @@ router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiolog
     `);
 
     const updated = await db.execute(sql`SELECT * FROM radiology_report_deliveries WHERE id = ${parseInt(String(id))}`);
-    res.json({ ...updated.rows[0], message: `${channel} delivery logged successfully` });
+    return res.json({ ...updated.rows[0], message: `${channel} delivery logged successfully` });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3014,9 +3014,9 @@ router.post("/radiology/portable/requests", requireAuth, requireRbac("radiology"
         ${order.investigation_name}, ${order.modality}, ${order.clinical_indication || null}, ${special_instructions || null})
       RETURNING *
     `);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3045,9 +3045,9 @@ router.patch("/radiology/portable/requests/:id", requireAuth, requireRbac("radio
     updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
 
     const result = await db.execute(updateSql);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3104,9 +3104,9 @@ router.post("/radiology/icu/standing-orders", requireAuth, requireRbac("radiolog
         ${start_date}, ${end_date || null}, ${nextDue.toISOString()})
       RETURNING *
     `);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3125,9 +3125,9 @@ router.patch("/radiology/icu/standing-orders/:id", requireAuth, requireRbac("rad
     updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
 
     const result = await db.execute(updateSql);
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3155,9 +3155,9 @@ router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, requireRb
       WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
-    res.json(result.rows[0]);
+    return res.json(result.rows[0]);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3189,9 +3189,9 @@ router.get("/radiology/billing/gate/check/:orderId", requireAuth, requireRbac("r
       return res.json({ access_granted: true, reason: "Payment confirmed", source: order.source, bill: billRes.rows[0] });
     }
 
-    res.json({ access_granted: false, reason: order.source === "walkin_external" || order.source === "walkin_self" ? "Please pay at radiology reception counter" : "Payment pending at billing counter", source: order.source });
+    return res.json({ access_granted: false, reason: order.source === "walkin_external" || order.source === "walkin_self" ? "Please pay at radiology reception counter" : "Payment pending at billing counter", source: order.source });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 

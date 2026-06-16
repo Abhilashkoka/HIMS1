@@ -80,8 +80,8 @@ router.get("/pharmacy/compounding/templates/:id", requireAuth, requireRbac("phar
   try {
     const r = await db.execute(sql`SELECT * FROM compounding_templates WHERE id = ${id}`);
     if (!r.rows.length) return res.status(404).json({ error: "Template not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Clean Rooms ─────
@@ -116,8 +116,8 @@ router.patch("/pharmacy/compounding/clean-rooms/:id", requireAuth, requireRbac("
     const setCl = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE clean_rooms SET ${setCl} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Compounding Orders ─────
@@ -156,8 +156,8 @@ router.get("/pharmacy/compounding/orders/:id", requireAuth, requireRbac("pharmac
   try {
     const r = await db.execute(sql`SELECT * FROM compounding_orders WHERE id = ${id}`);
     if (!r.rows.length) return res.status(404).json({ error: "Order not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/orders", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -225,8 +225,8 @@ router.post("/pharmacy/compounding/orders", requireAuth, requireRbac("pharmacy",
       `);
     }
 
-    res.status(201).json({ message: "Compounding order created", order: r.rows[0], order_number: orderNum });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Compounding order created", order: r.rows[0], order_number: orderNum });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/compounding/orders/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -249,8 +249,8 @@ router.patch("/pharmacy/compounding/orders/:id/status", requireAuth, requireRbac
   try {
     const r = await db.execute(sql`UPDATE compounding_orders SET status = ${status}, updated_at = NOW() WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: `Status updated to ${status}`, order: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: `Status updated to ${status}`, order: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Formulations (ingredients) ─────
@@ -262,8 +262,8 @@ router.get("/pharmacy/compounding/orders/:id/formulations", requireAuth, require
     const r = await db.execute(sql`
       SELECT * FROM compounding_formulations WHERE compounding_order_id = ${id} ORDER BY sequence_order
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/orders/:id/formulations/verify", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -285,8 +285,8 @@ router.post("/pharmacy/compounding/orders/:id/formulations/verify", requireAuth,
         WHERE compounding_order_id = ${orderId}
       `);
     }
-    res.json({ message: "Ingredients verified" });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Ingredients verified" });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Preparation Records ─────
@@ -302,8 +302,8 @@ router.get("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac(
       WHERE cr.compounding_order_id = ${id}
       ORDER BY cr.created_at DESC
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -361,8 +361,8 @@ router.post("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac
       RETURNING *
     `);
 
-    res.status(201).json({ message: "Preparation started", record: r.rows[0], batch_number: batchNum });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Preparation started", record: r.rows[0], batch_number: batchNum });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/compounding/records/:id/complete", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -383,8 +383,8 @@ router.patch("/pharmacy/compounding/records/:id/complete", requireAuth, requireR
     const rec = r.rows[0] as any;
     await db.execute(sql`UPDATE compounding_orders SET status = 'quality_check', updated_at = NOW() WHERE id = ${rec.compounding_order_id}`);
 
-    res.json({ message: "Preparation completed, moved to quality check", record: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Preparation completed, moved to quality check", record: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/compounding/records/:id/label", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -480,8 +480,8 @@ router.patch("/pharmacy/compounding/records/:id/label", requireAuth, requireRbac
     await db.execute(sql`
       UPDATE compounding_records SET label_printed = true, label_data = ${JSON.stringify(labelData)}::jsonb WHERE id = ${id}
     `);
-    res.json({ message: "Label generated", label: labelData });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Label generated", label: labelData });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Quality Checks ─────
@@ -493,8 +493,8 @@ router.get("/pharmacy/compounding/records/:id/quality-checks", requireAuth, requ
     const r = await db.execute(sql`
       SELECT * FROM compounding_quality_checks WHERE compounding_record_id = ${id} ORDER BY created_at
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/records/:id/quality-checks", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -528,8 +528,8 @@ router.post("/pharmacy/compounding/records/:id/quality-checks", requireAuth, req
       await db.execute(sql`UPDATE compounding_orders SET status = 'in_preparation', updated_at = NOW() WHERE id = ${record.compounding_order_id}`);
     }
 
-    res.status(201).json({ message: `Quality check recorded: ${result}`, check: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: `Quality check recorded: ${result}`, check: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Chemotherapy dual sign-off ─────
@@ -544,8 +544,8 @@ router.post("/pharmacy/compounding/orders/:id/signoff", requireAuth, requireRbac
     const col = role === 'oncologist' ? sql.raw('oncologist_signoff') : sql.raw('pharmacist_signoff');
     const r = await db.execute(sql`UPDATE compounding_orders SET ${col} = ${signer}, updated_at = NOW() WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: `${role} sign-off recorded`, order: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: `${role} sign-off recorded`, order: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Dashboard stats ─────
@@ -605,8 +605,8 @@ router.get("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requir
     const r = await db.execute(sql`
       SELECT * FROM clean_room_env_logs WHERE clean_room_id = ${id} ORDER BY logged_at DESC LIMIT 100
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -632,12 +632,12 @@ router.post("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requi
       VALUES (${roomId}, ${logged_by}, ${temperature_celsius}, ${humidity_percent}, ${pressure_differential || null}, ${particle_count || null}, ${within_spec}, ${remarks || null})
       RETURNING *
     `);
-    res.status(201).json({
+    return res.status(201).json({
       message: within_spec ? "Environment log recorded - within spec" : "WARNING: Environment out of specification",
       log: r.rows[0],
       within_spec,
     });
-  } catch (e) { dbError(res, e); }
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Clean Room Cleaning Logs ─────
@@ -649,8 +649,8 @@ router.get("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, r
     const r = await db.execute(sql`
       SELECT * FROM clean_room_cleaning_logs WHERE clean_room_id = ${id} ORDER BY cleaned_at DESC LIMIT 50
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -665,8 +665,8 @@ router.post("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, 
       VALUES (${roomId}, ${cleaned_by}, ${cleaning_method}, ${cleaning_agents || null}, ${areas_cleaned || null}, ${verified_by || null}, ${verified_by ? sql`NOW()` : null})
       RETURNING *
     `);
-    res.status(201).json({ message: "Cleaning log recorded", log: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Cleaning log recorded", log: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Clean Room Certification Renewal ─────
@@ -683,8 +683,8 @@ router.patch("/pharmacy/compounding/clean-rooms/:id/certify", requireAuth, requi
       WHERE id = ${id} RETURNING *
     `);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: "Certification renewed", room: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Certification renewed", room: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Chemotherapy PPE Checklist ─────
@@ -694,8 +694,8 @@ router.get("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requi
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM chemo_ppe_checklists WHERE compounding_record_id = ${id} ORDER BY completed_at DESC`);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -720,12 +720,12 @@ router.post("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requ
         ${!!closed_system_transfer}, ${!!spill_kit_available}, ${all_items_verified}, ${verified_by || null})
       RETURNING *
     `);
-    res.status(201).json({
+    return res.status(201).json({
       message: all_items_verified ? "PPE checklist complete - all items verified" : "WARNING: PPE checklist incomplete",
       checklist: r.rows[0],
       all_items_verified,
     });
-  } catch (e) { dbError(res, e); }
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Chemotherapy Waste Records ─────
@@ -735,8 +735,8 @@ router.get("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac("
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM chemo_waste_records WHERE compounding_record_id = ${id} ORDER BY disposed_at DESC`);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -752,8 +752,8 @@ router.post("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac(
       VALUES (${recordId}, ${waste_type}, ${container_id || null}, ${quantity || null}, ${disposed_by}, ${witnessed_by || null}, ${disposal_method || 'cytotoxic_waste_bin'}, ${remarks || null})
       RETURNING *
     `);
-    res.status(201).json({ message: "Waste disposal recorded", record: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Waste disposal recorded", record: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Chemotherapy Spill Logs ─────
@@ -795,8 +795,8 @@ router.post("/pharmacy/compounding/spill-logs", requireAuth, requireRbac("pharma
         ${!!personnel_exposed}, ${exposure_details || null}, ${!!medical_evaluation_needed})
       RETURNING *
     `);
-    res.status(201).json({ message: "Spill incident logged", spill: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Spill incident logged", spill: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/compounding/spill-logs/:id/resolve", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -812,8 +812,8 @@ router.patch("/pharmacy/compounding/spill-logs/:id/resolve", requireAuth, requir
       WHERE id = ${id} RETURNING *
     `);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json({ message: "Spill resolved", spill: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Spill resolved", spill: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 export default router;

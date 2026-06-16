@@ -49,7 +49,7 @@ router.post("/opd/prescriptions/ai-check", requireAuth, requireRbac("opd",null,n
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
       }
     } catch {}
@@ -72,7 +72,7 @@ router.post("/opd/prescriptions/ai-check", requireAuth, requireRbac("opd",null,n
       });
     }
 
-    res.json({
+    return res.json({
       ai_analysis: aiResult,
       overall_safety: aiResult?.overall_safety || "unknown",
       interactions: aiResult?.interactions || [],
@@ -83,7 +83,7 @@ router.post("/opd/prescriptions/ai-check", requireAuth, requireRbac("opd",null,n
       disclaimer: "AI supplement - does not replace clinical pharmacist review"
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 

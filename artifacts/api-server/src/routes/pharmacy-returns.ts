@@ -49,7 +49,7 @@ router.get("/pharmacy/returns/:id", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.get("/pharmacy/returns/lookup-bill/:billNumber", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const billNumber = req.params.billNumber.trim();
+  const billNumber = String(req.params.billNumber).trim();
   if (!billNumber) { res.status(400).json({ error: "Bill number required" }); return; }
   try {
     const bill = await db.execute(sql`

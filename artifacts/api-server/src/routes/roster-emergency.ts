@@ -59,8 +59,8 @@ router.put("/roster/emergency/plans/:id", requireAuth, requireRbac("hr","hr_duty
        min_staff_override ? JSON.stringify(min_staff_override) : null,
        callback_priority_rules ? JSON.stringify(callback_priority_rules) : null,
        is_active]);
-    res.json(r.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(r.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.get("/roster/emergency/activations", requireAuth, requireRbac("hr","hr_duty_roster",null,"view"), async (req: Request, res: Response) => {
@@ -124,8 +124,8 @@ router.put("/roster/emergency/activations/:id/respond", requireAuth, requireRbac
     const r = await pool.query(
       `UPDATE mci_activations SET staff_responded = $2, response_rate_percent = $3 WHERE id = $1 RETURNING *`,
       [req.params.id, JSON.stringify(responded), rate]);
-    res.json(r.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(r.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 router.put("/roster/emergency/activations/:id/deactivate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
@@ -139,8 +139,8 @@ router.put("/roster/emergency/activations/:id/deactivate", requireAuth, requireR
       `UPDATE mci_activations SET status = 'deactivated', deactivated_at = NOW(),
        deactivated_by = $2, debrief_notes = $3 WHERE id = $1 RETURNING *`,
       [req.params.id, user.id, debrief_notes]);
-    res.json(r.rows[0]);
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+    return res.json(r.rows[0]);
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
 export default router;

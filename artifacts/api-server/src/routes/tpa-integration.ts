@@ -145,8 +145,8 @@ router.post("/tpa/admission/link", requireAuth, requireRbac("billing","billing_t
       return res.status(404).json({ error: "Insurance profile not found" });
     }
 
-    const admData = admission.rows[0] as PatientIdRow;
-    const profileData = profile.rows[0] as InsuranceProfileRow;
+    const admData = admission.rows[0] as unknown as PatientIdRow;
+    const profileData = profile.rows[0] as unknown as InsuranceProfileRow;
     if (admData.patient_id !== profileData.patient_id) {
       return res.status(400).json({ error: "Insurance profile does not belong to the same patient as the admission" });
     }
@@ -156,7 +156,7 @@ router.post("/tpa/admission/link", requireAuth, requireRbac("billing","billing_t
       WHERE admission_id = ${Number(admission_id)} AND insurance_profile_id = ${Number(insurance_profile_id)}
     `);
     if (existing.rows.length > 0) {
-      return res.status(409).json({ error: "Insurance profile already linked to this admission", link_id: (existing.rows[0] as IdRow).id });
+      return res.status(409).json({ error: "Insurance profile already linked to this admission", link_id: (existing.rows[0] as unknown as IdRow).id });
     }
 
     const result = await db.execute(sql`
@@ -170,13 +170,13 @@ router.post("/tpa/admission/link", requireAuth, requireRbac("billing","billing_t
 
     await logAuditTrail(req, {
       entityType: "admission_insurance_link",
-      entityId: (result.rows[0] as IdRow).id,
+      entityId: (result.rows[0] as unknown as IdRow).id,
       action: "create",
       metadata: { admissionId: admission_id, insuranceProfileId: insurance_profile_id },
     });
 
-    res.status(201).json(result.rows[0]);
-  } catch (e: unknown) { handleError(e, res); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/ipd/admission/:id/charges", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -261,9 +261,9 @@ router.get("/ipd/admission/:id/charges", requireAuth, requireRbac("billing","bil
       ...radiologyCharges.rows.map(r => ({ ...r, charge_type: 'radiology' })),
     ];
 
-    const totalAmount = allCharges.reduce((sum, c) => sum + Number((c as AmountRow).amount || 0), 0);
+    const totalAmount = allCharges.reduce((sum, c) => sum + Number((c as unknown as AmountRow).amount || 0), 0);
 
-    res.json({
+    return res.json({
       admission: admission.rows[0],
       charges: allCharges,
       summary: {
@@ -279,7 +279,7 @@ router.get("/ipd/admission/:id/charges", requireAuth, requireRbac("billing","bil
         },
       },
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/ipd/discharge/tpa-clearance", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -297,7 +297,7 @@ router.post("/ipd/discharge/tpa-clearance", requireAuth, requireRbac("billing","
     const admission = await db.execute(sql`SELECT id, status FROM ipd_admissions WHERE id = ${Number(admission_id)}`);
     if (!admission.rows[0]) return res.status(404).json({ error: "Admission not found" });
 
-    const admData = admission.rows[0] as AdmissionRow;
+    const admData = admission.rows[0] as unknown as AdmissionRow;
     if (admData.status === 'discharged') {
       return res.status(400).json({ error: "Patient already discharged" });
     }
@@ -317,16 +317,16 @@ router.post("/ipd/discharge/tpa-clearance", requireAuth, requireRbac("billing","
 
     await logAuditTrail(req, {
       entityType: "tpa_discharge_clearance",
-      entityId: (result.rows[0] as IdRow).id,
+      entityId: (result.rows[0] as unknown as IdRow).id,
       action: "create",
       metadata: { admissionId: admission_id, clearanceStatus: clearance_status },
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       clearance: result.rows[0],
       discharge_allowed: clearance_status === 'approved',
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/billing/patient/:id/running-bill", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -355,24 +355,24 @@ router.get("/billing/patient/:id/running-bill", requireAuth, requireRbac("billin
 
     let insuranceBillItems: InsuranceBillItemRow[] = [];
     if (insuranceBills.rows.length > 0) {
-      const billIds = insuranceBills.rows.map((b) => (b as IdRow).id);
+      const billIds = insuranceBills.rows.map((b) => (b as unknown as IdRow).id);
       if (billIds.length > 0) {
         const items = await db.execute(sql`
           SELECT * FROM insurance_bill_items
           WHERE bill_id = ANY(${billIds}::int[])
           ORDER BY charge_date DESC
         `);
-        insuranceBillItems = items.rows as InsuranceBillItemRow[];
+        insuranceBillItems = items.rows as unknown as InsuranceBillItemRow[];
       }
     }
 
-    const totalGeneralBilled = sumField(generalBills.rows as BillDataRow[], 'total_amount');
-    const totalGeneralPaid = sumField(generalBills.rows as BillDataRow[], 'paid_amount');
-    const totalInsuranceBilled = sumField(insuranceBills.rows as BillDataRow[], 'total_billed_amount');
+    const totalGeneralBilled = sumField(generalBills.rows as unknown as BillDataRow[], 'total_amount');
+    const totalGeneralPaid = sumField(generalBills.rows as unknown as BillDataRow[], 'paid_amount');
+    const totalInsuranceBilled = sumField(insuranceBills.rows as unknown as BillDataRow[], 'total_billed_amount');
     const totalTpaPayable = sumField(insuranceBillItems, 'tpa_payable');
     const totalPatientPayable = sumField(insuranceBillItems, 'patient_payable');
 
-    res.json({
+    return res.json({
       patient_id: patientId,
       general_bills: generalBills.rows,
       insurance_bills: insuranceBills.rows,
@@ -387,7 +387,7 @@ router.get("/billing/patient/:id/running-bill", requireAuth, requireRbac("billin
         grand_total_outstanding: (totalGeneralBilled - totalGeneralPaid) + totalPatientPayable,
       },
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -402,7 +402,7 @@ router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing
     const bill = await db.execute(sql`SELECT id, status FROM insurance_bills WHERE id = ${Number(bill_id)}`);
     if (!bill.rows[0]) return res.status(404).json({ error: "Insurance bill not found" });
 
-    const billData = bill.rows[0] as BillStatusRow;
+    const billData = bill.rows[0] as unknown as BillStatusRow;
     const finalizedStatuses = ['generated', 'submitted', 'approved', 'settled'];
     if (finalizedStatuses.includes(billData.status)) {
       return res.status(403).json({ error: `Bill is in '${billData.status}' status. Cannot update splits on finalized bills.` });
@@ -443,7 +443,7 @@ router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing
       FROM insurance_bill_items WHERE bill_id = ${Number(bill_id)}
     `);
 
-    const t = totals.rows[0] as TotalsRow;
+    const t = totals.rows[0] as unknown as TotalsRow;
     await db.execute(sql`
       UPDATE insurance_bills SET
         total_billed_amount = ${Number(t.total_billed)},
@@ -453,8 +453,8 @@ router.post("/billing/insurance-split/update", requireAuth, requireRbac("billing
       WHERE id = ${Number(bill_id)}
     `);
 
-    res.json({ message: `Updated ${updated} item(s)`, bill_id, totals: t });
-  } catch (e: unknown) { handleError(e, res); }
+    return res.json({ message: `Updated ${updated} item(s)`, bill_id, totals: t });
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/billing/patient/:id/final-settle", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -473,7 +473,7 @@ router.post("/billing/patient/:id/final-settle", requireAuth, requireRbac("billi
     `);
     if (!bill.rows[0]) return res.status(404).json({ error: "Bill not found for this patient" });
 
-    const billData = bill.rows[0] as BillStatusRow;
+    const billData = bill.rows[0] as unknown as BillStatusRow;
 
     await db.execute(sql`
       UPDATE insurance_bills SET
@@ -505,12 +505,12 @@ router.post("/billing/patient/:id/final-settle", requireAuth, requireRbac("billi
       metadata: { patientId, settlementAmount: settlement_amount },
     });
 
-    res.json({
+    return res.json({
       message: "Settlement recorded",
       payment: payment.rows[0],
       bill_status: "settled",
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/pharmacy/bills/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -530,9 +530,9 @@ router.get("/pharmacy/bills/:admission_id", requireAuth, requireRbac("billing","
       ORDER BY pb.created_at DESC
     `);
 
-    const totalAmount = sumField(bills.rows as PharmacyBillRow[], 'net_amount');
+    const totalAmount = sumField(bills.rows as unknown as PharmacyBillRow[], 'net_amount');
     const itemSummary: { drug_name: string; quantity: number; amount: number }[] = [];
-    for (const bill of bills.rows as PharmacyBillRow[]) {
+    for (const bill of bills.rows as unknown as PharmacyBillRow[]) {
       if (bill.items && Array.isArray(bill.items)) {
         for (const item of bill.items) {
           itemSummary.push({
@@ -544,14 +544,14 @@ router.get("/pharmacy/bills/:admission_id", requireAuth, requireRbac("billing","
       }
     }
 
-    res.json({
+    return res.json({
       admission_id: admissionId,
       bills: bills.rows,
       item_summary: itemSummary,
       total_pharmacy_amount: totalAmount,
       bill_count: bills.rows.length,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/pharmacy/insurance/exclusion-flag", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -588,8 +588,8 @@ router.post("/pharmacy/insurance/exclusion-flag", requireAuth, requireRbac("bill
       flagged++;
     }
 
-    res.json({ message: `Flagged ${flagged} item(s) as excluded`, bill_id });
-  } catch (e: unknown) { handleError(e, res); }
+    return res.json({ message: `Flagged ${flagged} item(s) as excluded`, bill_id });
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/lab/reports/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -607,7 +607,7 @@ router.get("/lab/reports/:admission_id", requireAuth, requireRbac("billing","bil
     `);
     if (!admission.rows[0]) return res.status(404).json({ error: "Admission not found" });
 
-    const adm = admission.rows[0] as PatientIdRow & { admission_date: string };
+    const adm = admission.rows[0] as unknown as PatientIdRow & { admission_date: string };
     const reports = await db.execute(sql`
       SELECT lr.*, d.first_name || ' ' || d.last_name as doctor_name
       FROM lab_reports lr
@@ -618,13 +618,13 @@ router.get("/lab/reports/:admission_id", requireAuth, requireRbac("billing","bil
       ORDER BY lr.ordered_at DESC
     `);
 
-    res.json({
+    return res.json({
       admission_id: admissionId,
       patient_id: adm.patient_id,
       reports: reports.rows,
       report_count: reports.rows.length,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/radiology/reports/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -642,7 +642,7 @@ router.get("/radiology/reports/:admission_id", requireAuth, requireRbac("billing
     `);
     if (!admission.rows[0]) return res.status(404).json({ error: "Admission not found" });
 
-    const adm = admission.rows[0] as PatientIdRow & { admission_date: string };
+    const adm = admission.rows[0] as unknown as PatientIdRow & { admission_date: string };
     const reports = await db.execute(sql`
       SELECT lr.*, d.first_name || ' ' || d.last_name as doctor_name
       FROM lab_reports lr
@@ -653,13 +653,13 @@ router.get("/radiology/reports/:admission_id", requireAuth, requireRbac("billing
       ORDER BY lr.ordered_at DESC
     `);
 
-    res.json({
+    return res.json({
       admission_id: admissionId,
       patient_id: adm.patient_id,
       reports: reports.rows,
       report_count: reports.rows.length,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -677,7 +677,7 @@ router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","bill
     `);
     if (!admission.rows[0]) return res.status(404).json({ error: "Admission not found" });
 
-    const adm = admission.rows[0] as PatientIdRow & { admission_date: string };
+    const adm = admission.rows[0] as unknown as PatientIdRow & { admission_date: string };
     const records = await db.execute(sql`
       SELECT ob.*,
         d.first_name || ' ' || d.last_name as surgeon_name,
@@ -693,11 +693,11 @@ router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","bill
 
     const implants = records.rows
       .filter((r) => {
-        const row = r as OtRow;
+        const row = r as unknown as OtRow;
         return row.serial_no || row.manufacturer || row.iol_name;
       })
       .map((r) => {
-        const row = r as OtRow;
+        const row = r as unknown as OtRow;
         return {
           operation_id: row.id,
           serial_no: row.serial_no,
@@ -706,14 +706,14 @@ router.get("/ot/records/:admission_id", requireAuth, requireRbac("billing","bill
         };
       });
 
-    res.json({
+    return res.json({
       admission_id: admissionId,
       patient_id: adm.patient_id,
       records: records.rows,
       record_count: records.rows.length,
       implants,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/finance/journal/post", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -752,7 +752,7 @@ router.post("/finance/journal/post", requireAuth, requireRbac("billing","billing
             ${entry.narration || null}, CURRENT_DATE
           ) RETURNING *
         `);
-        results.push(result.rows[0] as IdRow);
+        results.push(result.rows[0] as unknown as IdRow);
       }
       return results;
     });
@@ -766,11 +766,11 @@ router.post("/finance/journal/post", requireAuth, requireRbac("billing","billing
       });
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       message: `Posted ${posted.length} journal entries`,
       entries: posted,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/finance/tpa-ledger/:tpa_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -816,7 +816,7 @@ router.get("/finance/tpa-ledger/:tpa_id", requireAuth, requireRbac("billing","bi
     const outstanding = Number(s.total_claims || 0) - Number(s.total_settlements || 0) - Number(s.total_deductions || 0) - Number(s.total_tds || 0) - Number(s.total_writeoffs || 0);
     const totalCount = Number(s.transaction_count || 0);
 
-    res.json({
+    return res.json({
       tpa: tpaInfo.rows[0],
       ledger: ledger.rows,
       pagination: {
@@ -830,7 +830,7 @@ router.get("/finance/tpa-ledger/:tpa_id", requireAuth, requireRbac("billing","bi
         outstanding_balance: outstanding,
       },
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/documents/upload", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -855,7 +855,7 @@ router.post("/documents/upload", requireAuth, requireRbac("billing","billing_tpa
     const checklistUpdate = await db.execute(sql`
       UPDATE claim_document_checklist SET
         is_uploaded = true,
-        document_id = ${(result.rows[0] as IdRow).id},
+        document_id = ${(result.rows[0] as unknown as IdRow).id},
         uploaded_at = NOW()
       WHERE claim_id = ${Number(claim_id)} AND document_type = ${document_type}
       RETURNING *
@@ -863,16 +863,16 @@ router.post("/documents/upload", requireAuth, requireRbac("billing","billing_tpa
 
     await logAuditTrail(req, {
       entityType: "claim_document",
-      entityId: (result.rows[0] as IdRow).id,
+      entityId: (result.rows[0] as unknown as IdRow).id,
       action: "upload",
       metadata: { claimId: claim_id, documentType: document_type },
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       document: result.rows[0],
       checklist_updated: checklistUpdate.rows.length > 0,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.get("/documents/bundle/:claim_id", requireAuth, requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -912,17 +912,17 @@ router.get("/documents/bundle/:claim_id", requireAuth, requireRbac("billing","bi
     }
 
     const checklistStatus = checklist.rows.map((c) => {
-      const row = c as ChecklistRow;
+      const row = c as unknown as ChecklistRow;
       return {
         document_type: row.document_type,
         is_required: row.is_required,
         is_uploaded: row.is_uploaded,
       };
     });
-    const requiredDocs = (checklist.rows as ChecklistRow[]).filter((c) => c.is_required);
+    const requiredDocs = (checklist.rows as unknown as ChecklistRow[]).filter((c) => c.is_required);
     const uploadedRequired = requiredDocs.filter((c) => c.is_uploaded);
 
-    res.json({
+    return res.json({
       claim: claim.rows[0],
       documents: documents.rows,
       documents_by_type: byType,
@@ -934,7 +934,7 @@ router.get("/documents/bundle/:claim_id", requireAuth, requireRbac("billing","bi
         is_complete: requiredDocs.length > 0 && uploadedRequired.length >= requiredDocs.length,
       },
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 router.post("/notifications/send", requireAuth, requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -967,7 +967,7 @@ router.post("/notifications/send", requireAuth, requireRbac("billing","billing_t
       ) RETURNING *
     `);
 
-    const notification = result.rows[0] as NotificationRow;
+    const notification = result.rows[0] as unknown as NotificationRow;
     let deliveryResult: DeliveryResult = { status: 'pending', message: 'Notification created' };
 
     if (channel === 'in_app') {
@@ -1012,11 +1012,11 @@ router.post("/notifications/send", requireAuth, requireRbac("billing","billing_t
       metadata: { channel, alertType: alert_type, priority },
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       notification: notification,
       delivery: deliveryResult,
     });
-  } catch (e: unknown) { handleError(e, res); }
+  } catch (e: unknown) { return handleError(e, res); }
 });
 
 export default router;

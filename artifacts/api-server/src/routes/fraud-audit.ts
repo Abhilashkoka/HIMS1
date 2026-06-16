@@ -200,8 +200,8 @@ router.get("/fraud-audit/alerts/:id", requireRbac("billing","billing_tpa",null,"
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Alert not found" });
     if (!assertBranchAllowed(req, res, (result.rows[0] as any).branch_id)) return;
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/fraud-audit/alerts/manual", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -247,8 +247,8 @@ router.post("/fraud-audit/alerts/manual", requireRbac("billing","billing_tpa",nu
         ${b.is_anonymous || false}, ${b.is_anonymous ? null : (req.user?.userId || null)})
       RETURNING *
     `);
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 /** Helper: load a fraud alert and gate it to caller's branch scope. */
@@ -306,8 +306,8 @@ router.patch("/fraud-audit/alerts/:id/resolve", requireRbac("billing","billing_t
       WHERE id = ${Number(req.params.id)} RETURNING *
     `);
     await logAuditTrail(req, { entityType: "fraud_alert", entityId: Number(req.params.id), action: "status_change", fieldName: "status", oldValue: oldAlert.status, newValue: "resolved", changeReason: resolution_notes || resolution });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.post("/fraud-audit/detect/:billId", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
@@ -318,8 +318,8 @@ router.post("/fraud-audit/detect/:billId", requireRbac("billing","billing_tpa",n
     if (!assertBranchAllowed(req, res, (bill.rows[0] as any).branch_id)) return;
 
     const result = await runFraudDetectionEngine(billId);
-    res.json({ bill_id: billId, alerts_generated: result.alertsGenerated, alerts: result.alerts });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json({ bill_id: billId, alerts_generated: result.alertsGenerated, alerts: result.alerts });
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/fraud-audit/audit-trail", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -393,8 +393,8 @@ router.get("/fraud-audit/audit-trail/export", requireRbac("billing","billing_tpa
       return res.send(csv);
     }
 
-    res.json(result.rows);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/fraud-audit/amendments", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
@@ -463,8 +463,8 @@ router.post("/fraud-audit/amendments", requireRbac("billing","billing_tpa",null,
         ${req.ip || null}, ${req.user?.sessionId || null})
     `);
 
-    res.status(201).json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.status(201).json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 /** Helper: load amendment + gate by branch scope. Returns row or null after responding. */
@@ -492,8 +492,8 @@ router.patch("/fraud-audit/amendments/:id/approve", requireAuth, async (req: Req
 
     await logAuditTrail(req, { entityType: "bill_amendment", entityId: Number(req.params.id), action: "status_change", fieldName: "status", oldValue: "pending", newValue: "approved", metadata: { billId: amd.bill_id } });
 
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.patch("/fraud-audit/amendments/:id/reject", requireAuth, async (req: Request, res: Response) => {
@@ -516,8 +516,8 @@ router.patch("/fraud-audit/amendments/:id/reject", requireAuth, async (req: Requ
       WHERE id = ${Number(req.params.id)} RETURNING *
     `);
     await logAuditTrail(req, { entityType: "bill_amendment", entityId: Number(req.params.id), action: "status_change", fieldName: "status", oldValue: "pending", newValue: "rejected", changeReason: rejection_reason, metadata: { billId: amd.bill_id } });
-    res.json(result.rows[0]);
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
+    return res.json(result.rows[0]);
+  } catch (e: any) { return res.status(500).json({ error: e.message }); }
 });
 
 router.get("/fraud-audit/users", requireRbac("billing","billing_tpa",null,"view"), async (_req: Request, res: Response) => {

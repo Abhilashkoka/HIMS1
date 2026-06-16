@@ -7,7 +7,6 @@ const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
 import { requireUserBranchId } from "../lib/branch-scope";
-import type { Response } from "express";
 
 function getUserBranchId(req: Request, res: Response): number | null {
   return requireUserBranchId(req, res);
@@ -105,7 +104,7 @@ router.post("/opd/soap-notes/generate/:visitId", requireAuth, requireRbac("opd",
       });
       latencyMs = Date.now() - startTime;
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiResult = data.result;
         aiLogId = data.interaction_log_id;
       }
@@ -140,14 +139,14 @@ router.post("/opd/soap-notes/generate/:visitId", requireAuth, requireRbac("opd",
           aiLogId, latencyMs]);
     }
 
-    res.json({
+    return res.json({
       ai_draft: aiResult,
       ai_log_id: aiLogId,
       latency_ms: latencyMs,
       disclaimer: "AI draft - review and confirm before saving"
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -163,9 +162,9 @@ router.post("/opd/soap-notes/approve/:visitId", requireAuth, requireRbac("opd",n
       WHERE visit_id = $6 RETURNING *
     `, [final_subjective, final_objective, final_assessment, final_plan, userId, req.params.visitId]);
     if (!rows[0]) return res.status(404).json({ error: "SOAP note not found" });
-    res.json(rows[0]);
+    return res.json(rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 
@@ -229,7 +228,7 @@ router.post("/opd/mlc/create/:visitId", requireAuth, requireRbac("opd",null,null
         })
       });
       if (aiResp.ok) {
-        const data = await aiResp.json();
+        const data: any = await aiResp.json();
         aiReport = data.result?.report_text || JSON.stringify(data.result);
         aiLogId = data.interaction_log_id;
       }
@@ -256,9 +255,9 @@ router.post("/opd/mlc/create/:visitId", requireAuth, requireRbac("opd",null,null
       aiReport, aiLogId, userId
     ]);
 
-    res.json(rows[0]);
+    return res.json(rows[0]);
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    return res.status(500).json({ error: e.message });
   }
 });
 

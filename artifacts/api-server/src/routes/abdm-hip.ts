@@ -449,7 +449,7 @@ router.post(
   requireAuth,
   requireRole("org_admin", "super_admin"),
   async (req, res) => {
-    const txn = req.params.transactionId;
+    const txn = String(req.params.transactionId);
     const jobId = await enqueueAbdmHiDelivery({ transactionId: txn });
     res.json({ enqueued: true, jobId, transactionId: txn });
   }

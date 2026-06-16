@@ -146,8 +146,8 @@ router.get("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy"
   try {
     const r = await db.execute(sql`SELECT * FROM crash_cart_masters WHERE id = ${id}`);
     if (!r.rows.length) return res.status(404).json({ error: "Cart not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -166,8 +166,8 @@ router.post("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",nu
         ${d.responsible_pharmacist_id || null}, ${d.responsible_nurse_id || null}, ${d.check_frequency_hours})
       RETURNING *
     `);
-    res.status(201).json({ message: "Crash cart created", cart: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Crash cart created", cart: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.patch("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
@@ -184,8 +184,8 @@ router.patch("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmac
     const setCl = sql.join(parts, sql`, `);
     const r = await db.execute(sql`UPDATE crash_cart_masters SET ${setCl} WHERE id = ${id} RETURNING *`);
     if (!r.rows.length) return res.status(404).json({ error: "Not found" });
-    res.json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Drug List Management ─────
@@ -201,8 +201,8 @@ router.get("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pha
       WHERE dl.cart_master_id = ${id}
       ORDER BY dl.is_mandatory DESC, dl.storage_position
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -217,8 +217,8 @@ router.post("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("ph
       VALUES (${cartId}, ${d.drug_master_id}, ${d.required_qty}, ${d.required_strength || null}, ${d.required_form || null}, ${d.storage_position || null}, ${d.is_mandatory !== false})
       RETURNING *
     `);
-    res.status(201).json(r.rows[0]);
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json(r.rows[0]);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.delete("/pharmacy/crash-cart/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
@@ -226,8 +226,8 @@ router.delete("/pharmacy/crash-cart/drugs/:id", requireAuth, requireRbac("pharma
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     await db.execute(sql`DELETE FROM crash_cart_drug_list WHERE id = ${id}`);
-    res.json({ message: "Removed" });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Removed" });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/load-defaults", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -254,8 +254,8 @@ router.post("/pharmacy/crash-cart/carts/:id/load-defaults", requireAuth, require
       `);
       added++;
     }
-    res.json({ message: `Loaded ${added} default drugs for ${locType} cart`, count: added });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: `Loaded ${added} default drugs for ${locType} cart`, count: added });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Check Workflow ─────
@@ -270,8 +270,8 @@ router.get("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("ph
       ORDER BY submitted_at DESC
       LIMIT 50
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -333,12 +333,12 @@ router.post("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("p
       }
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       message: status === 'ok' ? "Check complete - all items OK" : "Discrepancy found - replenishment triggered",
       check: r.rows[0],
       status,
     });
-  } catch (e) { dbError(res, e); }
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Seal Management ─────
@@ -350,8 +350,8 @@ router.get("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pha
     const r = await db.execute(sql`
       SELECT * FROM crash_cart_seals WHERE cart_master_id = ${id} ORDER BY created_at DESC LIMIT 50
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -366,8 +366,8 @@ router.post("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("ph
     const r = await db.execute(sql`
       INSERT INTO crash_cart_seals (cart_master_id, seal_number, issued_by) VALUES (${cartId}, ${p.data.seal_number}, ${p.data.issued_by}) RETURNING *
     `);
-    res.status(201).json({ message: "Seal issued", seal: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Seal issued", seal: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/seals/:id/break", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -381,8 +381,8 @@ router.post("/pharmacy/crash-cart/seals/:id/break", requireAuth, requireRbac("ph
       WHERE id = ${id} AND status = 'active' RETURNING *
     `);
     if (!r.rows.length) return res.status(400).json({ error: "Seal not active" });
-    res.json({ message: "Seal broken - audit recorded", seal: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Seal broken - audit recorded", seal: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Replenishment ─────
@@ -394,8 +394,8 @@ router.get("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, require
     const r = await db.execute(sql`
       SELECT * FROM crash_cart_replenishments WHERE cart_master_id = ${id} ORDER BY created_at DESC LIMIT 50
     `);
-    res.json(r.rows);
-  } catch (e) { dbError(res, e); }
+    return res.json(r.rows);
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -410,8 +410,8 @@ router.post("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requir
       VALUES (${cartId}, ${d.triggered_by_check_id || null}, ${d.replenished_by}, ${JSON.stringify(d.items)}::jsonb, 'pending')
       RETURNING *
     `);
-    res.status(201).json({ message: "Replenishment created", replenishment: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.status(201).json({ message: "Replenishment created", replenishment: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 router.post("/pharmacy/crash-cart/replenishments/:id/complete", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
@@ -425,8 +425,8 @@ router.post("/pharmacy/crash-cart/replenishments/:id/complete", requireAuth, req
       WHERE id = ${id} AND status = 'pending' RETURNING *
     `);
     if (!r.rows.length) return res.status(400).json({ error: "Not pending" });
-    res.json({ message: "Replenishment completed and verified", replenishment: r.rows[0] });
-  } catch (e) { dbError(res, e); }
+    return res.json({ message: "Replenishment completed and verified", replenishment: r.rows[0] });
+  } catch (e) { return dbError(res, e); }
 });
 
 // ───── Reports & Dashboard ─────

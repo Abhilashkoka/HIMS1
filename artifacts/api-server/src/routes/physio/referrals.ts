@@ -58,7 +58,7 @@ async function allocateReferralNumber(tx: any, orgId: number): Promise<string> {
   // year-scoped salt so different orgs/years don't contend.
   await tx.execute(sql`SELECT pg_advisory_xact_lock(${orgId}, ${year * 31 + 17})`);
   const prefix = `PHR-${year}-`;
-  const r = await tx.execute<{ n: string }>(sql`
+  const r = await tx.execute(sql`
     SELECT COUNT(*)::text AS n FROM physio_referrals
      WHERE org_id = ${orgId} AND referral_number LIKE ${prefix + "%"}
   `);
