@@ -3102,9 +3102,32 @@ router.get(
     const safeStoredRequestBody = result.row.request_body == null
       ? result.row.request_body
       : redactSensitiveJsonBody(result.row.request_body);
+    // Headers HIMS sends are normally non-sensitive (signature, event
+    // ids, checksum) but the per-attempt audit row stores the literal
+    // header map that hit the wire — a future event/header could carry
+    // an auth/cookie value. Run the displayed header maps through the
+    // same allow-list so a header NAMED e.g. `authorization` has its
+    // value masked. Only the value is replaced; non-sensitive headers
+    // (content-type, x-hims-signature, …) pass through untouched. The
+    // stored row is never mutated, so replayDelivery still re-signs the
+    // original bytes.
+    const safeRequestHeaders = redactSensitivePayloadFields(
+      result.requestHeaders,
+    ) as Record<string, string>;
+    const safeLatestAttempt = result.latestAttempt == null
+      ? result.latestAttempt
+      : {
+          ...result.latestAttempt,
+          request_headers: redactSensitivePayloadFields(
+            result.latestAttempt.request_headers,
+          ) as Record<string, string>,
+          request_body: result.latestAttempt.request_body == null
+            ? result.latestAttempt.request_body
+            : redactSensitiveJsonBody(result.latestAttempt.request_body),
+        };
     res.json({
       row: { ...result.row, payload: safePayload, request_body: safeStoredRequestBody },
-      requestHeaders: result.requestHeaders,
+      requestHeaders: safeRequestHeaders,
       requestBody: safeRequestBody,
       replayable: result.replayable,
       requestBodyTooLarge: result.requestBodyTooLarge,
@@ -3124,8 +3147,10 @@ router.get(
       signedAtTsBackfilled: result.signedAtTsBackfilled,
       // Most recent per-attempt audit row, when one exists. The
       // drawer reads response headers / body and "as sent" request
-      // headers from this directly; null for legacy rows.
-      latestAttempt: result.latestAttempt,
+      // headers from this directly; null for legacy rows. Its request
+      // headers / body are redacted with the same allow-list as the
+      // top-level fields so the drawer never renders a secret.
+      latestAttempt: safeLatestAttempt,
     });
   }
 );
