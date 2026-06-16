@@ -48,6 +48,7 @@ import {
   getSubscription, listDeliveriesForSubscription, countDeliveriesForSubscription, streamDeliveriesForSubscription,
   redeliverDelivery, replayDelivery,
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
+  getOrgRedactionKeySet,
   ALLOWED_DELIVERY_DATE_FIELDS,
   getDeliveryBodyRetentionStats,
   getTopBytesHeldSubscriptions,
@@ -3096,12 +3097,15 @@ router.get(
     // (which calls getDelivery internally without the route in the
     // middle) still re-signs the original bytes byte-for-byte. See
     // `redactSensitivePayloadFields` in services/public-api/webhooks.ts
-    // for the field allow-list and rationale.
-    const safePayload = redactSensitivePayloadFields(result.row.payload);
-    const safeRequestBody = redactSensitiveJsonBody(result.requestBody);
+    // for the field allow-list and rationale. The field-name list is
+    // configurable per org (Task #794) — resolve it once and pass the
+    // same set into every redaction call for this response.
+    const redactionKeys = await getOrgRedactionKeySet(orgIdOf(req));
+    const safePayload = redactSensitivePayloadFields(result.row.payload, redactionKeys);
+    const safeRequestBody = redactSensitiveJsonBody(result.requestBody, redactionKeys);
     const safeStoredRequestBody = result.row.request_body == null
       ? result.row.request_body
-      : redactSensitiveJsonBody(result.row.request_body);
+      : redactSensitiveJsonBody(result.row.request_body, redactionKeys);
     // Headers HIMS sends are normally non-sensitive (signature, event
     // ids, checksum) but the per-attempt audit row stores the literal
     // header map that hit the wire — a future event/header could carry
@@ -3110,9 +3114,11 @@ router.get(
     // value masked. Only the value is replaced; non-sensitive headers
     // (content-type, x-hims-signature, …) pass through untouched. The
     // stored row is never mutated, so replayDelivery still re-signs the
-    // original bytes.
+    // original bytes. The allow-list is the per-org configurable key set
+    // (Task #794), so all of these calls share the same `redactionKeys`.
     const safeRequestHeaders = redactSensitivePayloadFields(
       result.requestHeaders,
+      redactionKeys,
     ) as Record<string, string>;
     const safeLatestAttempt = result.latestAttempt == null
       ? result.latestAttempt
@@ -3120,10 +3126,11 @@ router.get(
           ...result.latestAttempt,
           request_headers: redactSensitivePayloadFields(
             result.latestAttempt.request_headers,
+            redactionKeys,
           ) as Record<string, string>,
           request_body: result.latestAttempt.request_body == null
             ? result.latestAttempt.request_body
-            : redactSensitiveJsonBody(result.latestAttempt.request_body),
+            : redactSensitiveJsonBody(result.latestAttempt.request_body, redactionKeys),
         };
     res.json({
       row: { ...result.row, payload: safePayload, request_body: safeStoredRequestBody },
@@ -3203,12 +3210,13 @@ router.get(
       res.status(404).json({ error: "not_found" });
       return;
     }
+    const redactionKeys = await getOrgRedactionKeySet(orgIdOf(req));
     const safeRows = rows.map((a) => ({
       ...a,
       request_body:
         a.request_body == null
           ? a.request_body
-          : redactSensitiveJsonBody(a.request_body),
+          : redactSensitiveJsonBody(a.request_body, redactionKeys),
     }));
     res.json({ rows: safeRows });
   }

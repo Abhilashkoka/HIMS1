@@ -50,6 +50,13 @@ import {
 } from "../services/webhook-purger-alert";
 import { isFilterRescuePurgerDisarmed } from "../services/public-api/webhooks";
 import {
+  getOrgRedactionKeyList,
+  setOrgRedactionKeys,
+  DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES,
+  MAX_REDACTION_KEYS,
+  MAX_REDACTION_KEY_LENGTH,
+} from "../services/public-api/webhooks";
+import {
   getStallCountAlertSettings,
   getStallCountAlertState,
   updateStallCountAlertSettings,
@@ -1790,6 +1797,49 @@ router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, asyn
   try {
     const r = await runPurgerAlertTest(parsed.data.purgerType);
     res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+// Task #794 — per-org redaction key list for the webhook delivery
+// preview. The delivery-detail / attempts routes scrub the values of
+// any JSON field whose name is in this list before rendering them to an
+// admin. Historically the list was a hard-coded constant; lifting it to
+// an org setting (seeded with that same default) lets ops teams add
+// deployment-specific identifiers (mrn, aadhaar, pan, custom HL7 fields)
+// without a code deploy. Returns the org's current list plus the
+// built-in defaults so the UI can offer a "Reset to defaults" action.
+router.get("/admin/webhook-redaction-keys", ...adminOnly, async (req, res) => {
+  try {
+    const keys = await getOrgRedactionKeyList(adminOrgId(req));
+    res.json({
+      keys,
+      defaults: [...DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES],
+      maxKeys: MAX_REDACTION_KEYS,
+      maxKeyLength: MAX_REDACTION_KEY_LENGTH,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+const redactionKeysUpdateSchema = z.object({
+  // Field names are short; values are trimmed/lowercased/deduplicated
+  // server-side (see normalizeRedactionKeys). An empty array is allowed
+  // and means "redact nothing" — an explicit admin choice, not a reset.
+  keys: z
+    .array(z.string().max(MAX_REDACTION_KEY_LENGTH))
+    .max(MAX_REDACTION_KEYS),
+}).strict();
+
+router.patch("/admin/webhook-redaction-keys", ...adminOnly, async (req, res) => {
+  const parsed = redactionKeysUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const keys = await setOrgRedactionKeys(adminOrgId(req), parsed.data.keys);
+    res.json({
+      keys,
+      defaults: [...DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES],
+      maxKeys: MAX_REDACTION_KEYS,
+      maxKeyLength: MAX_REDACTION_KEY_LENGTH,
+    });
   } catch (err) { dbError(res, err); }
 });
 

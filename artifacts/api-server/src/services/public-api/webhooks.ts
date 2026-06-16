@@ -1,5 +1,6 @@
 import { db } from "@workspace/db";
-import { sql, type SQL } from "drizzle-orm";
+import { orgSettingsTable } from "@workspace/db";
+import { sql, eq, type SQL } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
@@ -256,36 +257,78 @@ function readRequestBodyMaxBytes(): number {
 // on the FULL field name; substring matches would be too aggressive
 // (`patientToken` would shadow `patient` etc.) and false-positives
 // here erase debugging signal.
-const REDACTED_PAYLOAD_FIELD_NAMES: ReadonlySet<string> = new Set([
+// Built-in default field-name list. This is the historical hard-coded
+// set, now also seeded as the column default for
+// `org_settings.webhook_redaction_keys` (migration
+// `0015_org_settings_webhook_redaction_keys.sql`). It is used as the
+// fallback whenever a per-org list cannot be resolved (e.g. no
+// `org_settings` row exists yet) and as the "Reset to defaults" target
+// surfaced by the admin UI.
+export const DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES: readonly string[] = [
   "password", "passwd", "pwd",
   "secret", "token", "apikey", "api_key", "apitoken", "api_token",
   "accesstoken", "access_token", "refreshtoken", "refresh_token",
   "bearer", "authorization", "auth", "cookie", "set-cookie",
   "otp", "pin", "cvv", "ssn",
-]);
+];
+// Pre-normalised default set (lowercased) used as the default argument
+// for the redaction helpers so existing call-sites that pass no key set
+// keep the exact historical behaviour.
+const DEFAULT_REDACTION_KEY_SET: ReadonlySet<string> = new Set(
+  DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES.map((k) => k.toLowerCase()),
+);
 const REDACTED_PLACEHOLDER = "[redacted]";
+
+/** Max number of redaction keys an org may configure. Generous, but
+ * bounded so a malformed PATCH can't store an unbounded array. */
+export const MAX_REDACTION_KEYS = 200;
+/** Max length of a single redaction key. Field names are short. */
+export const MAX_REDACTION_KEY_LENGTH = 100;
+
+/**
+ * Normalise a raw list of redaction keys into a deduplicated, lowercased
+ * Set suitable for `redactSensitivePayloadFields`. Trims whitespace and
+ * drops empty entries. Matching is case-insensitive on the full field
+ * name, so storing/comparing in lowercase keeps the helper cheap.
+ */
+export function normalizeRedactionKeys(keys: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const raw of keys) {
+    if (typeof raw !== "string") continue;
+    const k = raw.trim().toLowerCase();
+    if (k.length > 0) out.add(k);
+  }
+  return out;
+}
 
 /**
  * Recursively walk a JSON-shaped value and replace the values of any
- * keys that match `REDACTED_PAYLOAD_FIELD_NAMES` with the literal
+ * keys that match `keys` (a normalised, lowercased set) with the literal
  * string `"[redacted]"`. Keys are compared case-insensitively. Used
  * by the delivery-detail route so admins can debug a failing webhook
  * inline without the response leaking the actual secret value of any
  * sensitive field that may have been embedded in the payload.
  *
+ * `keys` defaults to the built-in `DEFAULT_REDACTION_KEY_SET` so legacy
+ * call-sites (and unit tests) that pass only the value behave exactly as
+ * before; the public-api routes pass the resolved per-org set instead.
+ *
  * Pure / side-effect free; the caller-supplied value is never
  * mutated. Deeply nested structures and arrays are handled.
  */
-export function redactSensitivePayloadFields(value: unknown): unknown {
+export function redactSensitivePayloadFields(
+  value: unknown,
+  keys: ReadonlySet<string> = DEFAULT_REDACTION_KEY_SET,
+): unknown {
   if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map(redactSensitivePayloadFields);
+  if (Array.isArray(value)) return value.map((v) => redactSensitivePayloadFields(v, keys));
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (REDACTED_PAYLOAD_FIELD_NAMES.has(k.toLowerCase())) {
+      if (keys.has(k.toLowerCase())) {
         out[k] = REDACTED_PLACEHOLDER;
       } else {
-        out[k] = redactSensitivePayloadFields(v);
+        out[k] = redactSensitivePayloadFields(v, keys);
       }
     }
     return out;
@@ -302,15 +345,97 @@ export function redactSensitivePayloadFields(value: unknown): unknown {
  * JSON, etc.) the original string is returned unchanged so the
  * drawer still surfaces *something* — better to show raw bytes than
  * to drop them entirely.
+ *
+ * `keys` defaults to the built-in set; see `redactSensitivePayloadFields`.
  */
-export function redactSensitiveJsonBody(body: string): string {
+export function redactSensitiveJsonBody(
+  body: string,
+  keys: ReadonlySet<string> = DEFAULT_REDACTION_KEY_SET,
+): string {
   if (typeof body !== "string" || body.length === 0) return body;
   try {
     const parsed = JSON.parse(body);
-    return JSON.stringify(redactSensitivePayloadFields(parsed));
+    return JSON.stringify(redactSensitivePayloadFields(parsed, keys));
   } catch {
     return body;
   }
+}
+
+// Single-tenant fallback for legacy tokens that pre-date the orgId
+// claim, mirroring the convention in services/vc/settings.ts and the
+// admin route layer.
+const REDACTION_ORG_ID_FALLBACK = 1;
+function resolveRedactionOrgId(orgId: number | null | undefined): number {
+  return typeof orgId === "number" && orgId > 0 ? orgId : REDACTION_ORG_ID_FALLBACK;
+}
+
+/**
+ * Read the per-org redaction key list as a plain string array (the
+ * stored, lowercased keys). Falls back to the built-in defaults only
+ * when no `org_settings` row exists for the org — an explicitly stored
+ * empty array is honoured as "redact nothing". Used by the admin UI to
+ * render the current configuration.
+ */
+export async function getOrgRedactionKeyList(
+  orgId: number | null | undefined,
+): Promise<string[]> {
+  const id = resolveRedactionOrgId(orgId);
+  const [row] = await db
+    .select({ keys: orgSettingsTable.webhookRedactionKeys })
+    .from(orgSettingsTable)
+    .where(eq(orgSettingsTable.orgId, id))
+    .limit(1);
+  if (!row || !Array.isArray(row.keys)) {
+    return [...DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES];
+  }
+  return [...normalizeRedactionKeys(row.keys as string[])];
+}
+
+/**
+ * Read the per-org redaction key list as a normalised Set, ready to pass
+ * to `redactSensitivePayloadFields` / `redactSensitiveJsonBody`. Same
+ * fallback semantics as `getOrgRedactionKeyList`.
+ */
+export async function getOrgRedactionKeySet(
+  orgId: number | null | undefined,
+): Promise<Set<string>> {
+  return normalizeRedactionKeys(await getOrgRedactionKeyList(orgId));
+}
+
+/**
+ * Replace the per-org redaction key list. Input is normalised
+ * (trimmed/lowercased/deduplicated) before storage. Upserts the
+ * `org_settings` row keyed on `org_id` (the multi-tenant discriminator;
+ * `org_settings.id` is a surrogate PK only — see Task #1148). Returns
+ * the stored list.
+ */
+export async function setOrgRedactionKeys(
+  orgId: number | null | undefined,
+  keys: readonly string[],
+): Promise<string[]> {
+  const id = resolveRedactionOrgId(orgId);
+  const normalized = [...normalizeRedactionKeys(keys)];
+  const [exists] = await db
+    .select({ id: orgSettingsTable.id })
+    .from(orgSettingsTable)
+    .where(eq(orgSettingsTable.orgId, id))
+    .limit(1);
+  if (exists) {
+    await db
+      .update(orgSettingsTable)
+      .set({ webhookRedactionKeys: normalized, updatedAt: new Date() })
+      .where(eq(orgSettingsTable.orgId, id));
+  } else {
+    // First-run insert into the per-org org_settings row. Only `org_id`
+    // and the redaction list are populated; `id` auto-fills from the
+    // serial sequence and must not be used as a tenant key.
+    const insertValues: typeof orgSettingsTable.$inferInsert = {
+      orgId: id,
+      webhookRedactionKeys: normalized,
+    } as typeof orgSettingsTable.$inferInsert;
+    await db.insert(orgSettingsTable).values(insertValues);
+  }
+  return normalized;
 }
 
 // Field names dropped from each row in the delivery list response so

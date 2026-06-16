@@ -3,6 +3,7 @@ import {
   redactSensitivePayloadFields,
   redactSensitiveJsonBody,
   stripDeliveryListBodyFields,
+  normalizeRedactionKeys,
 } from "../services/public-api/webhooks";
 
 describe("redactSensitivePayloadFields", () => {
@@ -77,6 +78,65 @@ describe("redactSensitivePayloadFields", () => {
     const snapshot = JSON.stringify(input);
     redactSensitivePayloadFields(input);
     expect(JSON.stringify(input)).toBe(snapshot);
+  });
+});
+
+describe("configurable redaction key set", () => {
+  it("redacts only the supplied custom keys, ignoring the built-in defaults", () => {
+    const keys = normalizeRedactionKeys(["mrn", "aadhaar"]);
+    const out = redactSensitivePayloadFields(
+      { mrn: "MRN-1", aadhaar: "1234", password: "should-stay", name: "Asha" },
+      keys,
+    ) as Record<string, unknown>;
+    expect(out.mrn).toBe("[redacted]");
+    expect(out.aadhaar).toBe("[redacted]");
+    // `password` is a built-in default but NOT in the custom set, so it
+    // is left alone — the supplied set fully replaces the defaults.
+    expect(out.password).toBe("should-stay");
+    expect(out.name).toBe("Asha");
+  });
+
+  it("matches custom keys case-insensitively on the full name", () => {
+    const keys = normalizeRedactionKeys(["MRN"]);
+    const out = redactSensitivePayloadFields(
+      { mrn: "x", MRN: "y", patientMrn: "stay" },
+      keys,
+    ) as Record<string, unknown>;
+    expect(out.mrn).toBe("[redacted]");
+    expect(out.MRN).toBe("[redacted]");
+    expect(out.patientMrn).toBe("stay");
+  });
+
+  it("an empty key set redacts nothing", () => {
+    const out = redactSensitivePayloadFields(
+      { password: "x", token: "y" },
+      new Set<string>(),
+    ) as Record<string, unknown>;
+    expect(out.password).toBe("x");
+    expect(out.token).toBe("y");
+  });
+
+  it("threads the custom set through redactSensitiveJsonBody", () => {
+    const keys = normalizeRedactionKeys(["mrn"]);
+    const body = JSON.stringify({ data: { mrn: "MRN-1", password: "stay" } });
+    const parsed = JSON.parse(redactSensitiveJsonBody(body, keys)) as {
+      data: { mrn: unknown; password: unknown };
+    };
+    expect(parsed.data.mrn).toBe("[redacted]");
+    expect(parsed.data.password).toBe("stay");
+  });
+});
+
+describe("normalizeRedactionKeys", () => {
+  it("trims, lowercases, dedupes, and drops empties", () => {
+    const set = normalizeRedactionKeys(["  MRN ", "mrn", "Aadhaar", "", "   "]);
+    expect([...set].sort()).toEqual(["aadhaar", "mrn"]);
+  });
+
+  it("ignores non-string entries defensively", () => {
+    // @ts-expect-error — defensive: non-strings are skipped.
+    const set = normalizeRedactionKeys(["mrn", 42, null, undefined]);
+    expect([...set]).toEqual(["mrn"]);
   });
 });
 

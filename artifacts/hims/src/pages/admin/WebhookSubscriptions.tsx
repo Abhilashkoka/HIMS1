@@ -4228,6 +4228,162 @@ function NotifyOnHidePane({
   );
 }
 
+// Task #794 — per-org editor for the webhook delivery-preview redaction
+// key list. Field values whose name appears in this list are replaced
+// with [redacted] in the delivery detail / attempts views. Seeded with
+// the historical hard-coded defaults; admins can add deployment-specific
+// identifiers (mrn, aadhaar, pan, custom HL7 fields) without a deploy.
+interface RedactionKeysResponse {
+  keys: string[];
+  defaults: string[];
+  maxKeys: number;
+  maxKeyLength: number;
+}
+
+function WebhookRedactionKeysCard() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery<RedactionKeysResponse>({
+    queryKey: ["webhook-redaction-keys"],
+    queryFn: () =>
+      authFetch(`${API}/admin/webhook-redaction-keys`).then((r) => {
+        if (!r.ok) throw new Error("Failed to load redaction keys");
+        return r.json();
+      }),
+  });
+
+  // Edit the list as newline/comma-separated text so admins can paste a
+  // block of field names. Hydrated from the server payload on first load.
+  const [text, setText] = useState<string>("");
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    if (data && !hydrated) {
+      setText(data.keys.join("\n"));
+      setHydrated(true);
+    }
+  }, [data, hydrated]);
+
+  const parseKeys = useCallback((raw: string): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const piece of raw.split(/[\n,]+/)) {
+      const k = piece.trim().toLowerCase();
+      if (k.length > 0 && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  }, []);
+
+  const save = useMutation({
+    mutationFn: async (keys: string[]) => {
+      const r = await authFetch(`${API}/admin/webhook-redaction-keys`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys }),
+      });
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to save redaction keys");
+      }
+      return (await r.json()) as RedactionKeysResponse;
+    },
+    onSuccess: (res) => {
+      qc.setQueryData(["webhook-redaction-keys"], res);
+      setText(res.keys.join("\n"));
+      toast({ title: "Redaction list saved", description: `${res.keys.length} field name(s) will be redacted in delivery previews.` });
+    },
+    onError: (e: unknown) => {
+      toast({ title: "Save failed", description: e instanceof Error ? e.message : "Unknown error", variant: "destructive" });
+    },
+  });
+
+  const parsed = parseKeys(text);
+  const tooMany = data ? parsed.length > data.maxKeys : false;
+  const tooLong = data ? parsed.some((k) => k.length > data.maxKeyLength) : false;
+  const dirty = data ? parsed.join("\n") !== data.keys.join("\n") : false;
+
+  return (
+    <Card data-testid="card-webhook-redaction-keys">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <EyeOff className="h-5 w-5" /> Delivery preview redaction
+        </CardTitle>
+        <CardDescription>
+          Field names whose values are replaced with <code>[redacted]</code> in
+          the webhook delivery preview and retry attempts. Matching is
+          case-insensitive on the full field name. Stored per organization —
+          add deployment-specific identifiers (e.g. <code>mrn</code>,{" "}
+          <code>aadhaar</code>, <code>pan</code>) without a code deploy.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : error ? (
+          <p className="text-sm text-destructive" data-testid="text-redaction-keys-error">
+            Could not load redaction keys.
+          </p>
+        ) : (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="redaction-keys-input">
+                Redacted field names (one per line or comma-separated)
+              </Label>
+              <Textarea
+                id="redaction-keys-input"
+                data-testid="input-redaction-keys"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                rows={8}
+                className="font-mono text-xs"
+                placeholder="password&#10;token&#10;mrn"
+              />
+              <p className="text-xs text-muted-foreground" data-testid="text-redaction-keys-count">
+                {parsed.length} field name(s).{" "}
+                {parsed.length === 0
+                  ? "An empty list redacts nothing — every field value will be shown to admins."
+                  : null}
+              </p>
+              {tooMany ? (
+                <p className="text-xs text-destructive">
+                  Too many keys (max {data?.maxKeys}). Remove some entries.
+                </p>
+              ) : null}
+              {tooLong ? (
+                <p className="text-xs text-destructive">
+                  One or more keys exceed {data?.maxKeyLength} characters.
+                </p>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                onClick={() => save.mutate(parsed)}
+                disabled={save.isPending || !dirty || tooMany || tooLong}
+                data-testid="button-save-redaction-keys"
+              >
+                {save.isPending ? "Saving…" : "Save"}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => data && setText(data.defaults.join("\n"))}
+                disabled={save.isPending || !data}
+                data-testid="button-reset-redaction-keys"
+              >
+                Reset to defaults
+              </Button>
+              {dirty ? (
+                <span className="text-xs text-amber-600 dark:text-amber-400">Unsaved changes</span>
+              ) : null}
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function WebhookSubscriptions() {
   const { user, hasRole, accessToken } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
@@ -14922,6 +15078,9 @@ export default function WebhookSubscriptions() {
           </div>
         ) : null}
       </div>
+
+      {/* Task #794 — per-org delivery-preview redaction key editor. */}
+      {isOrgAdmin ? <WebhookRedactionKeysCard /> : null}
 
       {/*
         Task #506 — "Last 24h purger activity" card. The daily digest

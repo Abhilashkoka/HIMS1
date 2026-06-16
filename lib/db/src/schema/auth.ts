@@ -157,6 +157,23 @@ export const orgSettingsTable = pgTable("org_settings", {
   physioSessionRecordingEnabled: boolean("physio_session_recording_enabled").notNull().default(false),
   physioOutcomeScoreConfig: jsonb("physio_outcome_score_config").notNull().default({}),
   physioNotificationTemplates: jsonb("physio_notification_templates").notNull().default({}),
+  // ── Webhook delivery-preview redaction key list ──
+  // Org-tunable list of JSON field names whose values are replaced with
+  // "[redacted]" in the admin webhook delivery preview / attempts views.
+  // Seeded with the historical hard-coded default set (see migration
+  // `0015_org_settings_webhook_redaction_keys.sql` and
+  // `DEFAULT_REDACTED_PAYLOAD_FIELD_NAMES` in
+  // services/public-api/webhooks.ts). Matched case-insensitively on the
+  // FULL field name. An empty array means "redact nothing" (an explicit
+  // admin choice); the code only falls back to the built-in defaults
+  // when no org_settings row exists at all.
+  webhookRedactionKeys: jsonb("webhook_redaction_keys").notNull().default([
+    "password", "passwd", "pwd",
+    "secret", "token", "apikey", "api_key", "apitoken", "api_token",
+    "accesstoken", "access_token", "refreshtoken", "refresh_token",
+    "bearer", "authorization", "auth", "cookie", "set-cookie",
+    "otp", "pin", "cvv", "ssn",
+  ]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   // Non-partial UNIQUE on org_id is required so the physio/mch settings
