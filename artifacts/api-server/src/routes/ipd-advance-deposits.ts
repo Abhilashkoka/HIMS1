@@ -16,7 +16,7 @@ import {
 } from "@workspace/db";
 import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
-import { emitAdvanceDepositReceived, emitAdvanceDepositRefunded } from "../services/public-api/domain-events";
+import { emitAdvanceDepositReceived, emitAdvanceDepositApplied, emitAdvanceDepositRefunded } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
@@ -945,6 +945,18 @@ router.post("/ipd/discharge-billing/clearance", requireAuth, requireRbac("ipd",n
     }
 
     const refundAmount = Math.max(0, depositBalance - totalCharges);
+    const amountApplied = Math.min(depositBalance, totalCharges);
+
+    emitAdvanceDepositApplied({
+      orgId: Number(req.user?.orgId ?? 0),
+      admissionId,
+      patientId: admission.patientId,
+      branchId: req.user?.branchId ?? null,
+      amountApplied,
+      runningBillTotal: totalCharges,
+      residualDepositBalance: refundAmount,
+      dischargedAt: admission.dischargeDate,
+    });
 
     res.json({
       cleared: true,

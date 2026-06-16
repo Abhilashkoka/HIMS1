@@ -50,6 +50,7 @@ export const WebhookEvents = {
   ADMISSION_DISCHARGED:         "admission.discharged",
   ADMISSION_TRANSFERRED:        "admission.transferred",
   IPD_ADVANCE_DEPOSIT_RECEIVED: "ipd.advance_deposit.received",
+  IPD_ADVANCE_DEPOSIT_APPLIED:  "ipd.advance_deposit.applied",
   IPD_ADVANCE_DEPOSIT_REFUNDED: "ipd.advance_deposit.refunded",
   PING_TEST:                    "ping.test",
 } as const;
@@ -113,6 +114,7 @@ export const WEBHOOK_EVENT_SCOPE: Record<WebhookEventName, "branch" | "org" | "e
   "admission.discharged":       "branch",
   "admission.transferred":      "branch",
   "ipd.advance_deposit.received": "branch",
+  "ipd.advance_deposit.applied": "branch",
   "ipd.advance_deposit.refunded": "branch",
   // ping.test scope is decided per-call by the admin issuing the
   // test: branch-scoped admins pin it to their own branch; org /

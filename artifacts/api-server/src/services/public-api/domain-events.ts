@@ -885,6 +885,58 @@ export function emitAdvanceDepositReceived(opts: {
 
 /**
  * Companion to {@link emitAdvanceDepositReceived}: emits when an IPD
+ * advance deposit is *applied* against the patient's final bill at
+ * discharge. Fires from `POST /ipd/discharge-billing/clearance` after
+ * the `adjustment` entry is written to `ipd_deposit_ledger` — the
+ * moment the accumulated deposit balance is netted against the running
+ * bill total. Whereas `ipd.advance_deposit.received` tells partners
+ * money came in, this tells them the money was consumed by the bill so
+ * they can close the loop without polling the deposit ledger.
+ *
+ * Skipped silently when `amountApplied` is zero, negative, or
+ * non-numeric — at discharge this means there were no running-bill
+ * charges to apply the deposit against, so no ledger adjustment of
+ * substance occurred. `eventId` keys on `admissionId` for at-most-once
+ * delivery semantics (clearance is processed once per admission).
+ *
+ * `residualDepositBalance` is the deposit left over after the bill is
+ * settled (`max(0, depositBalance - runningBillTotal)`); when positive
+ * it is the amount that becomes refundable to the patient.
+ */
+export function emitAdvanceDepositApplied(opts: {
+  orgId: number;
+  admissionId: number;
+  patientId?: number | null;
+  branchId?: number | null;
+  amountApplied: string | number;
+  runningBillTotal: string | number;
+  residualDepositBalance: string | number;
+  dischargedAt?: string | Date | null;
+}): void {
+  const amount = opts.amountApplied == null ? 0 : Number(opts.amountApplied);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const branch = opts.branchId == null ? null : Number(opts.branchId);
+  fire({
+    orgId: opts.orgId,
+    eventType: "ipd.advance_deposit.applied",
+    eventId: `ipd.advance_deposit.applied:${opts.admissionId}`,
+    sourceBranchId: branch,
+    payload: {
+      admissionId: opts.admissionId,
+      patientId: opts.patientId ?? null,
+      branchId: branch,
+      amountApplied: String(amount),
+      runningBillTotal: String(Number(opts.runningBillTotal) || 0),
+      residualDepositBalance: String(Number(opts.residualDepositBalance) || 0),
+      appliedAt: opts.dischargedAt
+        ? new Date(opts.dischargedAt).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+/**
+ * Companion to {@link emitAdvanceDepositReceived}: emits when an IPD
  * deposit refund moves to `processed`, i.e. when the money actually
  * leaves and a `refund` entry is written to `ipd_deposit_ledger`.
  * Earlier lifecycle states (`requested`, `approved`) and the post-

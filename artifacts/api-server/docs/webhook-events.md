@@ -402,6 +402,43 @@ admission ledger exists yet. Receipts with non-positive amounts are
 skipped. The `eventId` is `ipd.advance_deposit.received:<depositId>`,
 so retries deliver the same id and consumers can dedupe.
 
+### `ipd.advance_deposit.applied`  *(branch)*
+
+Fires when an accumulated IPD advance deposit is *applied* against the
+patient's final bill at discharge, via
+`POST /ipd/discharge-billing/clearance`. The handler nets the running
+deposit-ledger balance against the running bill total, writes an
+`adjustment` entry to `ipd_deposit_ledger`, and then emits this event.
+Whereas `ipd.advance_deposit.received` signals money coming in, this
+signals the money being consumed by the bill, so partners can close
+out the admission without polling the deposit ledger.
+
+```json
+{
+  "admissionId": 88,
+  "patientId": 4821,
+  "branchId": 3,
+  "amountApplied": "5000.00",
+  "runningBillTotal": "8000.00",
+  "residualDepositBalance": "0",
+  "appliedAt": "2026-04-25T08:00:00.000Z"
+}
+```
+
+`amountApplied` is the deposit amount netted against the bill
+(`min(depositBalance, runningBillTotal)`). `runningBillTotal` is the
+final bill total the deposit was applied against.
+`residualDepositBalance` is the deposit left over once the bill is
+settled (`max(0, depositBalance - runningBillTotal)`); when positive it
+is the amount that becomes refundable to the patient (later confirmed by
+an `ipd.advance_deposit.refunded` event once the refund is processed).
+`appliedAt` is the originating discharge timestamp when present, else
+the time the clearance was processed. The event is **skipped** when
+`amountApplied` is zero — i.e. there were no running-bill charges to
+apply the deposit against. Clearance is processed once per admission
+(re-runs are short-circuited), so the `eventId` is
+`ipd.advance_deposit.applied:<admissionId>` and consumers can dedupe.
+
 ### `ipd.advance_deposit.refunded`  *(branch)*
 
 Fires when an IPD advance deposit refund is processed — i.e. the
