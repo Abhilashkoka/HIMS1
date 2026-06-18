@@ -4070,6 +4070,8 @@ function BankReconTab() {
   // Task #849: recently auto-matched statements for spot-checking.
   const autoMatchedUrl = bankId ? `/api/finance/bank-recon/auto-matched?bank_account_id=${bankId}&days=${autoMatchedDays}` : "";
   const { data: autoMatchedRows, reload: reloadAutoMatched } = useFetch<any[]>(autoMatchedUrl, [bankId, autoMatchedDays]);
+  // Task #852: "who unmatched what, and when" audit feed for the selected account.
+  const { data: unmatchHistory, reload: reloadUnmatchHistory } = useFetch<any[]>(url("unmatch-history"), [bankId]);
   const { data: settings, reload: reloadSettings } = useFetch<{
     defaults?: { enabled: boolean; dateWindowDays: number; amountTolerance: number; requireUtr: boolean };
     org_default: {
@@ -4151,7 +4153,8 @@ function BankReconTab() {
     reloadSuggestions();
     reloadMatched();
     reloadAutoMatched();
-  }, [reloadStmts, reloadPayments, reloadSuggestions, reloadMatched, reloadAutoMatched]);
+    reloadUnmatchHistory();
+  }, [reloadStmts, reloadPayments, reloadSuggestions, reloadMatched, reloadAutoMatched, reloadUnmatchHistory]);
 
   // Task #773: parse a CSV with columns date, description, cheque,
   // debit, credit (header row case-insensitive) and POST it to the
@@ -4635,6 +4638,47 @@ function BankReconTab() {
                   ))}
                   {(!matchedRows || matchedRows.length === 0) && (
                     <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No matched lines yet</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Task #852: audit feed so finance leads can answer "who undid this
+              match, and when" without opening the database. */}
+          <div className="bg-white border rounded-lg" data-testid="unmatch-history-panel">
+            <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
+              <h3 className="font-semibold text-sm">Recent unmatches</h3>
+              <span className="text-xs text-gray-500" data-testid="unmatch-history-count">{unmatchHistory?.length || 0} event(s)</span>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-gray-50">
+                  <tr className="text-xs text-gray-500 uppercase">
+                    <th className="px-3 py-2">When</th>
+                    <th className="px-3 py-2">User</th>
+                    <th className="px-3 py-2">Statement</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                    <th className="px-3 py-2">Unlinked from</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unmatchHistory?.map((h: any, i: number) => (
+                    <tr key={`${h.statement_id}-${h.unmatched_at}-${i}`} className="border-b" data-testid={`unmatch-history-row-${h.statement_id}`}>
+                      <td className="px-3 py-2 text-xs text-gray-600 whitespace-nowrap">{h.unmatched_at ? formatDateTime(h.unmatched_at) : "-"}</td>
+                      <td className="px-3 py-2">{h.user_name || "Unknown"}</td>
+                      <td className="px-3 py-2 max-w-xs truncate" title={h.statement_description || `Statement #${h.statement_id}`}>
+                        <span className="font-mono text-xs text-gray-500">#{h.statement_id}</span>{" "}
+                        {h.statement_description || "(statement removed)"}
+                        {h.statement_cheque_number ? ` · chq ${h.statement_cheque_number}` : ""}
+                        {h.statement_date ? <div className="text-xs text-gray-400">{formatDate(h.statement_date)}</div> : null}
+                      </td>
+                      <td className="px-3 py-2 text-right">{formatINR(Number(h.statement_debit_amount || 0) > 0 ? h.statement_debit_amount : h.statement_credit_amount)}</td>
+                      <td className="px-3 py-2 font-mono text-xs text-gray-600">{h.previous_journal_entry_id ? `Journal #${h.previous_journal_entry_id}` : "-"}</td>
+                    </tr>
+                  ))}
+                  {(!unmatchHistory || unmatchHistory.length === 0) && (
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">No unmatch events recorded for this account</td></tr>
                   )}
                 </tbody>
               </table>

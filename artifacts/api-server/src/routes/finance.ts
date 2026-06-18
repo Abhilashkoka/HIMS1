@@ -5949,6 +5949,55 @@ router.get("/finance/bank-recon/matched", requireAuth, requireRbac("finance",nul
   }
 });
 
+// Task #852: surfaces the "who unmatched what, and when" audit feed for a bank
+// account. The unmatch handler (POST /finance/bank-recon/unmatch) writes an
+// append-only audit_trail_tpa row (entity_type='bank_statement', action=
+// 'unmatch') stamping metadata.bank_account_id, so we can scope the feed to one
+// account without an org_id column on the audit table — the account itself is
+// org/branch validated first (same guard as /matched). Joined back to the
+// statement so finance leads see the statement reference alongside the user +
+// timestamp. Capped at the 50 most recent so the panel stays readable.
+router.get("/finance/bank-recon/unmatch-history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const bankAccountId = parseInt(String(req.query.bank_account_id || ""));
+    if (!Number.isFinite(bankAccountId)) return res.status(400).json({ error: "bank_account_id required" });
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const result = await pool.query(
+      `SELECT
+         at.entity_id              AS statement_id,
+         at.user_id,
+         at.user_name,
+         at.created_at             AS unmatched_at,
+         at.change_reason,
+         (at.metadata->>'previous_journal_entry_id')::bigint AS previous_journal_entry_id,
+         bs.transaction_date       AS statement_date,
+         bs.description            AS statement_description,
+         bs.cheque_number          AS statement_cheque_number,
+         bs.debit_amount           AS statement_debit_amount,
+         bs.credit_amount          AS statement_credit_amount
+       FROM audit_trail_tpa at
+       LEFT JOIN fin_bank_statements bs ON bs.id = at.entity_id
+      WHERE at.entity_type = 'bank_statement'
+        AND at.action = 'unmatch'
+        AND (at.metadata->>'bank_account_id')::int = $1
+      ORDER BY at.created_at DESC
+      LIMIT 50`,
+      [bankAccountId],
+    );
+    return res.json(result.rows);
+  } catch (e: any) {
+    return res.status(500).json({ error: e.message });
+  }
+});
+
 // Task #849: "Recently auto-matched" spot-check panel. Returns only statements
 // auto-linked by the high-confidence engine (match_method='auto', see Task
 // #773) within the last N days (default 7, capped 1..90), so finance staff can
