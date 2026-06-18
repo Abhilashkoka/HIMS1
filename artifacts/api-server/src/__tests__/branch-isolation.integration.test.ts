@@ -1275,6 +1275,67 @@ describe("branch isolation: billing engine (/billing/engine/bills, patient_bills
     }
   });
 
+  it("GET /billing/engine/shifts/:id resolves cancelledByName/cancelledByRole on embedded receipts (cancelled vs active)", async () => {
+    // Build a cash shift in branch A, attach both receipts to it, then cancel
+    // receipt A by the branch-A user. The shift detail endpoint must resolve
+    // the reverser's name + role on the cancelled receipt and leave them null
+    // on the still-active receipt — matching the receipt read endpoints.
+    const counter = await exec(sql`
+      INSERT INTO billing_counters (branch_id, counter_name, counter_type)
+      VALUES (${branchAId}, ${TAG + "-counter"}, 'cash') RETURNING id
+    `);
+    const counterId = Number((counter.rows[0] as any).id);
+    const today = new Date().toISOString().slice(0, 10);
+    const shift = await exec(sql`
+      INSERT INTO cash_shifts (branch_id, counter_id, cashier_id, shift_date)
+      VALUES (${branchAId}, ${counterId}, ${branchAUserId}, ${today}::date) RETURNING id
+    `);
+    const shiftId = Number((shift.rows[0] as any).id);
+    await exec(sql`
+      UPDATE payment_receipts SET shift_id = ${shiftId}
+      WHERE id IN (${receiptAId}, ${receiptBId})
+    `);
+    await exec(sql`
+      UPDATE payment_receipts
+      SET is_cancelled = true,
+          cancellation_reason = 'shift detail integration test',
+          cancelled_by = ${branchAUserId},
+          cancelled_at = NOW()
+      WHERE id = ${receiptAId}
+    `);
+    try {
+      const r = await get(`/api/billing/engine/shifts/${shiftId}`, orgToken);
+      expect(r.status).toBe(200);
+      const receipts = r.body.receipts as any[];
+      const cancelled = receipts.find((x) => Number(x.id) === receiptAId);
+      const active = receipts.find((x) => Number(x.id) === receiptBId);
+
+      expect(cancelled).toBeDefined();
+      expect(cancelled.is_cancelled).toBe(true);
+      expect(Number(cancelled.cancelled_by)).toBe(branchAUserId);
+      expect(cancelled.cancelledByName).toBe(`${TAG}-a`);
+      expect(cancelled.cancelledByRole).toBe("pharmacy_manager");
+
+      expect(active).toBeDefined();
+      expect(active.is_cancelled).toBe(false);
+      expect(active.cancelledByName).toBeNull();
+      expect(active.cancelledByRole).toBeNull();
+    } finally {
+      // Restore the receipts so later assertions in the suite are unaffected.
+      await exec(sql`
+        UPDATE payment_receipts
+        SET shift_id = NULL,
+            is_cancelled = false,
+            cancellation_reason = NULL,
+            cancelled_by = NULL,
+            cancelled_at = NULL
+        WHERE id IN (${receiptAId}, ${receiptBId})
+      `);
+      await exec(sql`DELETE FROM cash_shifts WHERE id = ${shiftId}`);
+      await exec(sql`DELETE FROM billing_counters WHERE id = ${counterId}`);
+    }
+  });
+
   it("branch A user POSTing a bill with branchId=B is rejected (403)", async () => {
     const r = await post(`/api/billing/engine/bills`, aToken, {
       patientId: patientAId,

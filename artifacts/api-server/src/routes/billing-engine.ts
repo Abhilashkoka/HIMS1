@@ -3787,10 +3787,19 @@ router.get("/billing/engine/shifts/:id", requireRbac("billing",null,null,"view")
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Shift not found" }); return; }
 
+    // Resolve the reverser's display name and role alongside each receipt so
+    // supervisors closing a shift see the same canceller shape that the receipt
+    // read endpoints expose (cancelledByName / cancelledByRole). Both are NULL
+    // on receipts that have never been cancelled. Reversals are intentionally
+    // not filtered out here, so cancelled receipts in the shift carry the
+    // resolved reverser identity rather than a raw user id.
     const receipts = await db.execute(sql`
-      SELECT pr.*, concat(p.first_name, ' ', p.last_name) as patient_name
+      SELECT pr.*, concat(p.first_name, ' ', p.last_name) as patient_name,
+        cu.full_name as "cancelledByName",
+        cu.role      as "cancelledByRole"
       FROM payment_receipts pr
       LEFT JOIN patients p ON pr.patient_id = p.id
+      LEFT JOIN auth_users cu ON pr.cancelled_by = cu.id
       WHERE pr.shift_id = ${id}
       ORDER BY pr.created_at DESC
     `);
