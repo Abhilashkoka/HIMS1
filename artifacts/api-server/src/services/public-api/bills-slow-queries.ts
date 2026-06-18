@@ -630,6 +630,174 @@ export async function getSlowBillsQueryDetail(
   return res.rows[0] ?? null;
 }
 
+/**
+ * Aggregated "filter combo" summary for the weekly slow-query digest.
+ *
+ * A combo groups slow `/v1/bills` rows by the *categorical shape* of
+ * their filters (which filters were set, the dateField vocabulary, and
+ * whether the plan fell back to a Seq Scan) — never the literal date
+ * bounds, category value, or cursor. That keeps the digest email free
+ * of any tenant-specific values while still letting admins see which
+ * kind of partner call is degrading.
+ */
+export interface SlowBillsCombo {
+  /** Categorical filter shape (no raw dates / category value / cursor). */
+  filterShape: Record<string, unknown>;
+  /** Number of slow calls logged for this combo in the window. */
+  callCount: number;
+  /** Mean db_time_ms across the combo's calls (rounded). */
+  avgMs: number;
+  /** 95th percentile db_time_ms across the combo's calls (rounded). */
+  p95Ms: number;
+  /** Slowest single db_time_ms in the combo. */
+  maxMs: number;
+  /** Sum of db_time_ms — the combo's total DB-time footprint. */
+  totalMs: number;
+  /** How many of the combo's calls fell back to a patient_bills Seq Scan. */
+  seqScanCount: number;
+  /** One-line plan summary of the slowest call in the combo (for triage). */
+  worstPlanSummary: string | null;
+  /** Most recent slow call in the combo (ISO). */
+  lastSeenAt: string;
+}
+
+export interface TopSlowBillsResult {
+  windowDays: number;
+  totals: {
+    /** Total slow calls logged across all combos in the window. */
+    calls: number;
+    /** Total db_time_ms across all slow calls in the window. */
+    dbTimeMs: number;
+    /** How many of those calls fell back to a Seq Scan. */
+    seqScanCalls: number;
+  };
+  combos: SlowBillsCombo[];
+}
+
+/**
+ * Top-N slow `/v1/bills` filter combos for an org over the last `days`
+ * days, ranked by total DB-time footprint (sum of db_time_ms) then p95.
+ * Mirrors `getTopFilterRescueCombos` in shape so the digest service can
+ * consume it the same way.
+ *
+ * Privacy: the GROUP BY normalises filters to categorical flags only —
+ * `cancelled`, `dateField`, and presence booleans for category/from/to.
+ * The literal date bounds, category value, and pagination cursor are
+ * never selected, so the digest email carries no tenant-specific values.
+ */
+export async function getTopSlowBillsCombos(
+  orgId: number,
+  opts: { days?: number; limit?: number } = {},
+): Promise<TopSlowBillsResult> {
+  await bootstrapBillsSlowQueries();
+  const days = Math.max(1, Math.min(Math.floor(opts.days ?? 7), 365));
+  const limit = Math.max(1, Math.min(Math.floor(opts.limit ?? 5), 20));
+
+  const totalsRes = (await db.execute(sql`
+    SELECT COUNT(*)::int                                   AS calls,
+           COALESCE(SUM(db_time_ms), 0)::bigint            AS db_time_ms,
+           COUNT(*) FILTER (WHERE seq_scan)::int           AS seq_scan_calls
+    FROM public_api_bills_slow_queries
+    WHERE org_id = ${orgId}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+  `)) as unknown as {
+    rows: Array<{ calls: number; db_time_ms: string | number; seq_scan_calls: number }>;
+  };
+  const tRow = totalsRes.rows[0];
+  const totals = {
+    calls: Number(tRow?.calls ?? 0),
+    dbTimeMs: Number(tRow?.db_time_ms ?? 0),
+    seqScanCalls: Number(tRow?.seq_scan_calls ?? 0),
+  };
+
+  // Normalise each row's filters to a categorical shape, then group on
+  // it. `cancelled` is a boolean flag; `dateField` is a bounded
+  // vocabulary; category/from/to collapse to "set"/"none" presence so
+  // we never leak the literal value or date bounds.
+  const combosRes = (await db.execute(sql`
+    SELECT date_field,
+           cancelled,
+           has_category,
+           has_from,
+           has_to,
+           COUNT(*)::int                                          AS call_count,
+           ROUND(AVG(db_time_ms))::int                            AS avg_ms,
+           ROUND(
+             percentile_cont(0.95) WITHIN GROUP (ORDER BY db_time_ms)
+           )::int                                                 AS p95_ms,
+           MAX(db_time_ms)::int                                   AS max_ms,
+           COALESCE(SUM(db_time_ms), 0)::bigint                   AS total_ms,
+           COUNT(*) FILTER (WHERE seq_scan)::int                  AS seq_scan_count,
+           (ARRAY_AGG(plan_summary ORDER BY db_time_ms DESC))[1]  AS worst_plan_summary,
+           MAX(created_at)                                        AS last_seen_at
+    FROM (
+      SELECT db_time_ms,
+             seq_scan,
+             plan_summary,
+             created_at,
+             COALESCE(NULLIF(filters->>'dateField', ''), '(default)') AS date_field,
+             COALESCE(filters->>'cancelled', 'false')                 AS cancelled,
+             (filters ? 'category'
+               AND COALESCE(filters->>'category', '') <> ''
+               AND filters->>'category' <> 'null')                    AS has_category,
+             (filters ? 'from'
+               AND COALESCE(filters->>'from', '') <> ''
+               AND filters->>'from' <> 'null')                        AS has_from,
+             (filters ? 'to'
+               AND COALESCE(filters->>'to', '') <> ''
+               AND filters->>'to' <> 'null')                          AS has_to
+      FROM public_api_bills_slow_queries
+      WHERE org_id = ${orgId}
+        AND created_at >= NOW() - (${days} || ' days')::interval
+    ) shaped
+    GROUP BY date_field, cancelled, has_category, has_from, has_to
+    ORDER BY total_ms DESC, p95_ms DESC, last_seen_at DESC
+    LIMIT ${limit}
+  `)) as unknown as {
+    rows: Array<{
+      date_field: string;
+      cancelled: string;
+      has_category: boolean;
+      has_from: boolean;
+      has_to: boolean;
+      call_count: number;
+      avg_ms: number;
+      p95_ms: number;
+      max_ms: number;
+      total_ms: string | number;
+      seq_scan_count: number;
+      worst_plan_summary: string | null;
+      last_seen_at: string | Date;
+    }>;
+  };
+
+  const combos: SlowBillsCombo[] = combosRes.rows.map((r) => {
+    const last =
+      r.last_seen_at instanceof Date
+        ? r.last_seen_at.toISOString()
+        : new Date(r.last_seen_at).toISOString();
+    return {
+      filterShape: {
+        dateField: r.date_field,
+        cancelled: r.cancelled === "true",
+        category: r.has_category ? "set" : "none",
+        from: r.has_from ? "set" : "none",
+        to: r.has_to ? "set" : "none",
+      },
+      callCount: Number(r.call_count ?? 0),
+      avgMs: Number(r.avg_ms ?? 0),
+      p95Ms: Number(r.p95_ms ?? 0),
+      maxMs: Number(r.max_ms ?? 0),
+      totalMs: Number(r.total_ms ?? 0),
+      seqScanCount: Number(r.seq_scan_count ?? 0),
+      worstPlanSummary: r.worst_plan_summary ?? null,
+      lastSeenAt: last,
+    };
+  });
+
+  return { windowDays: days, totals, combos };
+}
+
 // Test helper: reset the latch so integration tests that drop / recreate
 // the table can re-bootstrap on the next call.
 export function _resetBootstrapForTests(): void {

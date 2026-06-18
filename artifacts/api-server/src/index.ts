@@ -112,6 +112,7 @@ import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
 import { startPurgerDigestScheduler } from "./services/webhook-purger-digest";
 import { startFilterRescueDigestScheduler } from "./services/webhook-filter-rescue-digest";
+import { startBillsSlowQueryDigestScheduler } from "./services/bills-slow-queries-digest";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -186,6 +187,7 @@ startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();
 startFilterRescueDigestScheduler();
+startBillsSlowQueryDigestScheduler();
 
 const rawPort = process.env["PORT"];
 

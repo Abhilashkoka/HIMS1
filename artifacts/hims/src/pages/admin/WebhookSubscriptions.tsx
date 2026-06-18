@@ -13637,6 +13637,225 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Weekly slow `/v1/bills` digest — emails org admins a once-a-week
+  // summary of the slowest partner-API filter combos. Mirrors the
+  // filter-rescue digest above one-for-one (settings panel, send-now,
+  // history log, per-row resend). Org-admin only, matching the route
+  // role gate (`adminOnly`).
+  const billsSlowQueryDigestLogQuery = useQuery<{
+    entries: Array<{
+      orgId: number;
+      orgName: string | null;
+      periodId: string;
+      comboCount: number;
+      callCount: number;
+      totalDbTimeMs: number;
+      maxP95Ms: number;
+      recipientCount: number;
+      status: string;
+      sentAt: string;
+    }>;
+  }>({
+    queryKey: ["admin-bills-slow-query-digest-log"],
+    queryFn: () => jsonFetch("/admin/bills-slow-query-digest-log?limit=20"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  type BillsSlowQueryDigestSettingsDTO = {
+    enabled: boolean;
+    frequency: "weekly";
+    dayOfWeek: number;
+    hourOfDay: number;
+    minuteOfHour: number;
+    timezone: string;
+    extraRecipients: string[];
+    lastSentAt: string | null;
+    lastPeriodId: string | null;
+    updatedAt: string | null;
+    smtpConfigured: boolean;
+  };
+  const billsSlowQueryDigestSettingsQuery =
+    useQuery<BillsSlowQueryDigestSettingsDTO>({
+      queryKey: ["admin-bills-slow-query-digest-settings"],
+      queryFn: () => jsonFetch("/admin/bills-slow-query-digest-settings"),
+      enabled: isOrgAdmin,
+    });
+  const [billsSlowQueryDigestForm, setBillsSlowQueryDigestForm] = useState<
+    Partial<Pick<
+      BillsSlowQueryDigestSettingsDTO,
+      "enabled" | "dayOfWeek" | "hourOfDay" | "minuteOfHour" | "timezone"
+    >>
+  >({});
+  const [billsSlowQueryDigestExtrasText, setBillsSlowQueryDigestExtrasText] =
+    useState<string>("");
+  const [
+    billsSlowQueryDigestExtrasTouched,
+    setBillsSlowQueryDigestExtrasTouched,
+  ] = useState(false);
+  useEffect(() => {
+    const d = billsSlowQueryDigestSettingsQuery.data;
+    if (d) {
+      setBillsSlowQueryDigestForm({});
+      setBillsSlowQueryDigestExtrasText((d.extraRecipients ?? []).join(", "));
+      setBillsSlowQueryDigestExtrasTouched(false);
+    }
+  }, [billsSlowQueryDigestSettingsQuery.data]);
+  const mergedBillsSlowQueryDigest = useMemo(() => {
+    const d = billsSlowQueryDigestSettingsQuery.data;
+    if (!d) return null;
+    return { ...d, ...billsSlowQueryDigestForm };
+  }, [billsSlowQueryDigestSettingsQuery.data, billsSlowQueryDigestForm]);
+  const saveBillsSlowQueryDigestSettingsMutation = useMutation({
+    mutationFn: (patch: Record<string, unknown>) =>
+      jsonFetch<BillsSlowQueryDigestSettingsDTO>(
+        "/admin/bills-slow-query-digest-settings",
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({
+        queryKey: ["admin-bills-slow-query-digest-settings"],
+      });
+      setBillsSlowQueryDigestForm({});
+      setBillsSlowQueryDigestExtrasTouched(false);
+      toast({
+        title: "Saved",
+        description: "Slow /v1/bills digest settings updated.",
+      });
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Save failed",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+  const sendBillsSlowQueryDigestNowMutation = useMutation({
+    mutationFn: () =>
+      jsonFetch<{
+        results: Array<{
+          orgId: number;
+          orgName: string;
+          status: string;
+          recipientCount: number;
+        }>;
+      }>("/admin/bills-slow-query-digest-settings/send-now", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({
+        queryKey: ["admin-bills-slow-query-digest-log"],
+      });
+      const results = r.results ?? [];
+      const sent = results.filter((x) => x.status === "sent");
+      const sentRecipients = sent.reduce(
+        (a, x) => a + (Number(x.recipientCount) || 0),
+        0,
+      );
+      if (sent.length > 0) {
+        toast({
+          title: "Test digest sent",
+          description: `Delivered ${sent.length} org digest${sent.length === 1 ? "" : "s"} to ${sentRecipients} recipient${sentRecipients === 1 ? "" : "s"}.`,
+        });
+      } else if (results.length === 0) {
+        toast({
+          title: "Nothing to send",
+          description: "No orgs have slow /v1/bills calls in the last 7 days.",
+        });
+      } else {
+        toast({
+          title: "Digest not sent",
+          description: `All ${results.length} candidate org${results.length === 1 ? "" : "s"} were skipped (${results.map((x) => x.status).join(", ")}).`,
+        });
+      }
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Send failed",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+  const [billsSlowQueryResendConfirm, setBillsSlowQueryResendConfirm] =
+    useState<{
+      orgId: number;
+      orgName: string | null;
+      periodId: string;
+      status: string;
+    } | null>(null);
+  const resendBillsSlowQueryDigestMutation = useMutation({
+    mutationFn: (vars: { orgId: number; periodId: string }) =>
+      jsonFetch<{
+        result: {
+          orgId: number;
+          orgName: string;
+          status: string;
+          comboCount: number;
+          callCount: number;
+          totalDbTimeMs: number;
+          recipientCount: number;
+        };
+      }>("/admin/bills-slow-query-digest-log/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orgId: vars.orgId, periodId: vars.periodId }),
+      }),
+    onSuccess: (data) => {
+      void qc.invalidateQueries({
+        queryKey: ["admin-bills-slow-query-digest-log"],
+      });
+      setBillsSlowQueryResendConfirm(null);
+      const r = data.result;
+      if (r.status === "sent") {
+        toast({
+          title: "Digest resent",
+          description: `Delivered to ${r.recipientCount.toLocaleString()} recipient${r.recipientCount === 1 ? "" : "s"} for ${r.orgName}.`,
+        });
+      } else if (r.status === "skipped_no_recipients") {
+        toast({
+          title: "No recipients",
+          description: `${r.orgName} still has no admins on the recipient list — add at least one and try again.`,
+          variant: "destructive",
+        });
+      } else if (r.status === "skipped_no_events") {
+        toast({
+          title: "Nothing to send",
+          description: `${r.orgName} had no slow /v1/bills calls in the last 7 days.`,
+        });
+      } else if (r.status === "skipped_email_disabled") {
+        toast({
+          title: "Email not configured",
+          description: "SMTP isn't configured on the server, so the digest couldn't be sent.",
+          variant: "destructive",
+        });
+      } else if (r.status === "send_failed") {
+        toast({
+          title: "Send failed",
+          description: `The mail server rejected the digest for ${r.orgName}. Try again once SMTP recovers.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Resend complete",
+          description: `${r.orgName}: ${r.status}`,
+        });
+      }
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Resend failed",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   // Task #500 — current snooze/mute state for the two purger failure
   // alerts. Polled at the same cadence as the retention queries so
   // the snooze countdown stays roughly fresh without a separate ticker.
@@ -18432,6 +18651,471 @@ export default function WebhookSubscriptions() {
                   data-testid="button-confirm-filter-rescue-digest-resend"
                 >
                   {resendFilterRescueDigestMutation.isPending
+                    ? "Resending…"
+                    : "Yes, resend"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </Card>
+      ) : null}
+
+      {/*
+        Weekly slow `/v1/bills` digest settings — table-backed config
+        for the once-a-week email summary of the slowest partner-API
+        filter combos. Mirrors the filter dead-end digest card above:
+        toggle, cadence, timezone, extra recipients, save + send-test.
+      */}
+      {isOrgAdmin ? (
+        <Card data-testid="card-bills-slow-query-digest-settings">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5" /> Slow /v1/bills digest
+            </CardTitle>
+            <CardDescription>
+              Sends a once-a-week email summary of the slowest partner
+              <code> /v1/bills</code> API calls (the same data the "Slow
+              /v1/bills calls" audit log renders, but emailed weekly so
+              admins notice partner-API performance drift without opening
+              the page). Only categorical filter flags are emailed — no
+              literal date bounds, category values, or cursors. Changes
+              take effect within a minute without an API restart.
+              Recipients are your org's admin accounts plus any extras
+              you list below.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            {billsSlowQueryDigestSettingsQuery.isLoading ? (
+              <div
+                className="h-32 bg-muted animate-pulse rounded-lg"
+                data-testid="text-bills-slow-query-digest-settings-loading"
+              />
+            ) : billsSlowQueryDigestSettingsQuery.isError ||
+              !mergedBillsSlowQueryDigest ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-bills-slow-query-digest-settings-error"
+              >
+                Failed to load digest settings.
+              </p>
+            ) : (
+              <>
+                {mergedBillsSlowQueryDigest.smtpConfigured === false ? (
+                  <div
+                    className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 dark:text-amber-100 dark:bg-amber-950/30 dark:border-amber-700/50"
+                    data-testid="banner-bills-slow-query-digest-no-smtp"
+                  >
+                    <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <div className="font-medium">SMTP is not configured.</div>
+                      <div className="text-xs mt-0.5">
+                        The digest will only be delivered once <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, and <code>SMTP_FROM</code> are set on the server.
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div
+                  className="flex items-center justify-between"
+                  data-testid="toggle-bills-slow-query-digest-enabled"
+                >
+                  <div>
+                    <p className="font-medium">Enable weekly digest</p>
+                    <p className="text-sm text-muted-foreground">
+                      When off, no scheduled digests are sent. You can still send a test below.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={mergedBillsSlowQueryDigest.enabled}
+                    onCheckedChange={(v) =>
+                      setBillsSlowQueryDigestForm((p) => ({ ...p, enabled: v }))
+                    }
+                    data-testid="switch-bills-slow-query-digest-enabled"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label>Day of week</Label>
+                    <Select
+                      value={String(mergedBillsSlowQueryDigest.dayOfWeek)}
+                      onValueChange={(v) =>
+                        setBillsSlowQueryDigestForm((p) => ({
+                          ...p,
+                          dayOfWeek: parseInt(v, 10),
+                        }))
+                      }
+                    >
+                      <SelectTrigger data-testid="select-bills-slow-query-digest-day">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="0">Sunday</SelectItem>
+                        <SelectItem value="1">Monday</SelectItem>
+                        <SelectItem value="2">Tuesday</SelectItem>
+                        <SelectItem value="3">Wednesday</SelectItem>
+                        <SelectItem value="4">Thursday</SelectItem>
+                        <SelectItem value="5">Friday</SelectItem>
+                        <SelectItem value="6">Saturday</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Hour (0–23)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={mergedBillsSlowQueryDigest.hourOfDay}
+                      onChange={(e) =>
+                        setBillsSlowQueryDigestForm((p) => ({
+                          ...p,
+                          hourOfDay: parseInt(e.target.value || "0", 10),
+                        }))
+                      }
+                      data-testid="input-bills-slow-query-digest-hour"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Minute (0–59)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={mergedBillsSlowQueryDigest.minuteOfHour}
+                      onChange={(e) =>
+                        setBillsSlowQueryDigestForm((p) => ({
+                          ...p,
+                          minuteOfHour: parseInt(e.target.value || "0", 10),
+                        }))
+                      }
+                      data-testid="input-bills-slow-query-digest-minute"
+                    />
+                  </div>
+                  <div className="space-y-2 md:col-span-3">
+                    <Label>Timezone (IANA name)</Label>
+                    <Input
+                      type="text"
+                      value={mergedBillsSlowQueryDigest.timezone}
+                      onChange={(e) =>
+                        setBillsSlowQueryDigestForm((p) => ({
+                          ...p,
+                          timezone: e.target.value,
+                        }))
+                      }
+                      placeholder="UTC"
+                      data-testid="input-bills-slow-query-digest-timezone"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      e.g. <code>UTC</code>, <code>America/New_York</code>, <code>Asia/Kolkata</code>. The hour/minute above are interpreted in this timezone.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Extra recipients</Label>
+                  <Textarea
+                    value={billsSlowQueryDigestExtrasText}
+                    onChange={(e) => {
+                      setBillsSlowQueryDigestExtrasText(e.target.value);
+                      setBillsSlowQueryDigestExtrasTouched(true);
+                    }}
+                    placeholder="ops@company.com, reliability@company.com"
+                    rows={3}
+                    data-testid="textarea-bills-slow-query-digest-extras"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Comma-, semicolon- or newline-separated email addresses. Added to every org's digest in addition to the role-derived admin recipients.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <Button
+                    onClick={() => {
+                      const patch: Record<string, unknown> = {
+                        ...billsSlowQueryDigestForm,
+                      };
+                      if (billsSlowQueryDigestExtrasTouched) {
+                        patch.extraRecipients = billsSlowQueryDigestExtrasText
+                          .split(/[\n,;]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                      }
+                      if (Object.keys(patch).length === 0) {
+                        toast({
+                          title: "No changes",
+                          description: "Nothing to save.",
+                        });
+                        return;
+                      }
+                      saveBillsSlowQueryDigestSettingsMutation.mutate(patch);
+                    }}
+                    disabled={
+                      saveBillsSlowQueryDigestSettingsMutation.isPending ||
+                      (Object.keys(billsSlowQueryDigestForm).length === 0 &&
+                        !billsSlowQueryDigestExtrasTouched)
+                    }
+                    data-testid="button-save-bills-slow-query-digest"
+                  >
+                    {saveBillsSlowQueryDigestSettingsMutation.isPending
+                      ? "Saving…"
+                      : "Save settings"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => sendBillsSlowQueryDigestNowMutation.mutate()}
+                    disabled={sendBillsSlowQueryDigestNowMutation.isPending}
+                    data-testid="button-send-bills-slow-query-digest-now"
+                  >
+                    <Send className="h-3.5 w-3.5 mr-1.5" />
+                    {sendBillsSlowQueryDigestNowMutation.isPending
+                      ? "Sending…"
+                      : "Send test now"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/*
+        Weekly slow `/v1/bills` digest history — one row per (org,
+        weekly period) recording successful sends and intentional skips
+        alike, with a per-row Resend for recoverable rows. Mirrors the
+        filter dead-end digest history card above.
+      */}
+      {isOrgAdmin ? (
+        <Card data-testid="card-bills-slow-query-digest-log">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Clock className="h-5 w-5" /> Slow /v1/bills digest history
+            </CardTitle>
+            <CardDescription>
+              Each weekly tick of the slow /v1/bills digest writes one
+              row per org — successful sends and intentional skips ("no
+              events", "no recipients", …) alike. Use this to confirm
+              the most recent digest landed without grepping server logs.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {billsSlowQueryDigestLogQuery.isLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-bills-slow-query-digest-log-loading"
+              >
+                Loading digest history…
+              </p>
+            ) : billsSlowQueryDigestLogQuery.isError ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-bills-slow-query-digest-log-error"
+              >
+                Failed to load digest history.
+              </p>
+            ) : billsSlowQueryDigestLogQuery.data &&
+              billsSlowQueryDigestLogQuery.data.entries.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full text-sm"
+                  data-testid="table-bills-slow-query-digest-log"
+                >
+                  <thead>
+                    <tr className="text-xs text-muted-foreground border-b">
+                      <th className="text-left font-medium px-2 py-2">Org</th>
+                      <th className="text-left font-medium px-2 py-2">Period</th>
+                      <th className="text-left font-medium px-2 py-2">Status</th>
+                      <th className="text-right font-medium px-2 py-2">Calls</th>
+                      <th className="text-right font-medium px-2 py-2">Recipients</th>
+                      <th className="text-right font-medium px-2 py-2">Sent at</th>
+                      <th className="text-right font-medium px-2 py-2">Resend</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {billsSlowQueryDigestLogQuery.data.entries.map((row, idx) => {
+                      const sentVariant: "default" | "destructive" | "outline" =
+                        row.status === "sent"
+                          ? "default"
+                          : row.status === "send_failed"
+                            ? "destructive"
+                            : "outline";
+                      const canResend =
+                        row.status === "send_failed" ||
+                        row.status === "skipped_no_recipients";
+                      const isResendingThisRow =
+                        resendBillsSlowQueryDigestMutation.isPending &&
+                        billsSlowQueryResendConfirm?.orgId === row.orgId &&
+                        billsSlowQueryResendConfirm?.periodId === row.periodId;
+                      return (
+                        <tr
+                          key={`${row.orgId}:${row.periodId}`}
+                          className="border-b last:border-b-0"
+                          data-testid={`row-bills-slow-query-digest-log-${idx}`}
+                        >
+                          <td
+                            className="px-2 py-2"
+                            data-testid={`text-bills-slow-query-digest-log-org-${idx}`}
+                          >
+                            {row.orgName ? (
+                              <>
+                                <Link
+                                  href={`/admin/webhooks?orgId=${row.orgId}`}
+                                  className="font-medium text-primary hover:underline focus:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                  aria-label={`Open Webhooks admin page for ${row.orgName}`}
+                                  data-testid={`link-bills-slow-query-digest-log-org-${idx}`}
+                                >
+                                  <span
+                                    data-testid={`text-bills-slow-query-digest-log-org-name-${idx}`}
+                                  >
+                                    {row.orgName}
+                                  </span>
+                                </Link>
+                                <div
+                                  className="text-xs text-muted-foreground tabular-nums"
+                                  data-testid={`text-bills-slow-query-digest-log-org-id-${idx}`}
+                                >
+                                  #{row.orgId}
+                                </div>
+                              </>
+                            ) : (
+                              <div
+                                className="tabular-nums text-muted-foreground"
+                                data-testid={`text-bills-slow-query-digest-log-org-deleted-${idx}`}
+                              >
+                                #{row.orgId} (deleted)
+                              </div>
+                            )}
+                          </td>
+                          <td
+                            className="px-2 py-2 font-mono text-xs"
+                            data-testid={`text-bills-slow-query-digest-log-period-${idx}`}
+                          >
+                            {row.periodId}
+                          </td>
+                          <td className="px-2 py-2">
+                            <Badge
+                              variant={sentVariant}
+                              className="font-normal"
+                              data-testid={`badge-bills-slow-query-digest-log-status-${idx}`}
+                            >
+                              {row.status}
+                            </Badge>
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right tabular-nums"
+                            data-testid={`text-bills-slow-query-digest-log-calls-${idx}`}
+                          >
+                            {row.callCount.toLocaleString()}
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right tabular-nums"
+                            data-testid={`text-bills-slow-query-digest-log-recipients-${idx}`}
+                          >
+                            {row.recipientCount.toLocaleString()}
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right text-xs text-muted-foreground whitespace-nowrap"
+                            data-testid={`text-bills-slow-query-digest-log-sent-at-${idx}`}
+                          >
+                            {new Date(row.sentAt).toLocaleString()}
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right whitespace-nowrap"
+                            data-testid={`cell-bills-slow-query-digest-log-resend-${idx}`}
+                          >
+                            {canResend ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={
+                                  resendBillsSlowQueryDigestMutation.isPending
+                                }
+                                onClick={() =>
+                                  setBillsSlowQueryResendConfirm({
+                                    orgId: row.orgId,
+                                    orgName: row.orgName,
+                                    periodId: row.periodId,
+                                    status: row.status,
+                                  })
+                                }
+                                title={
+                                  row.status === "send_failed"
+                                    ? "Re-run the digest for this org now (the original send failed)."
+                                    : "Re-run the digest for this org now (the original send was skipped because the recipient list was empty)."
+                                }
+                                data-testid={`button-bills-slow-query-digest-log-resend-${idx}`}
+                              >
+                                <Send className="h-3 w-3 mr-1" />
+                                {isResendingThisRow ? "Resending…" : "Resend"}
+                              </Button>
+                            ) : (
+                              <span
+                                className="text-xs text-muted-foreground"
+                                data-testid={`text-bills-slow-query-digest-log-resend-na-${idx}`}
+                              >
+                                —
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-bills-slow-query-digest-log-empty"
+              >
+                No slow /v1/bills digests have been sent yet. The next
+                scheduled tick will write a row here.
+              </p>
+            )}
+          </CardContent>
+          <AlertDialog
+            open={billsSlowQueryResendConfirm !== null}
+            onOpenChange={(open) => {
+              if (resendBillsSlowQueryDigestMutation.isPending) return;
+              if (!open) setBillsSlowQueryResendConfirm(null);
+            }}
+          >
+            <AlertDialogContent
+              data-testid="dialog-confirm-bills-slow-query-digest-resend"
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Resend slow /v1/bills digest?
+                </AlertDialogTitle>
+                <AlertDialogDescription
+                  data-testid="text-confirm-bills-slow-query-digest-resend-description"
+                >
+                  {billsSlowQueryResendConfirm
+                    ? `Re-runs the digest pipeline for ${billsSlowQueryResendConfirm.orgName ? `${billsSlowQueryResendConfirm.orgName} (org #${billsSlowQueryResendConfirm.orgId})` : `org #${billsSlowQueryResendConfirm.orgId} (deleted)`} (period ${billsSlowQueryResendConfirm.periodId}, original status "${billsSlowQueryResendConfirm.status}"). One email per current admin recipient will be sent if there are slow calls in the last 7 days. A new row will be added to this history table.`
+                    : ""}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel
+                  disabled={resendBillsSlowQueryDigestMutation.isPending}
+                  data-testid="button-cancel-bills-slow-query-digest-resend"
+                >
+                  Cancel
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (!billsSlowQueryResendConfirm) return;
+                    resendBillsSlowQueryDigestMutation.mutate({
+                      orgId: billsSlowQueryResendConfirm.orgId,
+                      periodId: billsSlowQueryResendConfirm.periodId,
+                    });
+                  }}
+                  disabled={resendBillsSlowQueryDigestMutation.isPending}
+                  data-testid="button-confirm-bills-slow-query-digest-resend"
+                >
+                  {resendBillsSlowQueryDigestMutation.isPending
                     ? "Resending…"
                     : "Yes, resend"}
                 </AlertDialogAction>

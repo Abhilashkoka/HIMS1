@@ -25,3 +25,13 @@ destructive migration of the singleton and preserves a sane global default.
 the invoice's org (`ctx.orgId`). Admin routes scope to the caller's org via
 `adminOrgId(req)`. If you add more per-org digest fields, extend the parallel
 table — do not move global fields off the singleton.
+
+**Broader rule (any new admin email digest):** build it PER-ORG from day one,
+never as a global singleton. Code review rejects singleton digests as a
+cross-tenant access-control bug — an org_admin must not mutate global settings,
+trigger an all-org send, or read other orgs' logs. Pattern: settings keyed by
+`org_id` (env vars only seed defaults + act as a global scheduler kill-switch);
+the scheduler tick resolves dueness/enabled per-org; settings GET/PATCH and
+"send now" use `adminOrgId(req)` (super_admin may fan out to all orgs, org_admin
+only its own); the history-log route scopes rows to the caller's org unless
+super_admin. Log table stays keyed `(org_id, period_id)` for per-org idempotency.

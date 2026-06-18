@@ -69,6 +69,14 @@ import {
   runFilterRescueDigestForOrg,
 } from "../services/webhook-filter-rescue-digest";
 import {
+  getBillsSlowQueryDigestSettings,
+  updateBillsSlowQueryDigestSettings,
+  listBillsSlowQueryDigestLog,
+  runBillsSlowQueryDigest,
+  runBillsSlowQueryDigestForOrg,
+  runBillsSlowQueryDigestForOrgNow,
+} from "../services/bills-slow-queries-digest";
+import {
   getFinanceOverrideDigestSettings,
   updateFinanceOverrideDigestSettings,
   listRecentFinanceOverrideDigestSendsPerBranch,
@@ -1665,6 +1673,148 @@ router.post(
     }
     try {
       const result = await runFilterRescueDigestForOrg(orgId, periodId);
+      if (result.status === "org_not_found") {
+        res.status(404).json({ error: "Org not found" });
+        return;
+      }
+      if (result.status === "row_not_found") {
+        res.status(404).json({ error: "History row not found" });
+        return;
+      }
+      if (result.status === "row_not_recoverable") {
+        res.status(409).json({
+          error: "History row is not recoverable (only send_failed and skipped_no_recipients can be resent)",
+        });
+        return;
+      }
+      res.json({ result });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+// ── Weekly Slow /v1/bills Digest ──
+// Mirrors the webhook filter-rescue digest endpoints, but PER-ORG: each
+// tenant has its own settings row (enabled, dayOfWeek, hourOfDay,
+// minuteOfHour, timezone, extra_recipients), keyed by org_id. Settings
+// GET/PATCH and send-now are scoped to the caller's org via
+// adminOrgId(req); super_admin may fan out / view all orgs. The env vars
+// (`BILLS_SLOW_QUERY_DIGEST_*`) only seed per-org defaults and act as a
+// global scheduler kill-switch.
+
+router.get(
+  "/admin/bills-slow-query-digest-settings",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const s = await getBillsSlowQueryDigestSettings(adminOrgId(req));
+      res.json({ ...s, smtpConfigured: isEmailConfigured() });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+const billsSlowQueryDigestUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  dayOfWeek: z.number().int().min(0).max(6).optional(),
+  hourOfDay: z.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.number().int().min(0).max(59).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  // Capped to discourage misuse as a distribution list — for large
+  // groups, route through a mailing list alias.
+  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+}).strict();
+
+router.patch(
+  "/admin/bills-slow-query-digest-settings",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = billsSlowQueryDigestUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    try {
+      const updated = await updateBillsSlowQueryDigestSettings(
+        adminOrgId(req),
+        parsed.data,
+      );
+      res.json({ ...updated, smtpConfigured: isEmailConfigured() });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      res.status(400).json({ error: msg });
+    }
+  },
+);
+
+router.post(
+  "/admin/bills-slow-query-digest-settings/send-now",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      // super_admin may fan out to every org; an org_admin can only
+      // force a send for their OWN org (never other tenants).
+      if (req.user?.role === "super_admin") {
+        const results = await runBillsSlowQueryDigest({ force: true });
+        res.json({ results });
+        return;
+      }
+      const result = await runBillsSlowQueryDigestForOrgNow(adminOrgId(req), {
+        force: true,
+      });
+      if (result.status === "org_not_found") {
+        res.status(404).json({ error: "Org not found" });
+        return;
+      }
+      res.json({ results: [result] });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+// Read-only history of every send AND every intentional skip
+// ("skipped_no_events", "skipped_no_recipients", …), most-recent first.
+router.get(
+  "/admin/bills-slow-query-digest-log",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
+      // super_admin sees every org's history; an org_admin is scoped to
+      // their own org's rows only.
+      const orgId =
+        req.user?.role === "super_admin" ? null : adminOrgId(req);
+      const entries = await listBillsSlowQueryDigestLog({ limit, orgId });
+      res.json({ entries });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+// Resend an entry from the slow-bills digest history. Only
+// `send_failed` / `skipped_no_recipients` rows are recoverable.
+// org_admin callers may only resend rows scoped to their own org;
+// super_admin can resend any.
+export const billsSlowQueryDigestResendBodySchema = z.object({
+  orgId: z.number().int().positive(),
+  periodId: z.string().min(1).max(128),
+}).strict();
+
+router.post(
+  "/admin/bills-slow-query-digest-log/resend",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = billsSlowQueryDigestResendBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const { orgId, periodId } = parsed.data;
+    const callerOrgId = req.user?.orgId ?? null;
+    const isSuper = req.user?.role === "super_admin";
+    if (!isSuper && callerOrgId !== orgId) {
+      res.status(403).json({ error: "Forbidden: cross-org resend" });
+      return;
+    }
+    try {
+      const result = await runBillsSlowQueryDigestForOrg(orgId, periodId);
       if (result.status === "org_not_found") {
         res.status(404).json({ error: "Org not found" });
         return;
