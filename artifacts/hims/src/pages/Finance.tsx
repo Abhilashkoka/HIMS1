@@ -3863,6 +3863,8 @@ function BankReconTab() {
     auto_match_enabled: boolean;
   } | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
+  // Task #849: spot-check window for the "Recently auto-matched" panel, in days.
+  const [autoMatchedDays, setAutoMatchedDays] = useState<number>(7);
 
   const bankAccounts = (accounts || []).filter(
     (a: any) => a.is_bank_account || a.account_subtype === "bank",
@@ -3880,6 +3882,9 @@ function BankReconTab() {
   const { data: unmatchedPayments, reload: reloadPayments } = useFetch<any[]>(url("unmatched-payments"), [bankId]);
   const { data: suggestions, reload: reloadSuggestions } = useFetch<any[]>(url("suggestions"), [bankId]);
   const { data: matchedRows, reload: reloadMatched } = useFetch<any[]>(url("matched"), [bankId]);
+  // Task #849: recently auto-matched statements for spot-checking.
+  const autoMatchedUrl = bankId ? `/api/finance/bank-recon/auto-matched?bank_account_id=${bankId}&days=${autoMatchedDays}` : "";
+  const { data: autoMatchedRows, reload: reloadAutoMatched } = useFetch<any[]>(autoMatchedUrl, [bankId, autoMatchedDays]);
   const { data: settings, reload: reloadSettings } = useFetch<{
     org_default: { auto_match_enabled: boolean; is_explicit: boolean; updated_at: string | null };
     account_overrides: Array<{ bank_account_id: number; auto_match_enabled: boolean; updated_at: string | null }>;
@@ -3899,7 +3904,8 @@ function BankReconTab() {
     reloadPayments();
     reloadSuggestions();
     reloadMatched();
-  }, [reloadStmts, reloadPayments, reloadSuggestions, reloadMatched]);
+    reloadAutoMatched();
+  }, [reloadStmts, reloadPayments, reloadSuggestions, reloadMatched, reloadAutoMatched]);
 
   // Task #773: parse a CSV with columns date, description, cheque,
   // debit, credit (header row case-insensitive) and POST it to the
@@ -4193,6 +4199,71 @@ function BankReconTab() {
                   })}
                   {(!suggestions || suggestions.length === 0) && (
                     <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No suggestions found</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border rounded-lg" data-testid="auto-matched-panel">
+            <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center flex-wrap gap-2">
+              <div>
+                <h3 className="font-semibold text-sm">Recently auto-matched</h3>
+                <p className="text-xs text-gray-500">High-confidence links made without review — spot-check and undo if needed.</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-gray-600" htmlFor="auto-matched-days">Window:</label>
+                <select
+                  id="auto-matched-days"
+                  className="text-xs border rounded px-2 py-1 bg-white"
+                  value={autoMatchedDays}
+                  onChange={(e) => setAutoMatchedDays(Number(e.target.value))}
+                  data-testid="auto-matched-days"
+                >
+                  <option value={1}>Last 24 hours</option>
+                  <option value={7}>Last 7 days</option>
+                  <option value={30}>Last 30 days</option>
+                  <option value={90}>Last 90 days</option>
+                </select>
+                <span className="text-xs text-gray-500" data-testid="auto-matched-count-panel">{autoMatchedRows?.length || 0} match(es)</span>
+              </div>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-gray-50">
+                  <tr className="text-xs text-gray-500 uppercase">
+                    <th className="px-3 py-2">Statement Date</th>
+                    <th className="px-3 py-2">Statement Description</th>
+                    <th className="px-3 py-2">Linked Payment</th>
+                    <th className="px-3 py-2">Supplier</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                    <th className="px-3 py-2">Matched</th>
+                    <th className="px-3 py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {autoMatchedRows?.map((m: any) => (
+                    <tr key={m.statement_id} className="border-b" data-testid={`auto-matched-row-${m.statement_id}`}>
+                      <td className="px-3 py-2">{formatDate(m.statement_date)}</td>
+                      <td className="px-3 py-2 max-w-xs truncate" title={m.statement_description}>{m.statement_description || "-"} {m.statement_cheque_number ? `· chq ${m.statement_cheque_number}` : ""}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{m.payment_number || m.entry_number || "-"}<div className="text-gray-500">{m.payment_date ? formatDate(m.payment_date) : (m.entry_date ? formatDate(m.entry_date) : "")}{m.payment_mode ? ` · ${m.payment_mode}` : ""}{m.utr_number ? ` · UTR ${m.utr_number}` : ""}{m.payment_cheque_number ? ` · chq ${m.payment_cheque_number}` : ""}</div></td>
+                      <td className="px-3 py-2">{m.supplier_name || "-"}</td>
+                      <td className="px-3 py-2 text-right">{formatINR(Number(m.statement_debit_amount || 0) > 0 ? m.statement_debit_amount : m.statement_credit_amount)}</td>
+                      <td className="px-3 py-2 text-xs text-gray-600">
+                        {m.matched_at ? formatDate(m.matched_at) : "-"}
+                        <div className="text-gray-400">auto{m.matched_by_name ? ` · ${m.matched_by_name}` : ""}</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <button
+                          disabled={busyId === `u-${m.statement_id}`}
+                          onClick={() => unmatch(m.statement_id)}
+                          className="px-2 py-1 text-xs border border-red-300 text-red-700 rounded hover:bg-red-50 disabled:opacity-50"
+                        >Unmatch</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!autoMatchedRows || autoMatchedRows.length === 0) && (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No auto-matched entries in this window</td></tr>
                   )}
                 </tbody>
               </table>
