@@ -11715,6 +11715,35 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #843 — drill into one slow `/v1/bills` row. The list endpoint
+  // ships only the one-line summary; the detail endpoint adds the raw
+  // EXPLAIN (FORMAT JSON) tree plus the rendered SQL + bound params so an
+  // engineer can act on the regression without leaving the page. Older
+  // rows (captured before this feature) return null plan_json/sql_text —
+  // the drawer renders that gracefully.
+  const [slowDetailId, setSlowDetailId] = useState<number | null>(null);
+  const slowDetailQuery = useQuery<{
+    id: number;
+    branch_id: number | null;
+    api_key_id: number | null;
+    api_key_name: string | null;
+    filters: Record<string, unknown>;
+    db_time_ms: number;
+    row_count: number;
+    top_node_type: string | null;
+    plan_summary: string;
+    indexes_used: string[];
+    seq_scan: boolean;
+    created_at: string;
+    plan_json: unknown | null;
+    sql_text: string | null;
+    sql_params: unknown[] | null;
+  }>({
+    queryKey: ["public-api-bills-slow-query-detail", slowDetailId],
+    queryFn: () => jsonFetch(`/public-api/bills/slow-queries/${slowDetailId}`),
+    enabled: slowDetailId !== null,
+  });
+
   // Wipe every Recent-deliveries filter back to defaults in one click
   // (Task #414, mirroring Task #356 on the Active subscriptions table).
   // Extracted so the toolbar's "Reset filters" button and the empty-
@@ -22788,6 +22817,7 @@ export default function WebhookSubscriptions() {
                     <th className="px-2 py-2 text-right">Rows</th>
                     <th className="px-2 py-2">Plan</th>
                     <th className="px-2 py-2">Filters</th>
+                    <th className="px-2 py-2"></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -22823,6 +22853,17 @@ export default function WebhookSubscriptions() {
                             : JSON.stringify(r.filters)}
                         </code>
                       </td>
+                      <td className="px-2 py-2 whitespace-nowrap text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          data-testid={`button-slow-query-details-${r.id}`}
+                          onClick={() => setSlowDetailId(r.id)}
+                        >
+                          Details
+                        </Button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -22851,6 +22892,202 @@ export default function WebhookSubscriptions() {
             )}
         </CardContent>
       </Card>
+
+      {/* Task #843 — drill into one slow `/v1/bills` row. Mirrors the
+          delivery-detail drawer below: a modal with the heavy fields
+          (full EXPLAIN plan tree + rendered SQL) the list omits, each
+          with copy-to-clipboard. Rows captured before this feature have
+          null plan_json/sql_text and render an explanatory note. */}
+      <Dialog
+        open={slowDetailId !== null}
+        onOpenChange={(open) => { if (!open) setSlowDetailId(null); }}
+      >
+        <DialogContent
+          className="max-w-3xl max-h-[85vh] overflow-y-auto"
+          data-testid="dialog-slow-query-detail"
+        >
+          <DialogHeader>
+            <DialogTitle>Slow query #{slowDetailId}</DialogTitle>
+            <DialogDescription>
+              Full <code>EXPLAIN (FORMAT JSON)</code> plan and the rendered
+              SQL captured for this <code>/v1/bills</code> call.
+            </DialogDescription>
+          </DialogHeader>
+          {slowDetailQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground py-6 text-center" data-testid="text-slow-detail-loading">
+              Loading…
+            </p>
+          ) : slowDetailQuery.error ? (
+            <p className="text-sm text-destructive py-6 text-center" data-testid="text-slow-detail-error">
+              {(slowDetailQuery.error as Error).message}
+            </p>
+          ) : slowDetailQuery.data ? (
+            <div className="space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                <div>
+                  <Label className="text-xs text-muted-foreground">When</Label>
+                  <div className="text-xs">{new Date(slowDetailQuery.data.created_at).toLocaleString()}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Branch</Label>
+                  <div className="text-xs">
+                    {slowDetailQuery.data.branch_id == null
+                      ? <span className="text-muted-foreground">org-wide</span>
+                      : `#${slowDetailQuery.data.branch_id}`}
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">API key</Label>
+                  <div className="text-xs">
+                    {slowDetailQuery.data.api_key_name
+                      ?? (slowDetailQuery.data.api_key_id != null ? `#${slowDetailQuery.data.api_key_id}` : "—")}
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">DB time</Label>
+                  <div className="text-xs tabular-nums" data-testid="text-slow-detail-db-time">
+                    {slowDetailQuery.data.db_time_ms} ms
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Rows returned</Label>
+                  <div className="text-xs tabular-nums">{slowDetailQuery.data.row_count}</div>
+                </div>
+                <div>
+                  <Label className="text-xs text-muted-foreground">Top node</Label>
+                  <div className="text-xs">
+                    {slowDetailQuery.data.top_node_type ?? "—"}
+                    {slowDetailQuery.data.seq_scan && (
+                      <Badge variant="destructive" className="ml-2 text-[10px]">Seq Scan</Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Plan summary</Label>
+                <code className="block text-xs mt-1 whitespace-pre-wrap break-all" data-testid="text-slow-detail-summary">
+                  {slowDetailQuery.data.plan_summary}
+                </code>
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">
+                  Indexes used
+                </Label>
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {slowDetailQuery.data.indexes_used.length === 0 ? (
+                    <span className="text-xs text-muted-foreground">none</span>
+                  ) : (
+                    slowDetailQuery.data.indexes_used.map((idx) => (
+                      <Badge key={idx} variant="secondary" className="text-[10px] font-mono">{idx}</Badge>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Filters</Label>
+                <pre
+                  className="mt-1 rounded bg-muted p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all"
+                  data-testid="text-slow-detail-filters"
+                >
+                  {JSON.stringify(slowDetailQuery.data.filters, null, 2)}
+                </pre>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs text-muted-foreground">Rendered SQL</Label>
+                  {slowDetailQuery.data.sql_text && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      data-testid="button-copy-slow-sql"
+                      onClick={async () => {
+                        const text = slowDetailQuery.data?.sql_text ?? "";
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          toast({ title: "Copied", description: "SQL copied to clipboard." });
+                        } catch (e) {
+                          toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                        }
+                      }}
+                    >
+                      <Copy className="h-3 w-3 mr-1" /> Copy
+                    </Button>
+                  )}
+                </div>
+                {slowDetailQuery.data.sql_text ? (
+                  <pre
+                    className="mt-1 rounded bg-muted p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all font-mono"
+                    data-testid="text-slow-detail-sql"
+                  >
+                    {slowDetailQuery.data.sql_text}
+                  </pre>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground" data-testid="text-slow-detail-sql-empty">
+                    Not captured for this row.
+                  </p>
+                )}
+                {slowDetailQuery.data.sql_params && slowDetailQuery.data.sql_params.length > 0 && (
+                  <pre
+                    className="mt-2 rounded bg-muted p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all"
+                    data-testid="text-slow-detail-sql-params"
+                  >
+                    {slowDetailQuery.data.sql_params.map((p, i) => `$${i + 1} = ${JSON.stringify(p)}`).join("\n")}
+                  </pre>
+                )}
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs text-muted-foreground">EXPLAIN (FORMAT JSON)</Label>
+                  {slowDetailQuery.data.plan_json != null && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      data-testid="button-copy-slow-plan"
+                      onClick={async () => {
+                        const text = JSON.stringify(slowDetailQuery.data?.plan_json, null, 2);
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          toast({ title: "Copied", description: "Plan JSON copied to clipboard." });
+                        } catch (e) {
+                          toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                        }
+                      }}
+                    >
+                      <Copy className="h-3 w-3 mr-1" /> Copy
+                    </Button>
+                  )}
+                </div>
+                {slowDetailQuery.data.plan_json != null ? (
+                  <pre
+                    className="mt-1 rounded bg-muted p-3 text-xs overflow-x-auto max-h-80 overflow-y-auto font-mono"
+                    data-testid="text-slow-detail-plan-json"
+                  >
+                    {JSON.stringify(slowDetailQuery.data.plan_json, null, 2)}
+                  </pre>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground" data-testid="text-slow-detail-plan-empty">
+                    The full plan was not captured for this row (it predates plan capture).
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSlowDetailId(null)} data-testid="button-close-slow-detail">
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={detailId !== null} onOpenChange={(open) => { if (!open) setDetailId(null); }}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" data-testid="dialog-delivery-detail">

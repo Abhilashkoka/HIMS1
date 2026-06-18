@@ -282,6 +282,68 @@ describe("Task #250: slow /v1/bills audit log", () => {
       .send({ thresholdMs: 0, sampleRate: 1 });
     expect(put.status).toBe(401);
   });
+
+  // ── Task #843: drill into one slow row's full plan + SQL ──────────────
+  it("captures the raw EXPLAIN plan + rendered SQL, exposed via the detail endpoint", async () => {
+    await exec(sql`DELETE FROM public_api_bills_slow_queries WHERE org_id = ${ORG_ID}`);
+    await request()
+      .put("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ thresholdMs: 0, sampleRate: 1 });
+
+    const call = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-04-01", to: "2026-04-30", limit: 5 })
+      .set("X-Api-Key", apiKey);
+    expect(call.status).toBe(200);
+
+    await waitForSlowRows(1);
+
+    // Grab the captured row id from the listing.
+    const list = await request()
+      .get("/api/public-api/bills/slow-queries")
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(list.status).toBe(200);
+    const mine = (list.body.rows as Array<Record<string, unknown>>).filter(
+      (row) => Number(row.api_key_id) === apiKeyId,
+    );
+    expect(mine.length).toBeGreaterThanOrEqual(1);
+    const rowId = Number(mine[0]!.id);
+    // The listing deliberately omits the heavy fields.
+    expect(mine[0]!).not.toHaveProperty("plan_json");
+
+    const detail = await request()
+      .get(`/api/public-api/bills/slow-queries/${rowId}`)
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(detail.status).toBe(200);
+    expect(Number(detail.body.id)).toBe(rowId);
+    // Raw EXPLAIN (FORMAT JSON) is an array whose first element has a Plan.
+    expect(Array.isArray(detail.body.plan_json)).toBe(true);
+    expect(detail.body.plan_json[0]).toHaveProperty("Plan");
+    // Rendered SQL + bound params are captured.
+    expect(typeof detail.body.sql_text).toBe("string");
+    expect((detail.body.sql_text as string)).toMatch(/FROM patient_bills/i);
+    expect(Array.isArray(detail.body.sql_params)).toBe(true);
+    // Filter snapshot round-trips.
+    expect(detail.body.filters.limit).toBe(5);
+  });
+
+  it("returns 404 for an unknown / out-of-scope id and 400 for a bad id", async () => {
+    const missing = await request()
+      .get("/api/public-api/bills/slow-queries/99999999")
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(missing.status).toBe(404);
+
+    const bad = await request()
+      .get("/api/public-api/bills/slow-queries/not-a-number")
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(bad.status).toBe(400);
+  });
+
+  it("requires admin auth on the detail endpoint", async () => {
+    const r = await request().get("/api/public-api/bills/slow-queries/1");
+    expect(r.status).toBe(401);
+  });
 });
 
 describe("Task #842: slow-query log retention purger", () => {

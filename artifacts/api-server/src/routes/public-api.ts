@@ -221,7 +221,14 @@ import {
   summarizeBillsPlan,
   listSlowBillsQueries,
   getSlowQueryRetentionStats,
+  getSlowBillsQueryDetail,
 } from "../services/public-api/bills-slow-queries";
+import { PgDialect } from "drizzle-orm/pg-core";
+
+// Reused to render the `/v1/bills` SELECT to parametrised SQL text for
+// the slow-query audit log (Task #843). Stateless, so a single shared
+// instance is fine.
+const billsSlowQueryDialect = new PgDialect();
 
 const router: IRouter = Router();
 
@@ -6326,8 +6333,23 @@ router.get(
         const planRows = (await db.execute(sql`
           EXPLAIN (FORMAT JSON) ${billsSelect}
         `)) as unknown as { rows: Array<{ "QUERY PLAN": unknown }> };
-        const plan = summarizeBillsPlan(planRows.rows[0]?.["QUERY PLAN"]);
+        const rawPlan = planRows.rows[0]?.["QUERY PLAN"];
+        const plan = summarizeBillsPlan(rawPlan);
         if (plan) {
+          // Render the exact SELECT to parametrised SQL so the admin
+          // drill-in drawer can show the query an engineer needs to
+          // reproduce the plan. Rendering is best-effort — never let it
+          // sink the audit write.
+          let sqlText: string | null = null;
+          let sqlParams: unknown[] | null = null;
+          try {
+            const rendered = billsSlowQueryDialect.sqlToQuery(billsSelect);
+            sqlText = rendered.sql;
+            sqlParams = rendered.params as unknown[];
+          } catch {
+            sqlText = null;
+            sqlParams = null;
+          }
           await recordSlowBillsQuery({
             orgId: k.orgId,
             branchId: k.branchId ?? null,
@@ -6344,6 +6366,9 @@ router.get(
             dbTimeMs,
             rowCount: data.length,
             plan,
+            planJson: rawPlan ?? null,
+            sqlText,
+            sqlParams,
           });
         }
       }
@@ -6383,6 +6408,19 @@ router.get(
     res.json(out);
   }
 );
+
+// ── Admin: drill into one slow `/v1/bills` row (Task #843) ────────────────
+//
+// Returns the full record for a single slow-query id, including the raw
+// `EXPLAIN (FORMAT JSON)` tree and the rendered SQL + bound params that
+// the list endpoint deliberately omits (too heavy to ship per row). Same
+// RBAC + branch-scope rules as the listing: branch admins only see their
+// branches' rows plus org-wide-key rows, and anything outside their
+// scope (or a missing id) returns 404 so ids can't be probed.
+//
+// IMPORTANT: this `:id` route is registered AFTER the literal
+// `/slow-queries/config` routes (further below) so Express matches
+// `config` to its own handler rather than treating it as an id.
 
 // Read the per-org slow-query threshold + sampling rate. Defaults are
 // returned when no row exists yet so the admin UI always renders a
@@ -6461,6 +6499,35 @@ router.get(
     const scope = resolveRequestBranchScope(req);
     const stats = await getSlowQueryRetentionStats(orgId, scope);
     res.json(stats);
+  }
+);
+
+// Drill into one slow-query row (Task #843). Registered LAST among the
+// `/slow-queries*` routes so the literal `/config` and `/retention-stats`
+// paths above win — a `:id` param route declared earlier would otherwise
+// swallow those literal segments.
+router.get(
+  "/public-api/bills/slow-queries/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const detail = await getSlowBillsQueryDetail(orgId, scope, id);
+    if (!detail) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    res.json(detail);
   }
 );
 

@@ -525,6 +525,16 @@ let slowQueriesRetentionStats: {
   bytesHeld: 0,
 };
 
+// Task #843: per-id slow-query detail (full EXPLAIN plan + rendered SQL).
+// `slowQueryDetailById` maps a row id to the detail payload the drawer
+// fetches when "Details" is clicked. Reset in the existing afterEach.
+interface SlowBillsDetail extends SlowBillsRow {
+  plan_json: unknown | null;
+  sql_text: string | null;
+  sql_params: unknown[] | null;
+}
+let slowQueryDetailById: Record<number, SlowBillsDetail> = {};
+
 // Task #364: when set, GET /public-api/webhooks/saved-views returns
 // this payload instead of falling through to the localStorage-backed
 // default. Lets the pending-delete-tombstone tests replay a "stale"
@@ -924,8 +934,56 @@ vi.mock("@/lib/authFetch", () => ({
       }
       return json(slowQueriesConfig);
     }
+    // Task #843: drill-in detail. Match the `/slow-queries/<id>` shape
+    // BEFORE the generic list branch below (the list URL has no trailing
+    // id segment). 404 when the id isn't in the fixture map.
+    {
+      const detailMatch = url.match(/\/public-api\/bills\/slow-queries\/(\d+)(?:\?|$)/);
+      if (detailMatch) {
+        const id = Number(detailMatch[1]);
+        const detail = slowQueryDetailById[id];
+        if (detail) return json(detail);
+        return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+      }
+    }
     if (url.includes("/public-api/bills/slow-queries")) {
       return json(slowQueriesListResponse);
+    }
+    // The "Replay backfill" card reads `data.lastRunRows.toLocaleString()`
+    // (and cumulativeRows/runCount/lastRunDurationMs) without optional
+    // chaining, so without this branch the request fell through to the
+    // catch-all `{}` (truthy but missing the numeric fields) and crashed
+    // the whole page on render — same failure mode documented for the
+    // sweep-stats cards above. Serve a well-typed "never run" payload.
+    if (url.includes("/webhooks/admin/signed-at-backfill-status")) {
+      return json({
+        lastRunAt: null,
+        lastRunRows: 0,
+        lastRunDurationMs: 0,
+        cumulativeRows: 0,
+        runCount: 0,
+      });
+    }
+    // The redaction-keys card reads `data.keys.join("\n")` (and
+    // defaults/maxKeys/maxKeyLength) without optional chaining. Without
+    // this branch the GET fell through to the catch-all `{}` (truthy but
+    // missing `keys`) and crashed the card on render — an uncaught async
+    // error that bled into whichever test was running when the query
+    // resolved. Serve a well-typed payload; echo back PATCHed keys.
+    if (url.includes("/admin/webhook-redaction-keys")) {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const defaults = ["authorization", "cookie", "set-cookie", "x-api-key"];
+      if (method === "PATCH") {
+        let keys: string[] = defaults;
+        try {
+          const body = JSON.parse(((init?.body as string) ?? "{}")) as { keys?: string[] };
+          if (Array.isArray(body.keys)) keys = body.keys;
+        } catch {
+          /* malformed body — keep defaults */
+        }
+        return json({ keys, defaults, maxKeys: 50, maxKeyLength: 100 });
+      }
+      return json({ keys: defaults, defaults, maxKeys: 50, maxKeyLength: 100 });
     }
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
     // Match the more-specific sweep-stats URL BEFORE the catch-all
@@ -14484,6 +14542,7 @@ describe("Task #250: slow /v1/bills audit-log card", () => {
       bytesHeld: 0,
     };
     slowQueriesConfigPuts = [];
+    slowQueryDetailById = {};
   });
 
   it("seeds the threshold + sample-rate inputs from the per-org server config", async () => {
@@ -14561,6 +14620,123 @@ describe("Task #250: slow /v1/bills audit-log card", () => {
     expect(row6.textContent).toContain("312 ms");
     expect(row6.textContent).toContain("org-wide");
     expect(row6.textContent).toContain("Index Scan");
+  });
+
+  it("opens a drill-in drawer with the full EXPLAIN plan + rendered SQL when Details is clicked (Task #843)", async () => {
+    slowQueriesListResponse = {
+      rows: [
+        {
+          id: 7,
+          branch_id: 1,
+          api_key_id: 42,
+          api_key_name: "partner-key",
+          filters: { dateField: "created_at", from: "2026-01-01", limit: 50 },
+          db_time_ms: 1234,
+          row_count: 99,
+          top_node_type: "Seq Scan",
+          plan_summary: "Limit -> Sort -> Seq Scan on patient_bills",
+          indexes_used: [],
+          seq_scan: true,
+          created_at: "2026-04-30T10:15:00.000Z",
+        },
+      ],
+      total: 1,
+      limit: 25,
+      offset: 0,
+    };
+    slowQueryDetailById = {
+      7: {
+        id: 7,
+        branch_id: 1,
+        api_key_id: 42,
+        api_key_name: "partner-key",
+        filters: { dateField: "created_at", from: "2026-01-01", limit: 50 },
+        db_time_ms: 1234,
+        row_count: 99,
+        top_node_type: "Seq Scan",
+        plan_summary: "Limit -> Sort -> Seq Scan on patient_bills",
+        indexes_used: [],
+        seq_scan: true,
+        created_at: "2026-04-30T10:15:00.000Z",
+        plan_json: [
+          { Plan: { "Node Type": "Limit", Plans: [{ "Node Type": "Seq Scan", "Relation Name": "patient_bills" }] } },
+        ],
+        sql_text: "SELECT b.id FROM patient_bills b WHERE b.id > $1 ORDER BY b.id ASC LIMIT $2",
+        sql_params: [0, 50],
+      },
+    };
+    renderPage();
+
+    const table = await screen.findByTestId("table-slow-queries");
+    const detailsBtn = within(table).getByTestId("button-slow-query-details-7");
+    fireEvent.click(detailsBtn);
+
+    const dialog = await screen.findByTestId("dialog-slow-query-detail");
+    // Rendered SQL is shown verbatim.
+    expect(within(dialog).getByTestId("text-slow-detail-sql").textContent).toContain(
+      "FROM patient_bills",
+    );
+    // Bound params are surfaced.
+    expect(within(dialog).getByTestId("text-slow-detail-sql-params").textContent).toContain("$2 = 50");
+    // The full EXPLAIN tree is rendered.
+    const planJson = within(dialog).getByTestId("text-slow-detail-plan-json");
+    expect(planJson.textContent).toContain("Seq Scan");
+    expect(planJson.textContent).toContain("patient_bills");
+    // Filter snapshot is shown.
+    expect(within(dialog).getByTestId("text-slow-detail-filters").textContent).toContain("dateField");
+  });
+
+  it("shows an explanatory note in the drawer when an older row has no captured plan/SQL (Task #843)", async () => {
+    slowQueriesListResponse = {
+      rows: [
+        {
+          id: 9,
+          branch_id: null,
+          api_key_id: null,
+          api_key_name: null,
+          filters: {},
+          db_time_ms: 800,
+          row_count: 3,
+          top_node_type: "Index Scan",
+          plan_summary: "Limit -> Index Scan on patient_bills",
+          indexes_used: ["idx_pb"],
+          seq_scan: false,
+          created_at: "2026-04-30T09:00:00.000Z",
+        },
+      ],
+      total: 1,
+      limit: 25,
+      offset: 0,
+    };
+    slowQueryDetailById = {
+      9: {
+        id: 9,
+        branch_id: null,
+        api_key_id: null,
+        api_key_name: null,
+        filters: {},
+        db_time_ms: 800,
+        row_count: 3,
+        top_node_type: "Index Scan",
+        plan_summary: "Limit -> Index Scan on patient_bills",
+        indexes_used: ["idx_pb"],
+        seq_scan: false,
+        created_at: "2026-04-30T09:00:00.000Z",
+        plan_json: null,
+        sql_text: null,
+        sql_params: null,
+      },
+    };
+    renderPage();
+
+    const table = await screen.findByTestId("table-slow-queries");
+    fireEvent.click(within(table).getByTestId("button-slow-query-details-9"));
+
+    const dialog = await screen.findByTestId("dialog-slow-query-detail");
+    expect(within(dialog).getByTestId("text-slow-detail-sql-empty")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("text-slow-detail-plan-empty")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("button-copy-slow-sql")).toBeNull();
+    expect(within(dialog).queryByTestId("button-copy-slow-plan")).toBeNull();
   });
 
   it("hides the Save button + shows the read-only hint for branch admins", async () => {

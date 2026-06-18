@@ -74,6 +74,16 @@ export async function bootstrapBillsSlowQueries(): Promise<void> {
     CREATE INDEX IF NOT EXISTS public_api_bills_slow_queries_branch_idx
       ON public_api_bills_slow_queries (org_id, branch_id, created_at DESC);
 
+    -- Task #843: keep the full EXPLAIN (FORMAT JSON) tree + the rendered
+    -- SQL alongside the one-line summary so an admin can drill into a
+    -- single regression without re-running the query. Older rows
+    -- captured before this column existed stay NULL — the detail drawer
+    -- renders those gracefully (no plan tree / SQL shown).
+    ALTER TABLE public_api_bills_slow_queries
+      ADD COLUMN IF NOT EXISTS plan_json  JSONB,
+      ADD COLUMN IF NOT EXISTS sql_text   TEXT,
+      ADD COLUMN IF NOT EXISTS sql_params JSONB;
+
     CREATE TABLE IF NOT EXISTS public_api_bills_slow_query_config (
       org_id        INTEGER PRIMARY KEY,
       threshold_ms  INTEGER NOT NULL,
@@ -266,6 +276,12 @@ export interface RecordSlowQueryInput {
   dbTimeMs: number;
   rowCount: number;
   plan: PlanSummary;
+  /** Raw `EXPLAIN (FORMAT JSON)` output, stored verbatim for the drill-in drawer. */
+  planJson?: unknown;
+  /** The rendered (parametrised) SELECT text the planner saw. */
+  sqlText?: string | null;
+  /** Parameter values bound to `sqlText` ($1, $2, …). */
+  sqlParams?: unknown[] | null;
 }
 
 export async function recordSlowBillsQuery(opts: RecordSlowQueryInput): Promise<void> {
@@ -273,15 +289,40 @@ export async function recordSlowBillsQuery(opts: RecordSlowQueryInput): Promise<
   const indexesLit = `{${opts.plan.indexesUsed
     .map((s) => `"${s.replace(/"/g, '\\"')}"`)
     .join(",")}}`;
+  // EXPLAIN (FORMAT JSON) arrives as either a parsed array (pg parses
+  // json columns) or a JSON-encoded string depending on the driver.
+  // Store valid JSON text either way: pass strings through untouched
+  // (already JSON), stringify everything else. A non-JSON string would
+  // make the `::jsonb` cast fail, so guard by re-parsing first.
+  let planJsonParam: string | null = null;
+  if (opts.planJson !== undefined && opts.planJson !== null) {
+    if (typeof opts.planJson === "string") {
+      try {
+        JSON.parse(opts.planJson);
+        planJsonParam = opts.planJson;
+      } catch {
+        planJsonParam = null;
+      }
+    } else {
+      planJsonParam = JSON.stringify(opts.planJson);
+    }
+  }
+  const sqlParamsParam =
+    opts.sqlParams === undefined || opts.sqlParams === null
+      ? null
+      : JSON.stringify(opts.sqlParams);
   await db.execute(sql`
     INSERT INTO public_api_bills_slow_queries
       (org_id, branch_id, api_key_id, filters, db_time_ms, row_count,
-       top_node_type, plan_summary, indexes_used, seq_scan)
+       top_node_type, plan_summary, indexes_used, seq_scan,
+       plan_json, sql_text, sql_params)
     VALUES (${opts.orgId}, ${opts.branchId}, ${opts.apiKeyId},
             ${JSON.stringify(opts.filters)}::jsonb,
             ${Math.max(0, Math.round(opts.dbTimeMs))}, ${opts.rowCount},
             ${opts.plan.topNodeType}, ${opts.plan.planSummary},
-            ${indexesLit}::text[], ${opts.plan.seqScan})
+            ${indexesLit}::text[], ${opts.plan.seqScan},
+            ${planJsonParam}::jsonb, ${opts.sqlText ?? null},
+            ${sqlParamsParam}::jsonb)
   `);
 }
 
@@ -538,6 +579,55 @@ export function stopSlowBillsQueryPurger(): void {
     clearInterval(purgeTimer);
     purgeTimer = null;
   }
+}
+
+// Full detail for one slow-query row (Task #843). Extends the list shape
+// with the heavy fields the drill-in drawer needs: the raw EXPLAIN
+// (FORMAT JSON) tree and the rendered SQL + bound parameters. These are
+// nullable because rows captured before Task #843 (or rows where the
+// EXPLAIN/render step failed) never stored them.
+export interface SlowQueryDetail extends SlowQueryRow {
+  plan_json: unknown | null;
+  sql_text: string | null;
+  sql_params: unknown[] | null;
+}
+
+/**
+ * Fetch one slow-query row by id, enforcing the same org + branch-scope
+ * rules as `listSlowBillsQueries`. Returns null when the row doesn't
+ * exist or falls outside the caller's branch scope — the route maps that
+ * to a 404 so a branch admin can't probe ids belonging to other branches.
+ */
+export async function getSlowBillsQueryDetail(
+  orgId: number,
+  branchScope: number[] | null,
+  id: number,
+): Promise<SlowQueryDetail | null> {
+  await bootstrapBillsSlowQueries();
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const branchClause = branchScope === null
+    ? sql``
+    : branchScope.length === 0
+      ? sql`AND q.branch_id IS NULL`
+      : sql`AND (q.branch_id IS NULL OR q.branch_id = ANY(${`{${branchScope
+          .map(Number)
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .join(",")}}`}::int[]))`;
+  const res = (await db.execute(sql`
+    SELECT q.id, q.branch_id, q.api_key_id,
+           k.name AS api_key_name,
+           q.filters, q.db_time_ms, q.row_count,
+           q.top_node_type, q.plan_summary, q.indexes_used,
+           q.seq_scan, q.created_at,
+           q.plan_json, q.sql_text, q.sql_params
+    FROM public_api_bills_slow_queries q
+    LEFT JOIN public_api_keys k ON k.id = q.api_key_id
+    WHERE q.org_id = ${orgId}
+      AND q.id = ${id}
+    ${branchClause}
+    LIMIT 1
+  `)) as unknown as { rows: SlowQueryDetail[] };
+  return res.rows[0] ?? null;
 }
 
 // Test helper: reset the latch so integration tests that drop / recreate
