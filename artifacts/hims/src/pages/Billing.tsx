@@ -2932,8 +2932,24 @@ function BillList({
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [isExporting, setIsExporting] = useState(false);
+  // The per-bill detail dialog. We keep the row object the user clicked
+  // (for an instant render) and refetch the full bill by id so the modal
+  // always reflects the canonical server payload — including line items
+  // and the cancelledByName/cancellation_category resolved server-side.
+  const [viewBillId, setViewBillId] = useState<number | null>(null);
 
   const isCancelledView = statusFilter === "cancelled" && billNumberFilter.trim() === "";
+
+  const {
+    data: viewBill,
+    isLoading: isViewBillLoading,
+    isError: isViewBillError,
+    refetch: refetchViewBill,
+  } = useQuery({
+    queryKey: ["billing-engine-bill-detail", viewBillId],
+    queryFn: () => apiFetch(`/billing/engine/bills/${viewBillId}`),
+    enabled: viewBillId != null,
+  });
 
   // Vocabulary for the category dropdown — built-ins plus any per-org
   // custom categories admins have added via Cancellation Mappings. Only
@@ -3028,6 +3044,89 @@ function BillList({
     paid: "default",
     waived: "outline",
     refunded: "destructive",
+  };
+
+  // Opens a print-only window for the bill receipt. Mirrors the cancelled
+  // history columns: when is_cancelled, the resolved cancellation_category
+  // (humanised) prints alongside the free-text reason and the canceller's
+  // name so a printed copy carries the same audit context as the on-screen
+  // detail dialog.
+  const handlePrintBill = (bill: any) => {
+    if (!bill) return;
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return;
+    const escHtml = (v: unknown) =>
+      String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    let items: any[] = [];
+    try {
+      items = Array.isArray(bill.items)
+        ? bill.items
+        : typeof bill.items === "string"
+          ? JSON.parse(bill.items || "[]")
+          : [];
+    } catch {
+      items = [];
+    }
+    const cancelledByName = bill.cancelledByName || bill.cancelled_by_name || "";
+    const cancelledAt = bill.cancelled_at
+      ? new Date(bill.cancelled_at).toLocaleString("en-IN")
+      : "";
+    const categoryLabel = formatCancellationCategory(bill.cancellation_category);
+    const cancelledBlock = bill.is_cancelled
+      ? `
+        <div class="cancel-box">
+          <div class="cancel-title">CANCELLED</div>
+          <div><span>Category:</span> <strong>${escHtml(categoryLabel || "Uncategorised")}</strong></div>
+          <div><span>Reason:</span> ${escHtml(bill.cancellation_reason || "--")}</div>
+          ${cancelledByName ? `<div><span>Cancelled by:</span> ${escHtml(cancelledByName)}</div>` : ""}
+          ${cancelledAt ? `<div><span>Cancelled at:</span> ${escHtml(cancelledAt)}</div>` : ""}
+        </div>`
+      : "";
+    printWindow.document.write(`
+      <html><head><title>Bill - ${escHtml(bill.bill_number)}</title>
+      <style>
+        body { font-family: 'Segoe UI', sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; color: #1a1a1a; }
+        h1 { font-size: 20px; text-align: center; border-bottom: 2px solid #333; padding-bottom: 10px; }
+        .info { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; font-size: 13px; }
+        .info span { color: #666; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+        th { background: #f0f0f0; text-align: left; padding: 8px; font-weight: 600; border: 1px solid #ddd; }
+        td { padding: 8px; border: 1px solid #ddd; }
+        .totals { text-align: right; margin: 16px 0; font-size: 14px; font-weight: 700; }
+        .cancel-box { border: 1px solid #dc2626; background: #fef2f2; color: #991b1b; padding: 12px; border-radius: 6px; margin: 16px 0; font-size: 13px; }
+        .cancel-box .cancel-title { font-weight: 700; letter-spacing: 1px; margin-bottom: 6px; }
+        .cancel-box span { color: #b91c1c; }
+        .footer { margin-top: 40px; text-align: center; font-size: 12px; color: #666; }
+        @media print { body { padding: 20px; } }
+      </style></head><body>
+      <h1>MedCore HIMS — Bill Receipt</h1>
+      <div class="info">
+        <div><span>Bill No:</span> <strong>${escHtml(bill.bill_number)}</strong></div>
+        <div><span>Date:</span> ${escHtml(bill.bill_date ? new Date(bill.bill_date).toLocaleDateString("en-IN") : "")}</div>
+        <div><span>Patient:</span> ${escHtml(bill.patient_name)}</div>
+        <div><span>MRN:</span> ${escHtml(bill.patient_mrn)}</div>
+        <div><span>Purpose:</span> ${escHtml(formatBillPurpose(bill.bill_type))}</div>
+        <div><span>Status:</span> ${escHtml(bill.payment_status)}</div>
+      </div>
+      ${cancelledBlock}
+      <table>
+        <thead><tr><th>#</th><th>Service</th><th>Qty</th><th>Amount</th></tr></thead>
+        <tbody>${items
+          .map(
+            (it: any, i: number) =>
+              `<tr><td>${i + 1}</td><td>${escHtml(it.serviceName ?? it.service_name ?? "Service")}</td><td>${escHtml(it.quantity ?? 1)}</td><td>${escHtml(formatCurrency(it.netAmount ?? it.net_amount ?? 0))}</td></tr>`,
+          )
+          .join("")}</tbody>
+      </table>
+      <div class="totals">Net Amount: ${escHtml(formatCurrency(bill.net_amount ?? 0))}</div>
+      <div class="footer">Thank you for choosing MedCore Hospital</div>
+      </body></html>
+    `);
+    printWindow.document.close();
+    printWindow.print();
   };
 
   const colCount = 9;
@@ -3210,20 +3309,31 @@ function BillList({
                     <Badge variant={statusColor[b.payment_status] as any || "secondary"}>{b.payment_status}</Badge>
                   </TableCell>
                   <TableCell>
-                    {!isCancelledView && (
-                      <div className="flex gap-1">
-                        {(b.payment_status === "pending" || b.payment_status === "partial") && (
-                          <Button variant="outline" size="sm" onClick={() => { setSelectedBill(b); setShowPayment(true); }}>
-                            <Banknote className="h-3.5 w-3.5 mr-1" /> Pay
-                          </Button>
-                        )}
-                        {b.payment_status !== "paid" && (
-                          <Button variant="ghost" size="sm" onClick={() => { setSelectedBill(b); setShowCancel(true); }}>
-                            <XCircle className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    )}
+                    <div className="flex gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setViewBillId(Number(b.id))}
+                        data-testid={`button-view-bill-${b.id}`}
+                        title="View bill details"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </Button>
+                      {!isCancelledView && (
+                        <>
+                          {(b.payment_status === "pending" || b.payment_status === "partial") && (
+                            <Button variant="outline" size="sm" onClick={() => { setSelectedBill(b); setShowPayment(true); }}>
+                              <Banknote className="h-3.5 w-3.5 mr-1" /> Pay
+                            </Button>
+                          )}
+                          {b.payment_status !== "paid" && (
+                            <Button variant="ghost" size="sm" onClick={() => { setSelectedBill(b); setShowCancel(true); }}>
+                              <XCircle className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -3257,6 +3367,79 @@ function BillList({
               Cancel Bill
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={viewBillId != null} onOpenChange={(o) => { if (!o) setViewBillId(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader><DialogTitle>Bill Details</DialogTitle></DialogHeader>
+          {viewBill ? (
+            <div className="space-y-3 text-sm" data-testid="bill-detail-content">
+              <div className="grid grid-cols-2 gap-y-2 gap-x-4">
+                <span className="text-muted-foreground">Bill #</span><span className="font-mono">{viewBill.bill_number}</span>
+                <span className="text-muted-foreground">Patient</span><span className="font-medium">{viewBill.patient_name}</span>
+                <span className="text-muted-foreground">MRN</span><span className="font-mono">{viewBill.patient_mrn || "--"}</span>
+                <span className="text-muted-foreground">Purpose</span><span>{formatBillPurpose(viewBill.bill_type)}</span>
+                <span className="text-muted-foreground">Date</span><span>{formatDate(viewBill.bill_date)}</span>
+                <span className="text-muted-foreground">Status</span><span><Badge variant={statusColor[viewBill.payment_status] as any || "secondary"}>{viewBill.payment_status}</Badge></span>
+                <span className="text-muted-foreground">Net Amount</span><span className="font-semibold">{formatCurrency(viewBill.net_amount)}</span>
+              </div>
+
+              {viewBill.is_cancelled && (
+                <div className="bg-red-50 p-3 rounded-md space-y-2 mt-1" data-testid="bill-detail-cancellation">
+                  <p className="font-medium text-red-700">Cancellation Details</p>
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted-foreground w-24 shrink-0">Category</span>
+                    {viewBill.cancellation_category ? (
+                      <Badge
+                        variant="outline"
+                        className="text-[11px]"
+                        data-testid="badge-detail-cancellation-category"
+                      >
+                        {formatCancellationCategory(viewBill.cancellation_category)}
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="secondary"
+                        className="text-[11px]"
+                        data-testid="badge-detail-cancellation-category"
+                      >
+                        Uncategorised
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-muted-foreground w-24 shrink-0">Reason</span>
+                    <span data-testid="text-detail-cancellation-reason">{viewBill.cancellation_reason || "--"}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-muted-foreground w-24 shrink-0">Cancelled by</span>
+                    <span>{viewBill.cancelledByName || "--"}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-muted-foreground w-24 shrink-0">Cancelled at</span>
+                    <span>{viewBill.cancelled_at ? new Date(viewBill.cancelled_at).toLocaleString("en-IN") : "--"}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t pt-3">
+                <Button variant="outline" onClick={() => setViewBillId(null)}>Close</Button>
+                <Button onClick={() => handlePrintBill(viewBill)} data-testid="button-print-bill">
+                  <Printer className="h-4 w-4 mr-1" /> Print
+                </Button>
+              </div>
+            </div>
+          ) : isViewBillError ? (
+            <div className="py-6 text-center space-y-3" data-testid="bill-detail-error">
+              <p className="text-sm text-destructive">Couldn't load bill details.</p>
+              <Button variant="outline" size="sm" onClick={() => refetchViewBill()}>Retry</Button>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground py-6 text-center">
+              {isViewBillLoading ? "Loading..." : ""}
+            </p>
+          )}
         </DialogContent>
       </Dialog>
     </>
