@@ -2619,9 +2619,15 @@ router.get(
     const sortRaw = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "";
     const sort = (["size_asc", "size_desc"] as const).find((s) => s === sortRaw) ?? undefined;
     const offset = typeof req.query.offset === "string" ? Number(req.query.offset) : undefined;
+    // Task #824: only rows where HIMS dropped one or more response
+    // headers. Same truthy vocabulary as the flat deliveries route.
+    const droppedRaw = typeof req.query.droppedOnly === "string"
+      ? req.query.droppedOnly.trim().toLowerCase()
+      : "";
+    const droppedOnly = droppedRaw === "true" || droppedRaw === "1" || droppedRaw === "yes";
     const { rows, nextCursor } = await listDeliveriesForSubscription(
       orgIdOf(req), subId,
-      { limit, status, eventType, since, until, cursor, dateField, sort, offset },
+      { limit, status, eventType, since, until, cursor, dateField, sort, offset, droppedOnly },
     );
     const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
     res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
@@ -3008,6 +3014,18 @@ router.get(
       ? sql`AND s.url ILIKE ${"%" + urlQ + "%"}`
       : sql``;
 
+    // Task #824: optional "only rows where HIMS dropped response
+    // headers" toggle. Pairs with the "N dropped headers" badge so
+    // admins can narrow the table to just the misconfigured-endpoint
+    // rows. Accepts the same truthy vocabulary as the ?purge= flag.
+    const droppedRaw = typeof req.query.droppedOnly === "string"
+      ? req.query.droppedOnly.trim().toLowerCase()
+      : "";
+    const droppedOnly = droppedRaw === "true" || droppedRaw === "1" || droppedRaw === "yes";
+    const droppedClause = droppedOnly
+      ? sql`AND d.dropped_response_headers IS NOT NULL AND array_length(d.dropped_response_headers, 1) > 0`
+      : sql``;
+
     const countRows = await db.execute(sql`
       SELECT COUNT(*)::int AS total
       FROM webhook_deliveries d
@@ -3018,6 +3036,7 @@ router.get(
       ${eventClause}
       ${branchFilterClause}
       ${urlClause}
+      ${droppedClause}
     `);
     const total = Number(((countRows as unknown as { rows: { total: number }[] }).rows[0]?.total) ?? 0);
 
@@ -3035,7 +3054,8 @@ router.get(
       statusRaw !== "" ||
       eventQ !== "" ||
       urlQ !== "" ||
-      branchRaw !== "";
+      branchRaw !== "" ||
+      droppedOnly;
     if (hasFilter) {
       const unfilteredRows = await db.execute(sql`
         SELECT COUNT(*)::int AS total
@@ -3065,6 +3085,7 @@ router.get(
       ${eventClause}
       ${branchFilterClause}
       ${urlClause}
+      ${droppedClause}
       ORDER BY d.id DESC
       LIMIT ${limit} OFFSET ${offset}
     `);

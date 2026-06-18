@@ -2342,6 +2342,110 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #824: initialises the dropped-headers-only toggle from the URL and sends droppedOnly=1 with the deliveries fetch", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?delDropped=1");
+
+    try {
+      renderPage();
+      await screen.findByTestId("switch-delivery-dropped-only");
+
+      // The toggle reflects the URL value (checked).
+      const toggle = screen.getByTestId("switch-delivery-dropped-only");
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+      const authFetchMock = vi.mocked(
+        (await import("@/lib/authFetch")).authFetch,
+      );
+
+      // The deliveries fetch must carry droppedOnly=1.
+      await waitFor(() => {
+        const hit = authFetchMock.mock.calls.find(([u]) => {
+          const url = typeof u === "string" ? u : (u as URL).toString();
+          return url.includes("/public-api/webhooks/deliveries")
+            && url.includes("droppedOnly=1");
+        });
+        expect(hit).toBeTruthy();
+      });
+
+      // And the URL-mirror effect keeps delDropped=1 in the address bar.
+      await waitFor(() => {
+        expect(window.location.search).toContain("delDropped=1");
+      });
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #824: toggling dropped-headers-only refetches with droppedOnly, persists to localStorage, and clears on Reset filters", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/");
+
+    try {
+      renderPage();
+      const toggle = await screen.findByTestId("switch-delivery-dropped-only");
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+      const authFetchMock = vi.mocked(
+        (await import("@/lib/authFetch")).authFetch,
+      );
+
+      fireEvent.click(toggle);
+
+      // Refetch with droppedOnly=1 + LS + URL persistence.
+      await waitFor(() => {
+        const hit = authFetchMock.mock.calls.find(([u]) => {
+          const url = typeof u === "string" ? u : (u as URL).toString();
+          return url.includes("/public-api/webhooks/deliveries")
+            && url.includes("droppedOnly=1");
+        });
+        expect(hit).toBeTruthy();
+      });
+      await waitFor(() => {
+        expect(
+          window.localStorage.getItem("hims.webhookDeliveries.dropped"),
+        ).toBe("1");
+        expect(window.location.search).toContain("delDropped=1");
+      });
+
+      // Reset filters clears the toggle, the LS key and the URL param.
+      const resetBtn = await screen.findByTestId("button-reset-delivery-filters");
+      fireEvent.click(resetBtn);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("switch-delivery-dropped-only").getAttribute("aria-checked"),
+        ).toBe("false");
+        expect(
+          window.localStorage.getItem("hims.webhookDeliveries.dropped"),
+        ).toBeNull();
+        expect(window.location.search).not.toContain("delDropped");
+      });
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #528: browser Back/Forward (popstate) re-syncs every deliveries-log filter from the URL, and a bare URL leaves in-memory state alone", async () => {
     retentionStats = {
       ...baseRetentionStats,

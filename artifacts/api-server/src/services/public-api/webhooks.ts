@@ -1701,6 +1701,12 @@ export interface ListDeliveriesOptions {
   dateField?: string;
   sort?: string;
   offset?: number;
+  // Task #824: when true, restrict the result to rows where HIMS
+  // dropped one or more response headers off the partner's reply
+  // (i.e. `dropped_response_headers` is a non-empty array). Lets
+  // admins triage a misconfigured endpoint without scrolling past
+  // thousands of clean deliveries. Anything falsy is "no filter".
+  droppedOnly?: boolean;
 }
 
 const ALLOWED_DELIVERY_STATUSES = new Set([
@@ -1753,6 +1759,11 @@ export async function listDeliveriesForSubscription(
     ? sql`AND event_type ILIKE ${"%" + eventQ + "%"}`
     : sql``;
 
+  // Task #824: only rows where one or more response headers were dropped.
+  const droppedClause = opts.droppedOnly
+    ? sql`AND dropped_response_headers IS NOT NULL AND array_length(dropped_response_headers, 1) > 0`
+    : sql``;
+
   const since = parseIsoOrNull(opts.since);
   const until = parseIsoOrNull(opts.until);
   // Task #248: pick which timestamp column the bounds apply to.
@@ -1796,6 +1807,7 @@ export async function listDeliveriesForSubscription(
       AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
       ${statusClause}
       ${eventClause}
+      ${droppedClause}
       ${sinceClause}
       ${untilClause}
       ${cursorClause}

@@ -136,6 +136,10 @@ const DEL_EVENT_KEY = "hims.webhookDeliveries.event";
 const DEL_URL_KEY = "hims.webhookDeliveries.url";
 const DEL_BRANCH_KEY = "hims.webhookDeliveries.branch";
 const DEL_PAGE_SIZE_KEY = "hims.webhookDeliveries.pageSize";
+// Task #824 — persist the "only deliveries where HIMS dropped response
+// headers" toggle alongside the other deliveries-log filters so admins
+// triaging a misconfigured partner endpoint don't have to re-enable it.
+const DEL_DROPPED_KEY = "hims.webhookDeliveries.dropped";
 const VALID_DEL_STATUSES = ["all", "delivered", "failed", "pending"];
 
 // Task #1308 — persist each admin's chosen "vs yesterday / vs 7-day avg"
@@ -616,6 +620,9 @@ export function buildRescueShapeChips(
       chips.push({ key: "branch", label: "Branch: org-wide" });
     } else if (branch === "specific") {
       chips.push({ key: "branch", label: "Branch: specific" });
+    }
+    if (shape.dropped === true) {
+      chips.push({ key: "dropped", label: "Dropped headers only" });
     }
   } else {
     if (shape.url === true) {
@@ -11443,12 +11450,12 @@ export default function WebhookSubscriptions() {
   // admin's last choices. URL wins whenever any deliveries param is
   // present.
   function readDeliveriesUrlParams(qs: string): {
-    status: string; event: string; url: string; branch: string; pageSize: number;
+    status: string; event: string; url: string; branch: string; pageSize: number; dropped: boolean;
   } | null {
     const p = new URLSearchParams(qs);
     if (
       !p.has("delStatus") && !p.has("delEvent") && !p.has("delUrl") &&
-      !p.has("delBranch") && !p.has("delPageSize")
+      !p.has("delBranch") && !p.has("delPageSize") && !p.has("delDropped")
     ) return null;
     const rawStatus = p.get("delStatus");
     const status = rawStatus && VALID_DEL_STATUSES.includes(rawStatus) ? rawStatus : "all";
@@ -11462,7 +11469,8 @@ export default function WebhookSubscriptions() {
     const pageSize = Number.isFinite(rawSize) && rawSize >= 50 && rawSize <= 10000
       ? Math.floor(rawSize)
       : 50;
-    return { status, event, url: urlF, branch, pageSize };
+    const dropped = p.get("delDropped") === "1";
+    return { status, event, url: urlF, branch, pageSize, dropped };
   }
 
   const [statusFilter, setStatusFilter] = useState<string>(() => {
@@ -11501,12 +11509,18 @@ export default function WebhookSubscriptions() {
     // sane range so a tampered/legacy value can't ask for millions of rows.
     return Number.isFinite(n) && n >= 50 && n <= 10000 ? n : 50;
   });
+  const [droppedOnlyFilter, setDroppedOnlyFilter] = useState<boolean>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.dropped;
+    return readLS(DEL_DROPPED_KEY) === "1";
+  });
 
   useEffect(() => { writeLS(DEL_STATUS_KEY, statusFilter === "all" ? null : statusFilter); }, [statusFilter]);
   useEffect(() => { writeLS(DEL_EVENT_KEY, eventFilter); }, [eventFilter]);
   useEffect(() => { writeLS(DEL_URL_KEY, urlFilter); }, [urlFilter]);
   useEffect(() => { writeLS(DEL_BRANCH_KEY, branchFilter === "any" ? null : branchFilter); }, [branchFilter]);
   useEffect(() => { writeLS(DEL_PAGE_SIZE_KEY, pageSize === 50 ? null : String(pageSize)); }, [pageSize]);
+  useEffect(() => { writeLS(DEL_DROPPED_KEY, droppedOnlyFilter ? "1" : null); }, [droppedOnlyFilter]);
 
   // Task #176 — in-memory selection set powering the "Retry selected"
   // checkbox flow. Not persisted: ids reflect the live page slice and
@@ -11525,6 +11539,7 @@ export default function WebhookSubscriptions() {
     setUrlFilter((prev) => (prev === fromUrl.url ? prev : fromUrl.url));
     setBranchFilter((prev) => (prev === fromUrl.branch ? prev : fromUrl.branch));
     setPageSize((prev) => (prev === fromUrl.pageSize ? prev : fromUrl.pageSize));
+    setDroppedOnlyFilter((prev) => (prev === fromUrl.dropped ? prev : fromUrl.dropped));
   }, [search]);
 
   // Mirror deliveries state into the URL via replaceState so history
@@ -11541,16 +11556,17 @@ export default function WebhookSubscriptions() {
     if (uf) params.set("delUrl", uf); else params.delete("delUrl");
     if (branchFilter !== "any") params.set("delBranch", branchFilter); else params.delete("delBranch");
     if (pageSize !== 50) params.set("delPageSize", String(pageSize)); else params.delete("delPageSize");
+    if (droppedOnlyFilter) params.set("delDropped", "1"); else params.delete("delDropped");
     const qs = params.toString();
     const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (next !== current) {
       window.history.replaceState(window.history.state, "", next);
     }
-  }, [statusFilter, eventFilter, urlFilter, branchFilter, pageSize]);
+  }, [statusFilter, eventFilter, urlFilter, branchFilter, pageSize, droppedOnlyFilter]);
 
   const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; unfilteredTotal?: number; limit: number; offset: number }>({
-    queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize],
+    queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize, droppedOnlyFilter],
     queryFn: () => {
       const qs = new URLSearchParams();
       qs.set("limit", String(pageSize));
@@ -11559,6 +11575,7 @@ export default function WebhookSubscriptions() {
       if (eventFilter.trim()) qs.set("eventType", eventFilter.trim());
       if (urlFilter.trim()) qs.set("url", urlFilter.trim());
       if (branchFilter !== "any") qs.set("branchId", branchFilter);
+      if (droppedOnlyFilter) qs.set("droppedOnly", "1");
       return jsonFetch<{ rows: Delivery[]; total: number; unfilteredTotal?: number; limit: number; offset: number }>(
         `/public-api/webhooks/deliveries?${qs.toString()}`,
       );
@@ -11658,6 +11675,7 @@ export default function WebhookSubscriptions() {
     setUrlFilter("");
     setBranchFilter("any");
     setPageSize(50);
+    setDroppedOnlyFilter(false);
   }
 
   // Org admins need the branch list to choose a target. Branch admins do not.
@@ -12517,7 +12535,8 @@ export default function WebhookSubscriptions() {
       statusFilter !== "all" ||
       trimmedEvent !== "" ||
       trimmedUrl !== "" ||
-      branchFilter !== "any";
+      branchFilter !== "any" ||
+      droppedOnlyFilter;
     const unfilteredTotal = Number(
       deliveriesQuery.data?.unfilteredTotal
         ?? deliveriesQuery.data?.total
@@ -12535,6 +12554,7 @@ export default function WebhookSubscriptions() {
       event: trimmedEvent !== "",
       url: trimmedUrl !== "",
       branch: branchBucket,
+      dropped: droppedOnlyFilter,
     };
     return {
       shape,
@@ -12549,6 +12569,7 @@ export default function WebhookSubscriptions() {
     eventFilter,
     urlFilter,
     branchFilter,
+    droppedOnlyFilter,
   ]);
   const deliveriesBannerLastFiredRef = useRef<string | null>(null);
   useEffect(() => {
@@ -22138,7 +22159,7 @@ export default function WebhookSubscriptions() {
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
-            {(statusFilter !== "all" || eventFilter || urlFilter || branchFilter !== "any" || pageSize !== 50) && (
+            {(statusFilter !== "all" || eventFilter || urlFilter || branchFilter !== "any" || pageSize !== 50 || droppedOnlyFilter) && (
               <Button
                 size="sm"
                 variant="outline"
@@ -22182,7 +22203,7 @@ export default function WebhookSubscriptions() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 px-4 pt-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 px-4 pt-2">
             <div className="space-y-1">
               <Label className="text-xs">Status</Label>
               <Select
@@ -22243,6 +22264,20 @@ export default function WebhookSubscriptions() {
                 </div>
               )}
             </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Dropped headers</Label>
+              <div className="flex items-center gap-2 rounded-md border px-3 py-2">
+                <Switch
+                  checked={droppedOnlyFilter}
+                  onCheckedChange={(v) => { setDroppedOnlyFilter(v); setPageSize(50); }}
+                  data-testid="switch-delivery-dropped-only"
+                  aria-label="Show only deliveries with dropped response headers"
+                />
+                <span className="text-xs text-muted-foreground">
+                  Dropped headers only
+                </span>
+              </div>
+            </div>
           </div>
 
           {deliveries.length === 0 && !deliveriesQuery.isLoading ? (
@@ -22270,7 +22305,8 @@ export default function WebhookSubscriptions() {
                 statusFilter !== "all" ||
                 trimmedEvent !== "" ||
                 trimmedUrl !== "" ||
-                branchFilter !== "any";
+                branchFilter !== "any" ||
+                droppedOnlyFilter;
               // Default to the post-filter total when the older
               // server response shape (no `unfilteredTotal`) is in
               // play — that's the same number we'd compare against
@@ -22308,6 +22344,7 @@ export default function WebhookSubscriptions() {
                   parts.push(`Branch ${name}`);
                 }
               }
+              if (droppedOnlyFilter) parts.push("dropped response headers only");
               const filterSummary = parts.join(", ");
               return (
                 <div
