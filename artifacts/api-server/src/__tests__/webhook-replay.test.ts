@@ -30,6 +30,81 @@ function compile(q: any): { text: string; params: any[] } {
   return { text: t.join("").toLowerCase().replace(/\s+/g, " ").trim(), params: p };
 }
 
+// ── flushPending UPDATE parser ────────────────────────────────────────
+// Parses a compiled `UPDATE webhook_deliveries SET <assignments> WHERE
+// id=?` statement into a column→value map without relying on positional
+// destructuring. For each comma-separated `col=value` clause we count
+// the `?` placeholders inside the value: zero means an inline literal
+// (e.g. status='delivered', last_error=null, signed_at_backfilled=false,
+// delivered_at=now()), so we decode the literal; one or more means the
+// clause binds params, and the first of those is the column's value
+// (extra placeholders — e.g. retry's `next_attempt_at=now() + (? || ...)`
+// — are still consumed so positions stay aligned). The trailing
+// `WHERE id=?` is always the last bind param. Because params are
+// consumed by clause rather than by fixed index, adding or removing a
+// bound column in the real flusher can no longer silently corrupt the
+// `id` lookup.
+function decodeLiteral(raw: string): any {
+  const v = raw.trim();
+  if (v === "null") return null;
+  if (v === "true") return true;
+  if (v === "false") return false;
+  const m = v.match(/^'(.*)'$/);
+  if (m) return m[1];
+  return v;
+}
+function parseDeliveryUpdate(
+  text: string,
+  params: any[],
+): Record<string, any> {
+  const m = text.match(/^update webhook_deliveries set (.+) where id\s*=\s*\?$/);
+  if (!m) throw new Error(`unparseable delivery UPDATE: ${text}`);
+  const result: Record<string, any> = {};
+  let pi = 0;
+  for (const clause of splitTopLevelCommas(m[1])) {
+    const eq = clause.indexOf("=");
+    if (eq < 0) throw new Error(`unparseable SET clause: ${clause}`);
+    const col = clause.slice(0, eq).trim();
+    const value = clause.slice(eq + 1);
+    const placeholders = (value.match(/\?/g) || []).length;
+    if (placeholders === 0) {
+      result[col] = decodeLiteral(value);
+    } else {
+      result[col] = params[pi];
+      pi += placeholders;
+    }
+  }
+  // The WHERE id=? param is always the last bind value.
+  result.id = params[params.length - 1];
+  return result;
+}
+
+// Split a SET assignment list on top-level commas only, ignoring commas
+// nested inside parentheses (e.g. retry's `next_attempt_at=now() + (? ||
+// ' seconds')::interval`) or single-quoted string literals. A naive
+// `split(",")` would mis-parse any future assignment whose value
+// contains a function-arg comma, silently drifting the param mapping.
+function splitTopLevelCommas(s: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let inStr = false;
+  let cur = "";
+  for (const ch of s) {
+    if (inStr) {
+      cur += ch;
+      if (ch === "'") inStr = false;
+      continue;
+    }
+    if (ch === "'") { inStr = true; cur += ch; continue; }
+    if (ch === "(") { depth++; cur += ch; continue; }
+    if (ch === ")") { depth--; cur += ch; continue; }
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  if (cur.trim().length > 0) parts.push(cur);
+  return parts;
+}
+
 type Sub = {
   id: number; org_id: number; branch_id: number | null;
   url: string; secret: string; event_types: string[]; active: boolean;
@@ -44,6 +119,7 @@ type Delivery = {
   response_headers: Record<string, string> | null;
   request_body: string | null;
   signed_at_ts: number | null;
+  signed_at_backfilled: boolean;
   next_attempt_at: string;
   delivered_at: string | null;
   created_at: string;
@@ -52,6 +128,11 @@ type Delivery = {
 const subs: Sub[] = [];
 const deliveries: Delivery[] = [];
 const auditRows: Array<Record<string, unknown>> = [];
+// Compiled text of every `UPDATE webhook_deliveries SET status=...`
+// the flusher emitted this test. Lets a test assert the on-the-wire SQL
+// contract directly (e.g. that the signing-backfill flag is reset),
+// independent of how the in-memory mock chooses to apply it.
+const deliveryUpdateTexts: string[] = [];
 
 vi.mock("@workspace/db", () => ({
   db: {
@@ -100,45 +181,42 @@ vi.mock("@workspace/db", () => ({
       ) return { rows: [] };
 
       // ─── flushPending outcome writes ──────────────────────────────────
-      // delivered: params = [newAttempts, respCode, reqBody, signedAtTs, respBody, respHeadersJson, id]
-      if (text.startsWith("update webhook_deliveries set status='delivered'")) {
-        const [newAttempts, respCode, reqBody, signedAtTs, respBody, respHeadersJson, id] = params;
-        const d = deliveries.find(x => x.id === Number(id))!;
-        d.status = "delivered";
-        d.attempts = Number(newAttempts);
-        d.response_code = respCode == null ? null : Number(respCode);
-        d.delivered_at = new Date().toISOString();
-        d.last_error = null;
-        d.request_body = reqBody == null ? null : String(reqBody);
-        d.signed_at_ts = signedAtTs == null ? null : Number(signedAtTs);
-        d.response_body = respBody == null ? null : String(respBody);
-        d.response_headers = respHeadersJson == null ? null : JSON.parse(String(respHeadersJson));
-        return { rows: [] };
-      }
-      if (text.startsWith("update webhook_deliveries set status='failed'")) {
-        const [newAttempts, respCode, errStr, reqBody, signedAtTs, respBody, respHeadersJson, id] = params;
-        const d = deliveries.find(x => x.id === Number(id))!;
-        d.status = "failed";
-        d.attempts = Number(newAttempts);
-        d.response_code = respCode == null ? null : Number(respCode);
-        d.last_error = errStr == null ? null : String(errStr);
-        d.request_body = reqBody == null ? null : String(reqBody);
-        d.signed_at_ts = signedAtTs == null ? null : Number(signedAtTs);
-        d.response_body = respBody == null ? null : String(respBody);
-        d.response_headers = respHeadersJson == null ? null : JSON.parse(String(respHeadersJson));
-        return { rows: [] };
-      }
-      if (text.startsWith("update webhook_deliveries set status='retry'")) {
-        const [newAttempts, respCode, errStr, reqBody, signedAtTs, respBody, respHeadersJson, , id] = params;
-        const d = deliveries.find(x => x.id === Number(id))!;
-        d.status = "retry";
-        d.attempts = Number(newAttempts);
-        d.response_code = respCode == null ? null : Number(respCode);
-        d.last_error = errStr == null ? null : String(errStr);
-        d.request_body = reqBody == null ? null : String(reqBody);
-        d.signed_at_ts = signedAtTs == null ? null : Number(signedAtTs);
-        d.response_body = respBody == null ? null : String(respBody);
-        d.response_headers = respHeadersJson == null ? null : JSON.parse(String(respHeadersJson));
+      // delivered / failed / retry all run the same shape of UPDATE:
+      //   UPDATE webhook_deliveries SET <col=val>, ... WHERE id=?
+      // Rather than destructure params by position (which silently
+      // breaks every time the flusher binds a new column — this is the
+      // bug that made request_body_too_large / dropped_response_headers
+      // / signed_at_backfilled shift everything and corrupt the `id`
+      // lookup), parse the assignment list. We walk each comma-separated
+      // `col=value` clause, consume one bind param per `?` it contains,
+      // and key the first param of each clause to its column name. The
+      // trailing `WHERE id=?` param is always last. Adding a future
+      // column with a `?` placeholder is absorbed automatically.
+      if (text.startsWith("update webhook_deliveries set status=")) {
+        deliveryUpdateTexts.push(text);
+        const u = parseDeliveryUpdate(text, params);
+        const d = deliveries.find(x => x.id === Number(u.id))!;
+        d.status = String(u.status);
+        d.attempts = Number(u.attempts);
+        d.response_code = u.response_code == null ? null : Number(u.response_code);
+        d.last_error = u.last_error == null ? null : String(u.last_error);
+        d.request_body = u.request_body == null ? null : String(u.request_body);
+        d.signed_at_ts = u.signed_at_ts == null ? null : Number(u.signed_at_ts);
+        // Only mutate the backfill flag when the flusher actually binds
+        // it. If a regression drops `signed_at_backfilled` from the
+        // UPDATE, the seeded value survives — so a row that came in
+        // backfilled stays backfilled and the regression test below
+        // fails loudly instead of the mock silently forcing it false.
+        if ("signed_at_backfilled" in u) {
+          d.signed_at_backfilled = u.signed_at_backfilled === true;
+        }
+        d.response_body = u.response_body == null ? null : String(u.response_body);
+        d.response_headers = u.response_headers == null
+          ? null : JSON.parse(String(u.response_headers));
+        if (d.status === "delivered") {
+          d.delivered_at = new Date().toISOString();
+          d.last_error = null;
+        }
         return { rows: [] };
       }
 
@@ -171,6 +249,7 @@ vi.mock("@workspace/db", () => ({
           attempts: d.attempts, response_code: d.response_code, last_error: d.last_error,
           response_body: d.response_body, response_headers: d.response_headers,
           request_body: d.request_body, signed_at_ts: d.signed_at_ts,
+          signed_at_backfilled: d.signed_at_backfilled,
           next_attempt_at: d.next_attempt_at, delivered_at: d.delivered_at,
           created_at: d.created_at, payload: d.payload,
           url: s.url, branch_id: s.branch_id, secret: s.secret,
@@ -249,6 +328,7 @@ beforeEach(async () => {
   subs.length = 0;
   deliveries.length = 0;
   auditRows.length = 0;
+  deliveryUpdateTexts.length = 0;
   captured = [];
 
   server = http.createServer((req, res) => {
@@ -298,6 +378,7 @@ function seedPending(sub: Sub, payload: Record<string, unknown>): Delivery {
     response_code: null, last_error: null,
     response_body: null, response_headers: null,
     request_body: null, signed_at_ts: null,
+    signed_at_backfilled: false,
     next_attempt_at: new Date().toISOString(),
     delivered_at: null,
     created_at: new Date().toISOString(),
@@ -407,6 +488,39 @@ describe("replayDelivery — byte-identical replay contract", () => {
     expect(captured[1]!.signature).toBe(originalSig);
     expect(captured[2]!.body).toBe(originalBody);
     expect(captured[2]!.signature).toBe(originalSig);
+  });
+});
+
+describe("flushPending — signed_at_backfilled reset", () => {
+  it("re-sending a previously-backfilled row resets signed_at_backfilled to false", async () => {
+    const sub = seedSub();
+    const d = seedPending(sub, { patientId: 13, name: "Backfilled" });
+
+    // Simulate a row whose signing timestamp was supplied by the one-off
+    // backfill rather than recorded natively at send time: it is queued
+    // for (re)delivery and carries the backfilled flag.
+    d.signed_at_backfilled = true;
+
+    const out = await flushPending();
+    expect(out.delivered).toBe(1);
+    expect(captured).toHaveLength(1);
+
+    // The flusher re-signed and re-sent it natively, so the backfilled
+    // bit must be cleared — the on-disk signing timestamp is now
+    // authoritative again.
+    expect(d.status).toBe("delivered");
+    expect(d.signed_at_backfilled).toBe(false);
+    expect(d.signed_at_ts).not.toBeNull();
+
+    // Assert the SQL contract directly, not just the mock's applied
+    // state: the delivered UPDATE must bind `signed_at_backfilled=false`.
+    // The mock only mutates that column when the flusher binds it, so if
+    // the reset is ever dropped from the real UPDATE this assertion (and
+    // the state assertion above) fail loudly.
+    const deliveredUpdate = deliveryUpdateTexts.find(t =>
+      t.startsWith("update webhook_deliveries set status='delivered'"));
+    expect(deliveredUpdate).toBeDefined();
+    expect(deliveredUpdate).toContain("signed_at_backfilled=false");
   });
 });
 
