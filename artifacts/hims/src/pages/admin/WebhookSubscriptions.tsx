@@ -651,6 +651,34 @@ export function buildRescueShapeChips(
 export const RESCUE_SHAPE_EMPTY_COPY =
   "Banner fired with no recognised filter — likely an unknown legacy filter key, please report to support";
 
+// Task #828 — the delivery drawer's "Export history" button downloads a
+// delivery's full replay/retry audit trail as CSV from
+// GET /public-api/webhooks/deliveries/:id/audit.csv. The endpoint path,
+// the partner-friendly download filename, and the enabled/disabled rule
+// are extracted here as pure helpers so the button's contract can be
+// regression-tested without mounting the 25k-line page (mirroring the
+// buildRescueShapeChips extraction). The filename matches the
+// Content-Disposition the server already sets, so support staff get the
+// same `delivery-<id>-audit.csv` name whether the browser honours the
+// header or the explicit `download` attribute.
+export function deliveryAuditCsvPath(detailId: number): string {
+  return `/public-api/webhooks/deliveries/${detailId}/audit.csv`;
+}
+
+export function deliveryAuditCsvFilename(detailId: number): string {
+  return `delivery-${detailId}-audit.csv`;
+}
+
+// The button is only actionable when a delivery is open AND it has at
+// least one recorded replay/retry row — exporting an empty timeline
+// would hand support a header-only CSV, so the empty case is disabled.
+export function canExportDeliveryAudit(
+  detailId: number | null,
+  auditRowCount: number,
+): boolean {
+  return detailId != null && auditRowCount > 0;
+}
+
 export function RescueShapeChipsOrEmpty(props: {
   idx: number;
   surface: RescueSurface;
@@ -23090,13 +23118,13 @@ export default function WebhookSubscriptions() {
                     size="sm"
                     variant="outline"
                     className="h-6 px-2 text-[11px]"
-                    disabled={!detailId || (auditQuery.data?.rows.length ?? 0) === 0}
+                    disabled={!canExportDeliveryAudit(detailId, auditQuery.data?.rows.length ?? 0)}
                     data-testid="button-export-audit-csv"
                     onClick={async () => {
-                      if (!detailId) return;
+                      if (detailId == null) return;
                       try {
                         const res = await authFetch(
-                          `${API}/public-api/webhooks/deliveries/${detailId}/audit.csv`,
+                          `${API}${deliveryAuditCsvPath(detailId)}`,
                         );
                         if (!res.ok) {
                           const body = await res.json().catch(() => ({}));
@@ -23106,7 +23134,7 @@ export default function WebhookSubscriptions() {
                         const url = URL.createObjectURL(blob);
                         const a = document.createElement("a");
                         a.href = url;
-                        a.download = `delivery-${detailId}-audit.csv`;
+                        a.download = deliveryAuditCsvFilename(detailId);
                         document.body.appendChild(a);
                         a.click();
                         a.remove();
