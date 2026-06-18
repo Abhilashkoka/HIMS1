@@ -4007,7 +4007,97 @@ async function loadPaymentJournalDetail(paymentId: number, orgId: number) {
     }
   }
 
-  return { ...payment, allocations: enriched, advance_settlements_detail: settlements, journal_entry: journal };
+  // Task #845: surface the full chain of reversal journals posted when this
+  // payment was voided. Both /void and /void-with-reversals tag every reversal
+  // entry with source_module='vendor_payment_void' and source_id = payment.id,
+  // so the whole chain is recoverable even after advance_settlements is wiped
+  // on void. Target-invoice mapping comes from the void_with_reversals audit
+  // metadata (the only persistent record once advance_settlements is cleared).
+  let reversalJournals: any[] = [];
+  if (payment.status === "voided") {
+    const revRes = await pool.query(
+      `SELECT je.id, je.entry_number, je.entry_date, je.total_debit, je.total_credit,
+              je.narration, je.status, je.created_at,
+              orig.id AS reversed_entry_id, orig.entry_number AS reversed_entry_number
+         FROM fin_journal_entries je
+         LEFT JOIN fin_journal_entries orig ON orig.reversed_by = je.id
+        WHERE je.org_id = $1 AND je.source_id = $2
+          AND je.source_module = 'vendor_payment_void' AND je.is_reversal = true
+        ORDER BY je.id`,
+      [orgId, paymentId],
+    );
+    if (revRes.rows.length > 0) {
+      // Pull the per-reversal invoice allocations from the void audit entry.
+      const revInvoiceMap = new Map<number, { invoice_id: number; amount: number }[]>();
+      try {
+        const auditRes = await pool.query(
+          `SELECT metadata FROM audit_trail_tpa
+            WHERE entity_type = 'vendor_payment' AND entity_id = $1
+              AND action = 'void_with_reversals'
+            ORDER BY id DESC LIMIT 1`,
+          [paymentId],
+        );
+        const rawMeta = auditRes.rows[0]?.metadata;
+        const meta = typeof rawMeta === "string" ? JSON.parse(rawMeta) : rawMeta;
+        const srs = Array.isArray(meta?.settlement_reversals) ? meta.settlement_reversals : [];
+        for (const sr of srs) {
+          const rid = Number(sr?.reversal_journal_entry_id);
+          if (!Number.isFinite(rid)) continue;
+          const allocs = Array.isArray(sr?.allocations)
+            ? sr.allocations
+                .map((a: any) => ({ invoice_id: Number(a.invoice_id), amount: Number(a.amount || 0) }))
+                .filter((a: any) => Number.isFinite(a.invoice_id) && a.invoice_id > 0)
+            : [];
+          revInvoiceMap.set(rid, allocs);
+        }
+      } catch { /* audit lookup is best-effort; chain still renders without invoices */ }
+
+      const allRevInvIds = Array.from(
+        new Set(Array.from(revInvoiceMap.values()).flat().map((a) => a.invoice_id)),
+      );
+      let revInvInfo = new Map<number, any>();
+      if (allRevInvIds.length > 0) {
+        const inv = await pool.query(
+          `SELECT id, invoice_number, system_reference, total_amount, net_payable,
+                  amount_paid, amount_outstanding, status, invoice_date, due_date
+             FROM fin_purchase_invoices
+            WHERE id = ANY($1::int[]) AND org_id = $2`,
+          [allRevInvIds, orgId],
+        );
+        revInvInfo = new Map(inv.rows.map((r: any) => [r.id, r]));
+      }
+
+      reversalJournals = revRes.rows.map((r: any) => {
+        const allocs = revInvoiceMap.get(Number(r.id)) || [];
+        return {
+          id: Number(r.id),
+          entry_number: r.entry_number,
+          entry_date: r.entry_date,
+          amount: Number(r.total_debit || r.total_credit || 0),
+          narration: r.narration,
+          status: r.status,
+          reversed_entry_id: r.reversed_entry_id != null ? Number(r.reversed_entry_id) : null,
+          reversed_entry_number: r.reversed_entry_number || null,
+          is_advance_reversal:
+            payment.journal_entry_id != null &&
+            Number(r.reversed_entry_id) === Number(payment.journal_entry_id),
+          target_invoices: allocs.map((a) => ({
+            invoice_id: a.invoice_id,
+            amount: a.amount,
+            invoice: revInvInfo.get(a.invoice_id) || null,
+          })),
+        };
+      });
+    }
+  }
+
+  return {
+    ...payment,
+    allocations: enriched,
+    advance_settlements_detail: settlements,
+    journal_entry: journal,
+    reversal_journals: reversalJournals,
+  };
 }
 
 async function postVendorPaymentJournal(

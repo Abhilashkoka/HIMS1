@@ -3217,6 +3217,41 @@ function VendorPaymentsTab() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Task #845: drill into any journal entry (e.g. a reversal in the void chain).
+  const [jeViewId, setJeViewId] = useState<number | null>(null);
+  const [jeDetail, setJeDetail] = useState<any>(null);
+  const [jeError, setJeError] = useState<string | null>(null);
+  const [jeLoading, setJeLoading] = useState(false);
+  const jeRequestId = useRef(0);
+  const openJournal = async (id: number) => {
+    const reqId = ++jeRequestId.current;
+    setJeViewId(id);
+    setJeDetail(null);
+    setJeError(null);
+    setJeLoading(true);
+    try {
+      const r = await authFetch(`${API}/api/finance/journals/${id}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (jeRequestId.current !== reqId) return;
+      if (r.ok) setJeDetail(await r.json());
+      else if (r.status === 404) setJeError("Journal entry not found.");
+      else if (r.status === 403) setJeError("This journal entry is outside your branch scope.");
+      else setJeError(`Failed to load journal entry (${r.status})`);
+    } catch (e: any) {
+      if (jeRequestId.current !== reqId) return;
+      setJeError(e?.message || "network error");
+    } finally {
+      if (jeRequestId.current === reqId) setJeLoading(false);
+    }
+  };
+  const closeJournal = () => {
+    setJeViewId(null);
+    setJeDetail(null);
+    setJeError(null);
+    setJeLoading(false);
+  };
+
   // Task #158: advance-payment creation form (no invoice allocations).
   const todayIso = new Date().toISOString().slice(0, 10);
   const [showAdvForm, setShowAdvForm] = useState(false);
@@ -3599,6 +3634,76 @@ function VendorPaymentsTab() {
             <p className="text-sm text-gray-400 italic">No journal entry yet — approve to post the cash/bank journal.</p>
           )}
 
+          {/* Task #845: when a payment was voided (especially an advance voided
+              with "Void & reverse all settlements"), show the full chain of
+              reversal journals that were posted — each settlement reversal plus
+              the original advance reversal — so the operator can see which
+              entries hit which invoices and drill into any of them. */}
+          {detail.status === "voided" && (detail.reversal_journals || []).length > 0 && (
+            <div data-testid="reversal-journals-section">
+              <h4 className="text-sm font-semibold mb-1">
+                Reversal Journals
+                <span className="ml-2 text-xs font-normal text-gray-500">
+                  posted when this payment was voided
+                </span>
+              </h4>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-gray-500 border-b">
+                    <th className="py-1 text-left">Entry</th>
+                    <th className="py-1 text-left">Date</th>
+                    <th className="py-1 text-left">Reverses</th>
+                    <th className="py-1 text-left">Target Invoice</th>
+                    <th className="py-1 text-right">Amount</th>
+                    <th className="py-1"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(detail.reversal_journals || []).map((r: any) => (
+                    <tr key={r.id} className="border-b align-top" data-testid={`reversal-journal-${r.id}`}>
+                      <td className="py-1 font-mono text-xs">
+                        {r.entry_number}
+                        {r.is_advance_reversal && (
+                          <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-indigo-100 text-indigo-700 font-semibold">
+                            {detail.is_advance ? "ADVANCE" : "ORIGINAL"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1 text-xs">{r.entry_date ? formatDate(r.entry_date) : "—"}</td>
+                      <td className="py-1 font-mono text-xs text-gray-500">{r.reversed_entry_number || "—"}</td>
+                      <td className="py-1 text-xs">
+                        {r.is_advance_reversal ? (
+                          <span className="text-gray-400">— ({detail.is_advance ? "advance" : "payment"})</span>
+                        ) : (r.target_invoices || []).length > 0 ? (
+                          <div className="space-y-0.5">
+                            {(r.target_invoices || []).map((t: any, ti: number) => (
+                              <div key={ti} className="font-mono">
+                                {t.invoice?.invoice_number || t.invoice?.system_reference || `#${t.invoice_id}`}
+                                <span className="text-gray-500"> ({formatINR(t.amount)})</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-1 text-right">{formatINR(r.amount)}</td>
+                      <td className="py-1 text-right">
+                        <button
+                          onClick={() => openJournal(r.id)}
+                          className="text-xs text-blue-600 hover:underline"
+                          data-testid={`view-reversal-journal-${r.id}`}
+                        >
+                          View →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           <div className="flex gap-2 flex-wrap">
             {detail.status === 'draft' && <button disabled={busy} onClick={() => approve(detail.id)} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded disabled:opacity-40">Approve & Post Journal</button>}
             {/* Task #780: hide the plain void button for advances that already
@@ -3656,6 +3761,86 @@ function VendorPaymentsTab() {
           </tbody>
         </table>
       </div>
+
+      {/* Task #845: drill-in modal for a reversal (or any) journal entry. */}
+      {jeViewId !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-auto"
+          onClick={closeJournal}
+          data-testid="vendor-journal-drilldown-overlay"
+        >
+          <div
+            className="bg-white rounded-lg shadow-xl w-full max-w-2xl mt-16 p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-start">
+              <h3 className="text-sm font-semibold">
+                Journal Entry
+                {jeDetail?.entry_number && (
+                  <>
+                    {" — "}
+                    <span className="font-mono">{jeDetail.entry_number}</span>
+                  </>
+                )}
+                {jeDetail?.status && (
+                  <span
+                    className={`ml-2 px-2 py-0.5 text-xs rounded ${
+                      jeDetail.status === "posted"
+                        ? "bg-green-100 text-green-700"
+                        : jeDetail.status === "reversed"
+                          ? "bg-red-100 text-red-700"
+                          : "bg-amber-100 text-amber-700"
+                    }`}
+                  >
+                    {jeDetail.status}
+                  </span>
+                )}
+              </h3>
+              <button onClick={closeJournal} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+            </div>
+
+            {jeLoading && <p className="text-sm text-gray-400">Loading journal entry…</p>}
+            {jeError && <p className="text-sm text-red-600">{jeError}</p>}
+
+            {jeDetail && (
+              <>
+                <div className="text-xs text-gray-500 space-y-0.5">
+                  <p>Date: {formatDate(jeDetail.entry_date)}</p>
+                  {jeDetail.narration && <p>Narration: {jeDetail.narration}</p>}
+                </div>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-xs text-gray-500 border-b">
+                      <th className="py-1 text-left">Account</th>
+                      <th className="py-1 text-right">Debit</th>
+                      <th className="py-1 text-right">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jeDetail.lines?.map((l: any) => (
+                      <tr key={l.id} className="border-b">
+                        <td className="py-1">{l.account_code} - {l.account_name}</td>
+                        <td className="py-1 text-right">{parseFloat(l.debit_amount) > 0 ? formatINR(l.debit_amount) : ""}</td>
+                        <td className="py-1 text-right">{parseFloat(l.credit_amount) > 0 ? formatINR(l.credit_amount) : ""}</td>
+                      </tr>
+                    ))}
+                    {(!jeDetail.lines || jeDetail.lines.length === 0) && (
+                      <tr><td colSpan={3} className="py-3 text-center text-gray-400">No lines recorded</td></tr>
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-semibold">
+                      <td className="py-1">Total</td>
+                      <td className="py-1 text-right">{formatINR(jeDetail.total_debit)}</td>
+                      <td className="py-1 text-right">{formatINR(jeDetail.total_credit)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
