@@ -544,11 +544,20 @@ beforeAll(async () => {
   // settlement-stats, denial-rate, claim-tat, scheme-revenue,
   // outstanding-aging, dashboard, query-rate). All against tpaA so byTpa
   // aggregates have a single TPA shared across both branches.
+  // The settled claims' `created_at` is anchored to NOW() (i.e. always in
+  // the current calendar month) rather than NOW()-10d. The
+  // monthly-reconciliation report makes its current-month recon rows
+  // visible to a branch only when a same-TPA claim exists for that branch
+  // in the current month; a NOW()-10d / NOW()-15d created_at silently
+  // slips into the *previous* month during the first ~15 days of any
+  // month, which used to make these rows vanish for branch A/B on
+  // early-in-month CI runs. `submission_date` keeps its 10d-ago value so
+  // claim-tat turnaround stays realistic.
   const csAS = await exec(sql`
     INSERT INTO claim_submissions (claim_number, admission_id, patient_id, tpa_id, branch_id,
       submission_type, claim_amount, status, submission_date, created_at)
     VALUES (${TAG + "-csA-settled"}, ${admA_dischargedId}, ${patientAId}, ${tpaAId}, ${branchAId},
-      'cashless_final', 5000, 'settled', (NOW() - INTERVAL '10 days')::date, NOW() - INTERVAL '10 days')
+      'cashless_final', 5000, 'settled', (NOW() - INTERVAL '10 days')::date, NOW())
     RETURNING id
   `);
   csA_settledId = Number((csAS.rows[0] as any).id);
@@ -564,7 +573,7 @@ beforeAll(async () => {
     INSERT INTO claim_submissions (claim_number, admission_id, patient_id, tpa_id, branch_id,
       submission_type, claim_amount, status, submission_date, created_at)
     VALUES (${TAG + "-csB-settled"}, ${admB_dischargedId}, ${patientBId}, ${tpaAId}, ${branchBId},
-      'cashless_final', 7000, 'settled', (NOW() - INTERVAL '10 days')::date, NOW() - INTERVAL '10 days')
+      'cashless_final', 7000, 'settled', (NOW() - INTERVAL '10 days')::date, NOW())
     RETURNING id
   `);
   csB_settledId = Number((csBS.rows[0] as any).id);
@@ -586,15 +595,20 @@ beforeAll(async () => {
   `);
 
   // Claim settlements (claim-tat, dashboard monthSettlements).
+  // settlement_date is anchored to NOW()::date (always within the current
+  // month, between date_trunc('month', CURRENT_DATE) and CURRENT_DATE) so
+  // the dashboard's monthSettlements KPI counts them on any day. A
+  // NOW()-2d value slips into the previous month on the 1st/2nd, which used
+  // to make the branch-scoped monthSettlements assertion fail.
   const stA = await exec(sql`
     INSERT INTO claim_settlements (claim_id, settlement_date, payment_mode, gross_settlement_amount, net_amount_received)
-    VALUES (${csA_settledId}, (NOW() - INTERVAL '2 days')::date, 'NEFT', 4500, 4500)
+    VALUES (${csA_settledId}, NOW()::date, 'NEFT', 4500, 4500)
     RETURNING id
   `);
   settAId = Number((stA.rows[0] as any).id);
   const stB = await exec(sql`
     INSERT INTO claim_settlements (claim_id, settlement_date, payment_mode, gross_settlement_amount, net_amount_received)
-    VALUES (${csB_settledId}, (NOW() - INTERVAL '2 days')::date, 'NEFT', 6500, 6500)
+    VALUES (${csB_settledId}, NOW()::date, 'NEFT', 6500, 6500)
     RETURNING id
   `);
   settBId = Number((stB.rows[0] as any).id);
