@@ -4,6 +4,16 @@ import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/AuthContext";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { buildSupplierOptions } from "@/lib/finance-utils";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -4448,6 +4458,12 @@ function MatchTolerancesTab() {
 
   const keyFor = (b: number | null) => (b == null ? "org" : `b-${b}`);
 
+  const resolveBranchName = (id: number | null) => {
+    if (id == null) return "Org default";
+    const b = (branches || []).find((x: any) => x.id === id);
+    return b?.branch_name || b?.name || `Branch #${id}`;
+  };
+
   useEffect(() => {
     if (!tolData) return;
     const next: Record<string, Tolerance> = {};
@@ -4512,8 +4528,8 @@ function MatchTolerancesTab() {
     setSavingKey(null);
   };
 
+  const [removeConfirm, setRemoveConfirm] = useState<number | null>(null);
   const remove = async (branch_id: number) => {
-    if (!confirm("Remove this branch override? The branch will fall back to the org-level default.")) return;
     const k = keyFor(branch_id);
     setSavingKey(k);
     setMsg(null);
@@ -4536,21 +4552,10 @@ function MatchTolerancesTab() {
   };
 
   const [restoringId, setRestoringId] = useState<number | null>(null);
+  const [restoreConfirm, setRestoreConfirm] = useState<ToleranceHistory | null>(null);
   const restoreFromHistory = async (h: ToleranceHistory) => {
     if (h.branch_id == null) return;
     const branch_id = h.branch_id;
-    const who = h.changed_by_name || (h.changed_by ? `User #${h.changed_by}` : "System");
-    const when = new Date(h.changed_at).toLocaleString();
-    const valueLines = TOL_FIELDS.map(f => {
-      const v = getPrevTol(h, f.key);
-      const display = v == null ? "—" : `${Number(v)}${f.suffix}`;
-      return `  • ${f.label}: ${display}`;
-    }).join("\n");
-    const promptMsg =
-      `Restore this branch override?\n\n` +
-      `Removed by ${who} on ${when}.\n\n` +
-      `Values to restore:\n${valueLines}`;
-    if (!confirm(promptMsg)) return;
     setRestoringId(h.id);
     setMsg(null);
     try {
@@ -4743,9 +4748,10 @@ function MatchTolerancesTab() {
                           >Save</button>
                           {isSaved && (
                             <button
-                              onClick={() => remove(row.branch_id)}
+                              onClick={() => setRemoveConfirm(row.branch_id)}
                               disabled={savingKey === k}
                               className="ml-1 px-2 py-1 text-xs bg-gray-100 rounded disabled:opacity-50"
+                              data-testid={`button-remove-override-${row.branch_id}`}
                             >Reset</button>
                           )}
                         </td>
@@ -4921,10 +4927,11 @@ function MatchTolerancesTab() {
                         <td className="py-1.5 px-2 whitespace-nowrap">
                           {canRestore && (
                             <button
-                              onClick={() => restoreFromHistory(h)}
+                              onClick={() => setRestoreConfirm(h)}
                               disabled={restoringId === h.id || alreadyExists}
                               title={alreadyExists ? "An override already exists for this branch" : "Re-create the branch override using these previous values"}
                               className="px-2 py-1 text-xs border border-primary text-primary rounded hover:bg-primary hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-primary"
+                              data-testid={`button-restore-override-${h.id}`}
                             >{restoringId === h.id ? "Restoring..." : "Restore"}</button>
                           )}
                           {canRevert && (
@@ -4951,6 +4958,130 @@ function MatchTolerancesTab() {
           );
         })()}
       </div>
+
+      <AlertDialog
+        open={removeConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && savingKey == null) setRemoveConfirm(null);
+        }}
+      >
+        <AlertDialogContent data-testid="dialog-confirm-remove-override">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove branch override?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {removeConfirm !== null && (
+                <>
+                  This removes the override for{" "}
+                  <span className="font-medium">{resolveBranchName(removeConfirm)}</span>.
+                  The branch will fall back to the org-level default.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={savingKey != null}
+              data-testid="button-cancel-remove-override"
+            >
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                if (removeConfirm == null) return;
+                const branchId = removeConfirm;
+                setRemoveConfirm(null);
+                remove(branchId);
+              }}
+              disabled={savingKey != null}
+              data-testid="button-confirm-remove-override"
+            >
+              Remove override
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={restoreConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && restoringId == null) setRestoreConfirm(null);
+        }}
+      >
+        <AlertDialogContent data-testid="dialog-confirm-restore-override">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Restore branch override?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3">
+                {restoreConfirm && (
+                  <>
+                    <p>
+                      Re-creates the override for{" "}
+                      <span className="font-medium">
+                        {resolveBranchName(restoreConfirm.branch_id)}
+                      </span>
+                      . Removed by{" "}
+                      <span className="font-medium">
+                        {restoreConfirm.changed_by_name ||
+                          (restoreConfirm.changed_by
+                            ? `User #${restoreConfirm.changed_by}`
+                            : "System")}
+                      </span>{" "}
+                      on {new Date(restoreConfirm.changed_at).toLocaleString()}.
+                    </p>
+                    <div>
+                      <p className="text-xs font-medium text-gray-700 mb-1">
+                        Values to restore
+                      </p>
+                      <ul
+                        className="text-xs text-gray-600 space-y-0.5"
+                        data-testid="list-restore-override-values"
+                      >
+                        {TOL_FIELDS.map((f) => {
+                          const v = getPrevTol(restoreConfirm, f.key);
+                          const display = v == null ? "—" : `${Number(v)}${f.suffix}`;
+                          return (
+                            <li
+                              key={f.key as string}
+                              className="flex items-baseline justify-between gap-x-4"
+                            >
+                              <span>{f.label}</span>
+                              <span className="font-mono text-gray-800">
+                                {display}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  </>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={restoringId != null}
+              data-testid="button-cancel-restore-override"
+            >
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                if (!restoreConfirm) return;
+                const h = restoreConfirm;
+                setRestoreConfirm(null);
+                restoreFromHistory(h);
+              }}
+              disabled={restoringId != null}
+              data-testid="button-confirm-restore-override"
+            >
+              Restore override
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
