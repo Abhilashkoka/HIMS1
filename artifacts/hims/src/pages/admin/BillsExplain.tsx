@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
@@ -62,6 +62,41 @@ const BUILTIN_CATEGORIES = [
   "other",
 ] as const;
 
+// localStorage helpers + persistence keys for the filter inputs. Same
+// admin quality-of-life win as the Webhooks deliveries log (DEL_*_KEY in
+// WebhookSubscriptions.tsx): keep the From / To / Branch / Category / Row
+// limit choices across reloads so operators triaging the same partner
+// repeatedly don't have to re-enter them.
+function readLS(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function writeLS(key: string, value: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (value == null || value === "") window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch { /* quota / disabled storage — fall back to in-memory only */ }
+}
+
+const LS_FROM_KEY = "hims.billsExplain.from";
+const LS_TO_KEY = "hims.billsExplain.to";
+const LS_BRANCH_KEY = "hims.billsExplain.branch";
+const LS_CATEGORY_KEY = "hims.billsExplain.category";
+const LS_LIMIT_KEY = "hims.billsExplain.limit";
+
+const DEFAULT_LIMIT = "50";
+const fmtDate = (d: Date) => d.toISOString().slice(0, 10);
+// Default to "last 30 days" so admins clicking "Run plan" on first load
+// get a representative window without having to fill in dates. Computed
+// fresh on each call so the Reset button always snaps back to today.
+function defaultFrom(): string {
+  return fmtDate(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
+}
+function defaultTo(): string {
+  return fmtDate(new Date());
+}
+
 async function jsonFetch<T>(url: string): Promise<T> {
   const res = await authFetch(`${API}${url}`);
   if (!res.ok) {
@@ -103,17 +138,44 @@ export default function BillsExplain() {
     return [];
   }, [isOrgOrSuperAdmin, branchesQuery.data, user?.branchId, user?.branchName]);
 
-  // Default to "last 30 days" so admins clicking "Run plan" on first
-  // load get a representative window without having to fill in dates.
-  const today = new Date();
-  const thirtyDaysAgo = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  const [from, setFrom] = useState<string>(fmt(thirtyDaysAgo));
-  const [to, setTo] = useState<string>(fmt(today));
-  const [branchId, setBranchId] = useState<string>("any");
-  const [category, setCategory] = useState<string>("any");
-  const [limit, setLimit] = useState<string>("50");
+  // Lazy-initialize each filter from localStorage so a returning admin
+  // sees their last-used window/scope with no flash of defaults. Values
+  // are validated on read so a tampered/legacy entry falls back cleanly.
+  const [from, setFrom] = useState<string>(() => readLS(LS_FROM_KEY) ?? defaultFrom());
+  const [to, setTo] = useState<string>(() => readLS(LS_TO_KEY) ?? defaultTo());
+  const [branchId, setBranchId] = useState<string>(() => {
+    const raw = readLS(LS_BRANCH_KEY);
+    if (!raw || raw === "any") return "any";
+    // Numeric branch id only; if the branch no longer exists the server
+    // simply returns no rows, same UX as picking a stale branch.
+    return /^\d+$/.test(raw) ? raw : "any";
+  });
+  const [category, setCategory] = useState<string>(() => {
+    const raw = readLS(LS_CATEGORY_KEY);
+    return raw && (BUILTIN_CATEGORIES as readonly string[]).includes(raw) ? raw : "any";
+  });
+  const [limit, setLimit] = useState<string>(() => {
+    const raw = readLS(LS_LIMIT_KEY);
+    const n = raw == null ? NaN : Number(raw);
+    return Number.isFinite(n) && n > 0 ? raw! : DEFAULT_LIMIT;
+  });
   const [showRawPlan, setShowRawPlan] = useState(false);
+
+  // Write-through each filter to localStorage on change. Defaults are
+  // stored as null (removeItem) so cleared state doesn't pin a stale value.
+  useEffect(() => { writeLS(LS_FROM_KEY, from); }, [from]);
+  useEffect(() => { writeLS(LS_TO_KEY, to); }, [to]);
+  useEffect(() => { writeLS(LS_BRANCH_KEY, branchId === "any" ? null : branchId); }, [branchId]);
+  useEffect(() => { writeLS(LS_CATEGORY_KEY, category === "any" ? null : category); }, [category]);
+  useEffect(() => { writeLS(LS_LIMIT_KEY, limit === DEFAULT_LIMIT ? null : limit); }, [limit]);
+
+  const resetFilters = () => {
+    setFrom(defaultFrom());
+    setTo(defaultTo());
+    setBranchId("any");
+    setCategory("any");
+    setLimit(DEFAULT_LIMIT);
+  };
 
   const explain = useMutation<ExplainResponse, Error, void>({
     mutationFn: () => {
@@ -258,6 +320,13 @@ export default function BillsExplain() {
             >
               <Play className="h-4 w-4 mr-1" />
               {explain.isPending ? "Running…" : "Run plan"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={resetFilters}
+              data-testid="button-reset-filters"
+            >
+              Reset filters
             </Button>
             {explain.isError ? (
               <span

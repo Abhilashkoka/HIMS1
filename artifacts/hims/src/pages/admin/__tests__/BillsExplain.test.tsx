@@ -253,3 +253,99 @@ describe("BillsExplain admin page", () => {
     expect(pinned.disabled).toBe(true);
   });
 });
+
+describe("BillsExplain filter persistence", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("persists From / To / Branch / Category / Row limit to localStorage on change", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("input-from")).toBeTruthy());
+
+    fireEvent.change(screen.getByTestId("input-from"), { target: { value: "2026-02-01" } });
+    fireEvent.change(screen.getByTestId("input-to"), { target: { value: "2026-02-28" } });
+    fireEvent.change(screen.getByTestId("input-limit"), { target: { value: "120" } });
+
+    await waitFor(() => {
+      expect(window.localStorage.getItem("hims.billsExplain.from")).toBe("2026-02-01");
+      expect(window.localStorage.getItem("hims.billsExplain.to")).toBe("2026-02-28");
+      expect(window.localStorage.getItem("hims.billsExplain.limit")).toBe("120");
+    });
+  });
+
+  it("rehydrates the persisted filters on next mount", async () => {
+    window.localStorage.setItem("hims.billsExplain.from", "2026-03-01");
+    window.localStorage.setItem("hims.billsExplain.to", "2026-03-15");
+    window.localStorage.setItem("hims.billsExplain.branch", "2");
+    window.localStorage.setItem("hims.billsExplain.category", "duplicate");
+    window.localStorage.setItem("hims.billsExplain.limit", "90");
+
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("input-from")).toBeTruthy());
+
+    expect((screen.getByTestId("input-from") as HTMLInputElement).value).toBe("2026-03-01");
+    expect((screen.getByTestId("input-to") as HTMLInputElement).value).toBe("2026-03-15");
+    expect((screen.getByTestId("input-limit") as HTMLInputElement).value).toBe("90");
+
+    // The persisted branch + category flow through to the explain request.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("button-run-explain"));
+    await waitFor(() => expect(lastExplainUrl).toContain("from=2026-03-01"));
+    expect(lastExplainUrl).toContain("branchId=2");
+    expect(lastExplainUrl).toContain("category=duplicate");
+  });
+
+  it("ignores tampered/legacy persisted values and falls back to defaults", async () => {
+    window.localStorage.setItem("hims.billsExplain.branch", "not-a-number");
+    window.localStorage.setItem("hims.billsExplain.category", "bogus");
+    window.localStorage.setItem("hims.billsExplain.limit", "-5");
+
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("input-limit")).toBeTruthy());
+
+    expect((screen.getByTestId("input-limit") as HTMLInputElement).value).toBe("50");
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("button-run-explain"));
+    await waitFor(() => expect(lastExplainUrl).toContain("/public-api/bills/explain"));
+    expect(lastExplainUrl).not.toContain("branchId=");
+    expect(lastExplainUrl).not.toContain("category=");
+    expect(lastExplainUrl).toContain("limit=50");
+  });
+
+  it("Reset filters restores the 30-day defaults and clears persistence", async () => {
+    window.localStorage.setItem("hims.billsExplain.from", "2026-03-01");
+    window.localStorage.setItem("hims.billsExplain.to", "2026-03-15");
+    window.localStorage.setItem("hims.billsExplain.branch", "2");
+    window.localStorage.setItem("hims.billsExplain.category", "duplicate");
+    window.localStorage.setItem("hims.billsExplain.limit", "90");
+
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("button-reset-filters")).toBeTruthy());
+
+    await user.click(screen.getByTestId("button-reset-filters"));
+
+    await waitFor(() => {
+      expect((screen.getByTestId("input-limit") as HTMLInputElement).value).toBe("50");
+    });
+
+    // Defaults are stored as null (removeItem), not the literal default.
+    await waitFor(() => {
+      expect(window.localStorage.getItem("hims.billsExplain.branch")).toBeNull();
+      expect(window.localStorage.getItem("hims.billsExplain.category")).toBeNull();
+      expect(window.localStorage.getItem("hims.billsExplain.limit")).toBeNull();
+    });
+
+    // From/To snap back to the rolling 30-day window (today and 30 days ago).
+    const expectedTo = new Date().toISOString().slice(0, 10);
+    const expectedFrom = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    expect((screen.getByTestId("input-to") as HTMLInputElement).value).toBe(expectedTo);
+    expect((screen.getByTestId("input-from") as HTMLInputElement).value).toBe(expectedFrom);
+  });
+});
