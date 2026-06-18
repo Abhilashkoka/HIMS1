@@ -68,6 +68,7 @@ const DELIVERY_DETAIL = {
   requestBody: REQUEST_BODY,
   replayable: true,
   signedAtTs: 1714471200,
+  requestBodyBytes: REQUEST_BODY.length,
 };
 
 function makeFetchMock(detail: typeof DELIVERY_DETAIL | null = DELIVERY_DETAIL) {
@@ -382,6 +383,122 @@ describe("WebhookSubscriptionDetail — copy payload/response", () => {
     const notice = await screen.findByTestId("text-original-bytes-unavailable-10");
     expect(notice.textContent).toMatch(/exceeded the configured cap/i);
     expect(screen.queryByTestId("button-copy-as-curl-10")).toBeNull();
+  });
+
+  it("shows the signing timestamp (UTC + epoch) and payload size in the metadata strip", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-7"));
+
+    const signedAt = await screen.findByTestId("text-signed-at-7");
+    // UTC ISO rendering of t=1714471200
+    expect(signedAt.textContent).toContain("2024-04-30T10:00:00.000Z");
+    // Raw epoch seconds alongside it
+    expect(signedAt.textContent).toContain("t=1714471200");
+
+    const size = screen.getByTestId("text-payload-size-7");
+    // 23-byte body renders as "23 B"
+    expect(size.textContent).toBe(`${REQUEST_BODY.length} B`);
+  });
+
+  it("renders 'Not recorded' / 'Not stored' when the signing ts and body are absent", async () => {
+    const BARE_DETAIL = {
+      ...DELIVERY_DETAIL,
+      row: { ...DELIVERY_DETAIL.row, id: 13, request_body: null },
+      requestBody: "",
+      replayable: false,
+      signedAtTs: null,
+      requestBodyBytes: null,
+    };
+    const BARE_ROW = { ...DELIVERY_ROW, id: 13 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(BARE_DETAIL), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [BARE_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-13"));
+
+    expect((await screen.findByTestId("text-signed-at-13")).textContent).toMatch(/not recorded/i);
+    expect(screen.getByTestId("text-payload-size-13").textContent).toMatch(/not stored/i);
+  });
+
+  it("flags an over-cap payload size in the metadata strip", async () => {
+    const OVER_DETAIL = {
+      ...DELIVERY_DETAIL,
+      row: { ...DELIVERY_DETAIL.row, id: 14, request_body: null },
+      requestBody: "",
+      replayable: false,
+      requestBodyTooLarge: true,
+      requestBodyBytes: 90_000,
+      signedAtTs: null,
+    };
+    const OVER_ROW = { ...DELIVERY_ROW, id: 14 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(OVER_DETAIL), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [OVER_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-14"));
+
+    const size = await screen.findByTestId("text-payload-size-14");
+    expect(size.textContent).toMatch(/exceeded cap/i);
+    expect(size.textContent).toMatch(/87\.9 KB|87 KB|88 KB/);
+  });
+
+  it("prepends signed-at and payload-size comments to the copy-curl and copy-headers output", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-7"));
+
+    fireEvent.click(await screen.findByTestId("button-copy-as-curl-7"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const curl = writeText.mock.calls[0][0] as string;
+    expect(curl).toContain("# Signed at: 2024-04-30T10:00:00.000Z (t=1714471200)");
+    expect(curl).toContain(`# Payload size: ${REQUEST_BODY.length} B`);
+    expect(curl).toContain("curl -X POST 'https://partner.example/webhook'");
+
+    fireEvent.click(screen.getByTestId("button-copy-request-headers-7"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    const headers = writeText.mock.calls[1][0] as string;
+    expect(headers).toContain("# Signed at: 2024-04-30T10:00:00.000Z (t=1714471200)");
+    expect(headers).toContain(`# Payload size: ${REQUEST_BODY.length} B`);
+    expect(headers).toContain("content-type: application/json");
   });
 
   it("disables the response Copy button when no response body was captured", async () => {

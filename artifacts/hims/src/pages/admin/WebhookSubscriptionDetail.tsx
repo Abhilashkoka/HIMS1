@@ -109,6 +109,62 @@ function tooLargeHeadersNote(
   return `Body too large to replay${suffix} — outbound body exceeded the configured cap and wasn't stored. These headers are a fresh sample.`;
 }
 
+// UTF-8 byte length of a string, used to report the size of the
+// stored outbound body when the server didn't record a byte count
+// (legacy rows). Falls back to char length if TextEncoder is absent.
+function utf8ByteLength(s: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    try { return new TextEncoder().encode(s).length; } catch { /* fall through */ }
+  }
+  return s.length;
+}
+
+// Human-readable label for the "Payload size" metadata row in the
+// delivery drawer. Prefers the server-recorded captured-at-write-time
+// byte count (`requestBodyBytes`); calls out the over-cap case; falls
+// back to measuring the (possibly redacted) stored body; and reports
+// "Not stored" when neither a byte count nor a body is available.
+function payloadSizeLabel(data: {
+  requestBodyBytes?: number | null;
+  requestBodyTooLarge?: boolean;
+  requestBody?: string | null;
+}): string {
+  if (data.requestBodyTooLarge) {
+    const size = typeof data.requestBodyBytes === "number" && data.requestBodyBytes > 0
+      ? formatBytes(data.requestBodyBytes)
+      : null;
+    return size ? `Exceeded cap (${size})` : "Exceeded cap (not stored)";
+  }
+  if (typeof data.requestBodyBytes === "number") {
+    return formatBytes(data.requestBodyBytes);
+  }
+  if (data.requestBody && data.requestBody.length > 0) {
+    return `${formatBytes(utf8ByteLength(data.requestBody))} (approx)`;
+  }
+  return "Not stored";
+}
+
+// UTC ISO-8601 rendering of the epoch-second signing timestamp used as
+// the `t=` component of the webhook signature. Null when the row never
+// recorded one.
+function signedAtUtc(signedAtTs: number | null | undefined): string | null {
+  if (signedAtTs == null || !Number.isFinite(signedAtTs)) return null;
+  try { return new Date(signedAtTs * 1000).toISOString(); } catch { return null; }
+}
+
+// Shell-comment prefix lines carrying the signing timestamp and
+// payload size, prepended to the copy-headers / copy-curl output so an
+// admin pasting either into a partner-debugging session keeps the two
+// numbers they're most often asked about. `#` is a valid comment in a
+// shell, so the curl command still runs verbatim.
+function metadataCommentLines(signedAtTs: number | null | undefined, sizeLabel: string): string[] {
+  const lines: string[] = [];
+  const utc = signedAtUtc(signedAtTs);
+  if (utc != null) lines.push(`# Signed at: ${utc} (t=${signedAtTs})`);
+  if (sizeLabel) lines.push(`# Payload size: ${sizeLabel}`);
+  return lines;
+}
+
 function formatJson(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "string") {
@@ -977,8 +1033,39 @@ export default function WebhookSubscriptionDetail() {
                       .map(([k, v]) => `${k}: ${v}`)
                       .join("\n")
                   : "";
+                const sizeLabel = payloadSizeLabel(data);
+                const signedAtIso = signedAtUtc(data.signedAtTs);
+                const metaComments = metadataCommentLines(data.signedAtTs, sizeLabel);
                 return (
                 <>
+                  <div
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-md border bg-muted/30 p-3 text-xs"
+                    data-testid={`metadata-strip-${previewFor.id}`}
+                  >
+                    <div>
+                      <div className="text-xs uppercase text-muted-foreground">Signed at</div>
+                      {signedAtIso != null ? (
+                        <div data-testid={`text-signed-at-${previewFor.id}`}>
+                          <span className="font-mono break-all">{signedAtIso}</span>
+                          <span className="text-muted-foreground"> · t={data.signedAtTs}</span>
+                          {data.signedAtTsBackfilled ? (
+                            <span className="text-muted-foreground"> (reconstructed)</span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="text-muted-foreground" data-testid={`text-signed-at-${previewFor.id}`}>
+                          Not recorded
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-xs uppercase text-muted-foreground">Payload size</div>
+                      <div className="font-mono" data-testid={`text-payload-size-${previewFor.id}`}>
+                        {sizeLabel}
+                      </div>
+                    </div>
+                  </div>
+
                   <div>
                     <div className="flex items-center justify-between mb-2 gap-2">
                       <div className="text-xs uppercase text-muted-foreground">
@@ -1016,7 +1103,10 @@ export default function WebhookSubscriptionDetail() {
                         size="sm"
                         variant="outline"
                         className="h-7 px-2 text-xs"
-                        onClick={() => copyBlock("Request headers", headersText)}
+                        onClick={() => copyBlock(
+                          "Request headers",
+                          metaComments.length ? [...metaComments, headersText].join("\n") : headersText,
+                        )}
                         disabled={!headersText}
                         data-testid={`button-copy-request-headers-${previewFor.id}`}
                       >
@@ -1054,7 +1144,10 @@ export default function WebhookSubscriptionDetail() {
                             className="h-7 px-2 text-xs"
                             onClick={() => copyBlock(
                               "curl command",
-                              buildCurlCommand(sub.url, data.requestHeaders, data.requestBody),
+                              [
+                                ...metaComments,
+                                buildCurlCommand(sub.url, data.requestHeaders, data.requestBody),
+                              ].join("\n"),
                             )}
                             data-testid={`button-copy-as-curl-${previewFor.id}`}
                             title="Copy a curl command that reproduces the original request byte-for-byte"
