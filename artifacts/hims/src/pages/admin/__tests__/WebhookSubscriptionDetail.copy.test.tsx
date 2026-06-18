@@ -236,6 +236,79 @@ describe("WebhookSubscriptionDetail — copy payload/response", () => {
     });
   });
 
+  it("copies a curl command from the latest attempt's as-sent headers when one exists", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const LATEST_BODY = '{"hello":"world","n":2}';
+    const WITH_ATTEMPT = {
+      ...DELIVERY_DETAIL,
+      latestAttempt: {
+        request_headers: {
+          "content-type": "application/json",
+          "x-signature": "t=1714999999,v1=fresh",
+        },
+        request_body: LATEST_BODY,
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(WITH_ATTEMPT), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [DELIVERY_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-7"));
+
+    // Both curl buttons are present
+    expect(await screen.findByTestId("button-copy-as-curl-7")).toBeInTheDocument();
+    const latestBtn = await screen.findByTestId("button-copy-as-curl-latest-attempt-7");
+    fireEvent.click(latestBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const written = writeText.mock.calls[0][0] as string;
+    expect(written).toContain("curl -X POST 'https://partner.example/webhook'");
+    // Uses the re-signed signature from the latest attempt, not the original
+    expect(written).toContain("-H 'x-signature: t=1714999999,v1=fresh'");
+    expect(written).not.toContain("-H 'x-signature: abc'");
+    // Sends the latest attempt's body bytes
+    expect(written).toContain(`--data-binary '${LATEST_BODY}'`);
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "curl command copied to clipboard" }),
+      );
+    });
+  });
+
+  it("hides the latest-attempt curl button when no attempt row exists", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-7"));
+
+    // Original curl button is present, latest-attempt one is not
+    expect(await screen.findByTestId("button-copy-as-curl-7")).toBeInTheDocument();
+    expect(screen.queryByTestId("button-copy-as-curl-latest-attempt-7")).toBeNull();
+  });
+
   it("shows a clear notice and hides curl/body affordances for legacy non-replayable rows", async () => {
     const LEGACY_DETAIL = {
       ...DELIVERY_DETAIL,

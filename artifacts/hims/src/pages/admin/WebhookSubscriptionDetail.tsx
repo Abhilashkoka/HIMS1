@@ -67,6 +67,16 @@ interface DeliveryDetail {
   // the original ones; only the `t=` component of the signature is
   // best-effort.
   signedAtTsBackfilled?: boolean;
+  // Most recent per-attempt audit row, when one exists (null for
+  // legacy deliveries with no recorded attempts). Carries the EXACT
+  // headers + body sent on the latest manual replay/retry — which may
+  // differ from the original signed bytes above when the attempt was
+  // re-signed at a fresh timestamp. The drawer uses this to offer a
+  // second "Copy as curl (latest attempt)" affordance.
+  latestAttempt?: {
+    request_headers: Record<string, string>;
+    request_body: string | null;
+  } | null;
 }
 
 // 1024-based human byte formatter; mirrors the helper used on the
@@ -1150,10 +1160,31 @@ export default function WebhookSubscriptionDetail() {
                               ].join("\n"),
                             )}
                             data-testid={`button-copy-as-curl-${previewFor.id}`}
-                            title="Copy a curl command that reproduces the original request byte-for-byte"
+                            title="Copy a curl command that reproduces the original signed request byte-for-byte"
                           >
                             <Terminal className="h-3 w-3 mr-1" />
                             Copy as curl
+                          </Button>
+                        ) : null}
+                        {data.latestAttempt &&
+                        Object.keys(data.latestAttempt.request_headers).length > 0 ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => copyBlock(
+                              "curl command",
+                              buildCurlCommand(
+                                sub.url,
+                                data.latestAttempt!.request_headers,
+                                data.latestAttempt!.request_body ?? "",
+                              ),
+                            )}
+                            data-testid={`button-copy-as-curl-latest-attempt-${previewFor.id}`}
+                            title="Copy a curl command using the headers actually sent on the most recent replay attempt (re-signed at a fresh timestamp), not the original signed bytes"
+                          >
+                            <Terminal className="h-3 w-3 mr-1" />
+                            Copy as curl (latest attempt)
                           </Button>
                         ) : null}
                         <Button
