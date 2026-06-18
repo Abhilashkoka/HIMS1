@@ -6,10 +6,15 @@
   "scripts": {
     "hello": "tsx ./src/hello.ts",
     "payments-sandbox-probe": "tsx ./src/payments-sandbox-probe.ts",
+    "backfill-webhook-payload-sizes": "tsx ./src/backfill-webhook-payload-sizes.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "pg": "^8.20.0"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/pg": "^8.18.0",
     "tsx": "catalog:"
   }
 }
