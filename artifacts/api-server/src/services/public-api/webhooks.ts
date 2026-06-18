@@ -3201,6 +3201,7 @@ export interface DeliveryAuditRow {
   previous_attempts: number | null;
   actor_user_id: number | null;
   actor_name: string | null;
+  actor_email: string | null;
   response_code: number | null;
   error: string | null;
   created_at: string;
@@ -3220,6 +3221,7 @@ export async function listDeliveryAudit(
     SELECT a.id, a.action, a.previous_status, a.previous_attempts,
            a.actor_user_id,
            COALESCE(u.full_name, u.username) AS actor_name,
+           u.email AS actor_email,
            a.response_code, a.error, a.created_at
     FROM webhook_delivery_audit a
     LEFT JOIN auth_users u ON u.id = a.actor_user_id

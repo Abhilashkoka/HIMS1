@@ -392,6 +392,7 @@ interface DeliveryAuditRow {
   previous_attempts: number | null;
   actor_user_id: number | null;
   actor_name: string | null;
+  actor_email: string | null;
   response_code: number | null;
   error: string | null;
   created_at: string;
@@ -22765,6 +22766,90 @@ export default function WebhookSubscriptions() {
                         </pre>
                       </div>
                     </details>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Manual retry history</Label>
+                {(() => {
+                  const retryRows = (auditQuery.data?.rows ?? []).filter(
+                    (a) => a.action === "manual_retry",
+                  );
+                  if (auditQuery.isLoading) {
+                    return (
+                      <p className="text-xs text-muted-foreground mt-1" data-testid="text-manual-retry-loading">
+                        Loading history...
+                      </p>
+                    );
+                  }
+                  if (auditQuery.error) {
+                    return (
+                      <p className="text-xs text-destructive mt-1" data-testid="text-manual-retry-error">
+                        {(auditQuery.error as Error).message}
+                      </p>
+                    );
+                  }
+                  if (retryRows.length === 0) {
+                    return (
+                      <p className="text-xs text-muted-foreground mt-1" data-testid="text-manual-retry-empty">
+                        No manual retries yet.
+                      </p>
+                    );
+                  }
+                  return (
+                    <ul className="mt-1 space-y-2" data-testid="list-manual-retry">
+                      {retryRows.map((a) => {
+                        const actor =
+                          a.actor_name ??
+                          (a.actor_user_id != null ? `User #${a.actor_user_id}` : "system");
+                        return (
+                          <li
+                            key={a.id}
+                            className="rounded-md border bg-muted/30 p-2 text-xs"
+                            data-testid={`row-manual-retry-${a.id}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <Badge variant="outline" className="text-[10px]">
+                                Retry
+                              </Badge>
+                              <span className="text-[10px] text-muted-foreground tabular-nums">
+                                {new Date(a.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-muted-foreground">
+                              by{" "}
+                              <span
+                                className="font-medium text-foreground"
+                                data-testid={`text-manual-retry-actor-${a.id}`}
+                              >
+                                {actor}
+                              </span>
+                              {a.actor_email ? (
+                                <>
+                                  {" "}
+                                  <span className="text-[11px]">&lt;{a.actor_email}&gt;</span>
+                                </>
+                              ) : null}
+                              {a.previous_status ? (
+                                <>
+                                  {" "}
+                                  · retried from{" "}
+                                  <span className="font-mono">{a.previous_status}</span>
+                                </>
+                              ) : null}
+                              {a.previous_attempts != null ? (
+                                <>
+                                  {" "}
+                                  after <span className="font-mono">{a.previous_attempts}</span>{" "}
+                                  attempt{a.previous_attempts === 1 ? "" : "s"}
+                                </>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   );
                 })()}
               </div>
