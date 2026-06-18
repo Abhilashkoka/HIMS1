@@ -20,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Activity, ChevronLeft, Database, Play, AlertTriangle, CheckCircle2, XCircle, Clock, Layers } from "lucide-react";
+import { Activity, ChevronLeft, Database, Play, AlertTriangle, CheckCircle2, XCircle, Clock, Layers, Pin, PinOff, ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -113,6 +113,231 @@ function formatMs(ms: number | null): string {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
+// Renders the delta between a current timing value and a pinned baseline.
+// Lower is better for query timings, so a decrease is shown green and an
+// increase red. Returns null when either side is missing so we don't imply
+// a comparison we can't actually make.
+function TimeDelta({
+  valueMs,
+  baselineMs,
+  testId,
+}: {
+  valueMs: number | null;
+  baselineMs: number | null;
+  testId?: string;
+}) {
+  if (
+    valueMs == null ||
+    baselineMs == null ||
+    !Number.isFinite(valueMs) ||
+    !Number.isFinite(baselineMs)
+  ) {
+    return null;
+  }
+  const delta = valueMs - baselineMs;
+  if (Math.abs(delta) < 1e-9) {
+    return (
+      <span
+        className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground"
+        data-testid={testId}
+      >
+        <Minus className="h-3 w-3" /> no change
+      </span>
+    );
+  }
+  const faster = delta < 0;
+  const pct = baselineMs > 0 ? (Math.abs(delta) / baselineMs) * 100 : null;
+  return (
+    <span
+      className={`mt-1 inline-flex items-center gap-1 text-xs font-medium ${
+        faster
+          ? "text-emerald-600 dark:text-emerald-400"
+          : "text-destructive"
+      }`}
+      data-testid={testId}
+    >
+      {faster ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />}
+      {faster ? "−" : "+"}
+      {formatMs(Math.abs(delta))}
+      {pct != null ? ` (${faster ? "−" : "+"}${pct.toFixed(0)}%)` : ""}
+      {" vs pinned"}
+    </span>
+  );
+}
+
+// Renders the body of a single plan (badge, stat grid, indexes, raw JSON).
+// When `baseline` is provided, the planning/execution stats show a delta vs
+// the baseline and indexes-used are diff-highlighted: indexes that are new
+// relative to the baseline are emerald, indexes that disappeared are shown
+// struck-through. Passing `baseline` for the pinned column (with the current
+// plan as baseline) lets it flag removed indexes too.
+function PlanBody({
+  result,
+  baseline,
+  showDeltas,
+  testIdPrefix,
+}: {
+  result: ExplainResponse;
+  baseline: ExplainSummary | null;
+  showDeltas: boolean;
+  testIdPrefix: string;
+}) {
+  const [showRawPlan, setShowRawPlan] = useState(false);
+  const summary = result.summary;
+  const baselineIndexes = baseline?.indexesUsed ?? [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2">
+        {summary.usesBillsDateRangeIndex ? (
+          <Badge
+            className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
+            data-testid={`${testIdPrefix}-badge-uses-date-range-index`}
+          >
+            <CheckCircle2 className="h-3 w-3" /> Uses bills date-range index
+          </Badge>
+        ) : (
+          <Badge
+            variant="destructive"
+            className="inline-flex items-center gap-1"
+            data-testid={`${testIdPrefix}-badge-uses-date-range-index`}
+          >
+            <XCircle className="h-3 w-3" /> Date-range index NOT used
+          </Badge>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="rounded-md border p-3" data-testid={`${testIdPrefix}-stat-top-node`}>
+          <div className="text-xs text-muted-foreground flex items-center gap-1">
+            <Layers className="h-3 w-3" /> Top node type
+          </div>
+          <div className="text-lg font-semibold mt-1">{summary.topNodeType ?? "—"}</div>
+        </div>
+        <div className="rounded-md border p-3" data-testid={`${testIdPrefix}-stat-planning-time`}>
+          <div className="text-xs text-muted-foreground flex items-center gap-1">
+            <Clock className="h-3 w-3" /> Planning time
+          </div>
+          <div className="text-lg font-semibold mt-1">{formatMs(summary.planningTimeMs)}</div>
+          {showDeltas ? (
+            <TimeDelta
+              valueMs={summary.planningTimeMs}
+              baselineMs={baseline?.planningTimeMs ?? null}
+              testId={`${testIdPrefix}-delta-planning-time`}
+            />
+          ) : null}
+        </div>
+        <div className="rounded-md border p-3" data-testid={`${testIdPrefix}-stat-execution-time`}>
+          <div className="text-xs text-muted-foreground flex items-center gap-1">
+            <Clock className="h-3 w-3" /> Execution time
+          </div>
+          <div className="text-lg font-semibold mt-1">{formatMs(summary.executionTimeMs)}</div>
+          {showDeltas ? (
+            <TimeDelta
+              valueMs={summary.executionTimeMs}
+              baselineMs={baseline?.executionTimeMs ?? null}
+              testId={`${testIdPrefix}-delta-execution-time`}
+            />
+          ) : null}
+        </div>
+        <div className="rounded-md border p-3" data-testid={`${testIdPrefix}-stat-total-rows`}>
+          <div className="text-xs text-muted-foreground">Top-node rows</div>
+          <div className="text-lg font-semibold mt-1">
+            {summary.totalRows == null ? "—" : summary.totalRows.toLocaleString()}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs text-muted-foreground mb-1">Indexes used</div>
+        {summary.indexesUsed.length === 0 ? (
+          <div className="text-sm text-muted-foreground" data-testid={`${testIdPrefix}-text-no-indexes`}>
+            None — the planner did not pick up any index for this query.
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5" data-testid={`${testIdPrefix}-list-indexes`}>
+            {summary.indexesUsed.map((name) => {
+              const isNew = baseline != null && !baselineIndexes.includes(name);
+              return (
+                <Badge
+                  key={name}
+                  variant="secondary"
+                  className={`font-mono text-xs ${
+                    isNew
+                      ? "bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800"
+                      : ""
+                  }`}
+                  data-testid={`${testIdPrefix}-chip-index-${name}`}
+                >
+                  {name}
+                  {isNew ? <span className="ml-1">＋</span> : null}
+                </Badge>
+              );
+            })}
+          </div>
+        )}
+        {/* Indexes present in the baseline but missing here (dropped). */}
+        {baseline != null
+          ? (() => {
+              const removed = baselineIndexes.filter(
+                (name) => !summary.indexesUsed.includes(name),
+              );
+              if (removed.length === 0) return null;
+              return (
+                <div
+                  className="flex flex-wrap gap-1.5 mt-1.5"
+                  data-testid={`${testIdPrefix}-list-removed-indexes`}
+                >
+                  {removed.map((name) => (
+                    <Badge
+                      key={name}
+                      variant="outline"
+                      className="font-mono text-xs line-through text-muted-foreground"
+                      data-testid={`${testIdPrefix}-chip-removed-index-${name}`}
+                    >
+                      {name}
+                      <span className="ml-1 no-underline">−</span>
+                    </Badge>
+                  ))}
+                </div>
+              );
+            })()
+          : null}
+      </div>
+
+      <div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setShowRawPlan((v) => !v)}
+          data-testid={`${testIdPrefix}-button-toggle-raw-plan`}
+          aria-expanded={showRawPlan}
+        >
+          {showRawPlan ? "Hide raw plan JSON" : "Show raw plan JSON"}
+        </Button>
+        {showRawPlan ? (
+          <pre
+            className="mt-2 p-3 rounded-md border bg-muted text-xs overflow-x-auto max-h-[480px]"
+            data-testid={`${testIdPrefix}-pre-raw-plan`}
+          >
+            {JSON.stringify(result.plan, null, 2)}
+          </pre>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function PlanScopeDescription({ result }: { result: ExplainResponse }) {
+  return (
+    <>
+      org #{result.orgId}
+      {result.branchId != null ? <> · branch #{result.branchId}</> : <> · all branches</>}
+      {" "}· limit {result.filters.limit}
+    </>
+  );
+}
+
 export default function BillsExplain() {
   const { user, hasRole } = useAuth();
 
@@ -159,7 +384,11 @@ export default function BillsExplain() {
     const n = raw == null ? NaN : Number(raw);
     return Number.isFinite(n) && n > 0 ? raw! : DEFAULT_LIMIT;
   });
-  const [showRawPlan, setShowRawPlan] = useState(false);
+  // Snapshot of a previously-run plan, kept client-side so admins can A/B
+  // compare it against the next plan they run (e.g. before/after an index
+  // migration, or one branch vs another). The per-column raw-plan toggle now
+  // lives inside PlanBody, so there is no top-level showRawPlan state here.
+  const [pinned, setPinned] = useState<ExplainResponse | null>(null);
 
   // Write-through each filter to localStorage on change. Defaults are
   // stored as null (removeItem) so cleared state doesn't pin a stale value.
@@ -340,108 +569,82 @@ export default function BillsExplain() {
         </CardContent>
       </Card>
 
-      {summary ? (
-        <Card data-testid="card-explain-summary">
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Database className="h-4 w-4" /> Plan summary
-            </CardTitle>
-            <CardDescription>
-              org #{result?.orgId}
-              {result?.branchId != null ? <> · branch #{result.branchId}</> : <> · all branches</>}
-              {" "}· limit {result?.filters.limit}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              {summary.usesBillsDateRangeIndex ? (
-                <Badge
-                  className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
-                  data-testid="badge-uses-date-range-index"
-                >
-                  <CheckCircle2 className="h-3 w-3" /> Uses bills date-range index
-                </Badge>
-              ) : (
-                <Badge
-                  variant="destructive"
-                  className="inline-flex items-center gap-1"
-                  data-testid="badge-uses-date-range-index"
-                >
-                  <XCircle className="h-3 w-3" /> Date-range index NOT used
-                </Badge>
-              )}
-            </div>
+      {result && summary ? (
+        <div
+          className={
+            pinned
+              ? "grid grid-cols-1 lg:grid-cols-2 gap-4 items-start max-w-none"
+              : ""
+          }
+        >
+          {pinned ? (
+            <Card data-testid="card-pinned-summary" className="border-primary/40">
+              <CardHeader>
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Pin className="h-4 w-4 text-primary" /> Pinned plan
+                    </CardTitle>
+                    <CardDescription>
+                      <PlanScopeDescription result={pinned} />
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPinned(null)}
+                    data-testid="button-clear-pinned"
+                  >
+                    <PinOff className="h-4 w-4 mr-1" /> Clear pinned plan
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {/* Baseline column. Pass the current summary so we can flag
+                    indexes the current plan dropped relative to this one. */}
+                <PlanBody
+                  result={pinned}
+                  baseline={summary}
+                  showDeltas={false}
+                  testIdPrefix="pinned"
+                />
+              </CardContent>
+            </Card>
+          ) : null}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-md border p-3" data-testid="stat-top-node">
-                <div className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Layers className="h-3 w-3" /> Top node type
+          <Card data-testid="card-explain-summary">
+            <CardHeader>
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Database className="h-4 w-4" />{" "}
+                    {pinned ? "Current plan" : "Plan summary"}
+                  </CardTitle>
+                  <CardDescription>
+                    <PlanScopeDescription result={result} />
+                  </CardDescription>
                 </div>
-                <div className="text-lg font-semibold mt-1">{summary.topNodeType ?? "—"}</div>
-              </div>
-              <div className="rounded-md border p-3" data-testid="stat-planning-time">
-                <div className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Clock className="h-3 w-3" /> Planning time
-                </div>
-                <div className="text-lg font-semibold mt-1">{formatMs(summary.planningTimeMs)}</div>
-              </div>
-              <div className="rounded-md border p-3" data-testid="stat-execution-time">
-                <div className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Clock className="h-3 w-3" /> Execution time
-                </div>
-                <div className="text-lg font-semibold mt-1">{formatMs(summary.executionTimeMs)}</div>
-              </div>
-              <div className="rounded-md border p-3" data-testid="stat-total-rows">
-                <div className="text-xs text-muted-foreground">Top-node rows</div>
-                <div className="text-lg font-semibold mt-1">
-                  {summary.totalRows == null ? "—" : summary.totalRows.toLocaleString()}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-muted-foreground mb-1">Indexes used</div>
-              {summary.indexesUsed.length === 0 ? (
-                <div className="text-sm text-muted-foreground" data-testid="text-no-indexes">
-                  None — the planner did not pick up any index for this query.
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-1.5" data-testid="list-indexes">
-                  {summary.indexesUsed.map((name) => (
-                    <Badge
-                      key={name}
-                      variant="secondary"
-                      className="font-mono text-xs"
-                      data-testid={`chip-index-${name}`}
-                    >
-                      {name}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowRawPlan((v) => !v)}
-                data-testid="button-toggle-raw-plan"
-                aria-expanded={showRawPlan}
-              >
-                {showRawPlan ? "Hide raw plan JSON" : "Show raw plan JSON"}
-              </Button>
-              {showRawPlan ? (
-                <pre
-                  className="mt-2 p-3 rounded-md border bg-muted text-xs overflow-x-auto max-h-[480px]"
-                  data-testid="pre-raw-plan"
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPinned(result)}
+                  data-testid="button-pin-plan"
                 >
-                  {JSON.stringify(result?.plan, null, 2)}
-                </pre>
-              ) : null}
-            </div>
-          </CardContent>
-        </Card>
+                  <Pin className="h-4 w-4 mr-1" />
+                  {pinned ? "Pin this plan" : "Pin plan"}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <PlanBody
+                result={result}
+                baseline={pinned?.summary ?? null}
+                showDeltas={!!pinned}
+                testIdPrefix="current"
+              />
+            </CardContent>
+          </Card>
+        </div>
       ) : null}
     </div>
   );
