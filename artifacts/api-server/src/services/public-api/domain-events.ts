@@ -241,6 +241,8 @@ export function emitBillingRefunded(opts: {
   };
   reversalReceiptNumber?: string | null;
   reason?: string | null;
+  cancelledByName?: string | null;
+  cancelledByRole?: string | null;
   amountPaidAfter: string | number;
   balanceDueAfter: string | number;
   paymentStatusAfter: string;
@@ -283,6 +285,8 @@ export function emitBillingRefunded(opts: {
       balanceDue: String(opts.balanceDueAfter),
       paymentStatus: opts.paymentStatusAfter,
       reason: opts.reason ?? null,
+      cancelledByName: opts.cancelledByName ?? null,
+      cancelledByRole: opts.cancelledByRole ?? null,
       refundedAt: opts.refundedAt
         ? new Date(opts.refundedAt).toISOString()
         : new Date().toISOString(),

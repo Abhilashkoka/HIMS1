@@ -1450,6 +1450,23 @@ router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,nu
     }
 
     if (postRefundBill) {
+      // Resolve canceller name/role so the refund webhook carries the same
+      // actor identity as the cancellation event family (task-810).
+      let cancelledByName: string | null = null;
+      let cancelledByRole: string | null = null;
+      try {
+        const u = await db.execute(sql`
+          SELECT full_name, role FROM auth_users WHERE id = ${req.user.userId} LIMIT 1
+        `);
+        const row = u.rows[0] as any;
+        if (row) {
+          cancelledByName = row.full_name ?? null;
+          cancelledByRole = row.role ?? null;
+        }
+      } catch (e: any) {
+        console.error("[billing.receipt-cancel] user lookup failed:", e?.message || e);
+      }
+
       emitBillingRefunded({
         orgId: Number(req.user?.orgId ?? postRefundBill.org_id ?? 0),
         bill: {
@@ -1469,6 +1486,8 @@ router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,nu
         },
         reversalReceiptNumber,
         reason,
+        cancelledByName,
+        cancelledByRole,
         amountPaidAfter: String(postRefundPaid),
         balanceDueAfter: String(postRefundBalance),
         paymentStatusAfter: postRefundStatus,

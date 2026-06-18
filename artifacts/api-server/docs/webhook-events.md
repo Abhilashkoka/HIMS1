@@ -340,6 +340,8 @@ receipt. Reversals of zero-amount receipts are skipped.
   "balanceDue": "1942.50",
   "paymentStatus": "pending",
   "reason": "Card chargeback",
+  "cancelledByName": "Dr Asha Rao",
+  "cancelledByRole": "billing_manager",
   "refundedAt": "2026-04-23T15:22:00.000Z"
 }
 ```
@@ -349,6 +351,14 @@ positive). `amountPaid`, `balanceDue` and `paymentStatus` reflect
 the bill state **after** the refund is applied. The `eventId` is
 `billing.refunded:<originalReceiptId>`, keyed off the original
 receipt so re-deliveries are idempotent.
+
+`cancelledByName` and `cancelledByRole` are the resolved display name
+and HIMS role (`billing_manager`, `org_admin`, etc.) of the user that
+reversed the payment via `POST /billing/engine/receipts/:id/cancel`, so
+partners reconciling a refund against the webhook don't have to translate
+the raw user id themselves. This mirrors the `cancelledByName` /
+`cancelledByRole` fields on `billing.cancelled`. Both fall back to `null`
+when the canceller's user record is missing.
 
 Mirroring the bill cancellation note above, the receipt read
 endpoints (`GET /billing/engine/receipts` and

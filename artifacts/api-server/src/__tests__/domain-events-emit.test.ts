@@ -394,6 +394,46 @@ describe("domain-event emits", () => {
     );
   });
 
+  it("emits billing.refunded with resolved canceller name and role", async () => {
+    emitBillingRefunded({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      originalReceipt: { id: 9912, amount: "200.00", payment_mode: "cash" } as any,
+      reason: "Card chargeback",
+      cancelledByName: "Dr Asha Rao",
+      cancelledByRole: "billing_manager",
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("billing.refunded");
+    expect(arg.payload.cancelledByName).toBe("Dr Asha Rao");
+    expect(arg.payload.cancelledByRole).toBe("billing_manager");
+    // PII guard: only the canceller's staff name should appear.
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|patientName/i,
+    );
+  });
+
+  it("billing.refunded defaults canceller name/role to null when not resolved", async () => {
+    emitBillingRefunded({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      originalReceipt: { id: 9912, amount: "200.00", payment_mode: "cash" } as any,
+      reason: "Card chargeback",
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload.cancelledByName).toBeNull();
+    expect(arg.payload.cancelledByRole).toBeNull();
+  });
+
   it("normalises negative receipt amounts into positive refund amount", async () => {
     emitBillingRefunded({
       orgId: 7,
