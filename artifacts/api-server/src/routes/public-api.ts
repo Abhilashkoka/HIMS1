@@ -5501,8 +5501,14 @@ router.post(
     const inputs: CancellationBulkRowInput[] = [];
     for (let i = dataStart; i < rows.length; i++) {
       const r = rows[i]!;
+      const phrase = r[phraseIdx] ?? "";
+      // Skip comment rows (phrase starts with `#`). The downloadable
+      // template ships its example rows commented out so admins can
+      // import it unedited without creating junk mappings, and it lets
+      // anyone annotate their spreadsheet without breaking the import.
+      if (phrase.trimStart().startsWith("#")) continue;
       inputs.push({
-        phrase: r[phraseIdx] ?? "",
+        phrase,
         category: r[categoryIdx] ?? "",
       });
     }

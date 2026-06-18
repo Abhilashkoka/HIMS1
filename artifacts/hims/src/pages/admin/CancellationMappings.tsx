@@ -48,6 +48,7 @@ import {
   Inbox,
   ArrowRight,
   ListChecks,
+  FileText,
 } from "lucide-react";
 import { Link } from "wouter";
 
@@ -942,6 +943,28 @@ export default function CancellationMappings() {
     { csv: string; summary: ImportSummary } | null
   >(null);
 
+  function downloadTemplateCsv() {
+    // Static client-side template so first-time admins can discover the
+    // expected CSV shape without first creating a mapping. The header row is
+    // required; the example rows are commented out (leading #) so they are
+    // skipped on import — admins delete the # and edit, or replace entirely.
+    const template = [
+      "phrase,category",
+      "# duplicate bill,duplicate",
+      "# patient asked to cancel,patient_request",
+      "# billed to wrong department,wrong_dept",
+    ].join("\n");
+    const blob = new Blob([template], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "cancellation-mappings-template.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   const exportCsv = useMutation({
     mutationFn: async () => {
       const r = await authFetch(`${API}/public-api/cancellation-mappings.csv`);
@@ -1139,6 +1162,15 @@ export default function CancellationMappings() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={downloadTemplateCsv}
+              data-testid="button-download-mappings-template"
+              title="Download a blank CSV with the header row and a few commented-out example rows to get started."
+            >
+              <FileText className="h-4 w-4 mr-1" />
+              Download template
+            </Button>
             <Button
               variant="outline"
               onClick={() => exportCsv.mutate()}
