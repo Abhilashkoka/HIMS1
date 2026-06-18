@@ -18,3 +18,4 @@
 - [WebhookSubscriptions test catch-all crashes](webhook-subscriptions-test-catchall-crashes.md) — deliveries-tab cards crash under the `{}` catch-all mock; add a dedicated mock branch per unmocked endpoint a render touches.
 - [WebhookSubscriptions test unmocked-card aborts](webhook-subscriptions-test-unmocked-cards.md) — cards reading data.X without optional chaining + catch-all {} mock crash render as uncaught async error, aborting the whole test file mid-run and masking later pre-existing failures.
 - [Global body parser pre-empts route limit](global-json-parser-route-limit.md) — global express.json(1mb) in app.ts 413s big bodies before route-level parsers run; exempt the path at the global mount.
+- [Webhook replay fail-closed](webhook-replay-fail-closed.md) — replaying a stored webhook must re-run the SAME HMAC verify over persisted raw bytes/headers; fail closed for legacy/rotated rows, never trust stored payload.

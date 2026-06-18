@@ -16,16 +16,95 @@ import {
   paymentRefundsTable,
   paymentTransactionsTable,
   paymentWebhookEventsTable,
+  paymentsGatewaySettingsTable,
   type PaymentGateway,
   type PaymentIntent,
 } from "@workspace/db";
 import { resolveGateway } from "./gateway-router";
+import { readSecretOptional } from "./secret-store";
 import type {
   GatewayAdapter,
   GatewayCredentials,
   LinkedEntityRef,
   ParsedWebhookEvent,
 } from "./types";
+
+type WebhookHeaders = Record<string, string | string[] | undefined>;
+
+/**
+ * Collapse Node's `IncomingHttpHeaders` (whose values may be `string[]` or
+ * `undefined`) into a flat `Record<string,string>` we can persist as jsonb and
+ * hand back to an adapter's `verifyWebhookSignature` on replay.
+ */
+export function normalizeWebhookHeaders(
+  headers: WebhookHeaders,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (v == null) continue;
+    out[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
+  }
+  return out;
+}
+
+/**
+ * Run the gateway's HMAC check against every enabled, fully-configured
+ * settings row for that gateway — the first whose webhook secret produces a
+ * matching signature wins, and we return its tenant attribution. Returns
+ * `null` when nothing matches (not configured, or signature mismatch).
+ *
+ * This is the single source of truth for "is this webhook authentic?" — used
+ * both by the live receiver (`routes/payments.ts`) on first delivery and by
+ * {@link replayWebhookEvent}, so a replay can NEVER process a payload that the
+ * live path would have rejected.
+ */
+export interface WebhookVerificationResult {
+  /** Tenant attribution of the settings row whose secret matched, else null. */
+  matched: { orgId: number | null; branchId: number | null } | null;
+  /** How many enabled rows existed for this gateway (for "not configured" vs "bad signature"). */
+  candidateCount: number;
+}
+
+export async function verifyWebhookAgainstSettings(args: {
+  gateway: PaymentGateway;
+  adapter: GatewayAdapter;
+  rawBody: Buffer;
+  headers: WebhookHeaders;
+}): Promise<WebhookVerificationResult> {
+  const candidateRows = await db
+    .select()
+    .from(paymentsGatewaySettingsTable)
+    .where(
+      and(
+        eq(paymentsGatewaySettingsTable.gateway, args.gateway),
+        eq(paymentsGatewaySettingsTable.enabled, true),
+      ),
+    );
+  for (const row of candidateRows) {
+    if (!row.webhookSecretRef || !row.secretRef || !row.keyIdMasked) continue;
+    const webhookSecret = readSecretOptional(row.webhookSecretRef);
+    const keySecret = readSecretOptional(row.secretRef);
+    if (!webhookSecret || !keySecret) continue;
+    const ok = args.adapter.verifyWebhookSignature({
+      rawBody: args.rawBody,
+      headers: args.headers,
+      creds: {
+        keyId: row.keyIdMasked,
+        keySecret,
+        webhookSecret,
+        mode: row.mode === "live" ? "live" : "test",
+        secretRef: row.secretRef,
+      },
+    });
+    if (ok) {
+      return {
+        matched: { orgId: row.orgId, branchId: row.branchId },
+        candidateCount: candidateRows.length,
+      };
+    }
+  }
+  return { matched: null, candidateCount: candidateRows.length };
+}
 
 export class PaymentsNotConfiguredError extends Error {
   readonly code = "PAYMENTS_NOT_CONFIGURED";
@@ -286,32 +365,32 @@ export async function createIntent(input: CreateIntentInput): Promise<CreateInte
  * Idempotency is enforced via the unique index on (gateway, event_id) — a
  * duplicate insert returns `status: "duplicate"`.
  */
-export async function ingestWebhook(args: {
-  gateway: PaymentGateway;
-  adapter: GatewayAdapter;
-  signatureVerified: boolean;
-  rawJson: unknown;
-  orgId: number | null;
-  branchId: number | null;
-}): Promise<{ status: "stored" | "duplicate" | "ignored"; intentId?: number }> {
-  const event = args.adapter.parseWebhookEvent(args.rawJson);
-
-  // Try to link this event to an existing intent. We scope the lookup by the
-  // settings row's orgId so a spoofed event from one tenant cannot land on
-  // another tenant's intent. When we DO find an intent, we attribute the
-  // webhook event to *its* org/branch — not the settings row's — because an
-  // org-wide gateway config has branch_id NULL but the intent it points at
-  // may belong to a specific branch. Without this, branch-scoped admins
-  // would never see their own webhook events.
+/**
+ * Resolve which local payment intent (if any) a parsed webhook event belongs
+ * to. Shared by `ingestWebhook` (first delivery) and `replayWebhookEvent`
+ * (admin-initiated re-processing) so both use identical tenant-scoping rules.
+ *
+ * We scope the lookup by `orgId` so a spoofed event from one tenant cannot
+ * land on another tenant's intent. When we DO find an intent, we report
+ * *its* org/branch — not the verifying settings row's — because an org-wide
+ * gateway config has branch_id NULL while the intent it points at may belong
+ * to a specific branch. Without this, branch-scoped admins would never see
+ * their own webhook events.
+ */
+async function findIntentForEvent(
+  gateway: PaymentGateway,
+  event: ParsedWebhookEvent,
+  orgId: number | null,
+): Promise<{ intentId?: number; intentOrgId: number | null; intentBranchId: number | null }> {
   let intentId: number | undefined;
   let intentOrgId: number | null = null;
   let intentBranchId: number | null = null;
   if (event.gatewayOrderId) {
     const conds = [
-      eq(paymentIntentsTable.gateway, args.gateway),
+      eq(paymentIntentsTable.gateway, gateway),
       eq(paymentIntentsTable.gatewayOrderId, event.gatewayOrderId),
     ];
-    if (args.orgId != null) conds.push(eq(paymentIntentsTable.orgId, args.orgId));
+    if (orgId != null) conds.push(eq(paymentIntentsTable.orgId, orgId));
     const [intent] = await db
       .select({
         id: paymentIntentsTable.id,
@@ -331,7 +410,7 @@ export async function ingestWebhook(args: {
   // be attributed correctly to a branch.
   if (intentId == null && event.gatewayRefundId) {
     const refundConds = [
-      eq(paymentRefundsTable.gateway, args.gateway),
+      eq(paymentRefundsTable.gateway, gateway),
       eq(paymentRefundsTable.gatewayRefundId, event.gatewayRefundId),
     ];
     const [hit] = await db
@@ -342,12 +421,39 @@ export async function ingestWebhook(args: {
       })
       .from(paymentRefundsTable)
       .where(and(...refundConds));
-    if (hit && (args.orgId == null || hit.orgId === args.orgId)) {
+    if (hit && (orgId == null || hit.orgId === orgId)) {
       intentId = hit.intentId;
       intentOrgId = hit.orgId;
       intentBranchId = hit.branchId;
     }
   }
+  return { intentId, intentOrgId, intentBranchId };
+}
+
+export async function ingestWebhook(args: {
+  gateway: PaymentGateway;
+  adapter: GatewayAdapter;
+  signatureVerified: boolean;
+  rawJson: unknown;
+  orgId: number | null;
+  branchId: number | null;
+  /**
+   * Exact request bytes the signature was computed over. Persisted (base64)
+   * so an admin replay can re-run the same HMAC check instead of trusting the
+   * stored payload blindly. Optional only for legacy/synthetic callers.
+   */
+  rawBody?: Buffer;
+  /** Request headers an adapter reads during verification (e.g. signatures). */
+  headers?: WebhookHeaders;
+}): Promise<{ status: "stored" | "duplicate" | "ignored"; intentId?: number }> {
+  const event = args.adapter.parseWebhookEvent(args.rawJson);
+
+  // Try to link this event to an existing intent.
+  const { intentId, intentOrgId, intentBranchId } = await findIntentForEvent(
+    args.gateway,
+    event,
+    args.orgId,
+  );
 
   // Effective tenant attribution: prefer the matched intent's tenant, fall
   // back to the verifying settings row's tenant when the event refers to no
@@ -365,6 +471,8 @@ export async function ingestWebhook(args: {
       branchId: effectiveBranchId,
       intentId,
       payload: event.raw,
+      rawBody: args.rawBody ? args.rawBody.toString("base64") : null,
+      signatureHeaders: args.headers ? normalizeWebhookHeaders(args.headers) : null,
       processingStatus: "received",
     });
   } catch (e: unknown) {
@@ -387,6 +495,174 @@ export async function ingestWebhook(args: {
     await markWebhookProcessed(args.gateway, event.eventId, "ignored", "No matching intent");
   }
   return { status: "stored", intentId };
+}
+
+export class WebhookEventNotFoundError extends Error {
+  readonly code = "WEBHOOK_EVENT_NOT_FOUND";
+  constructor(public readonly eventRowId: number) {
+    super(`Webhook event #${eventRowId} not found in this organization.`);
+    this.name = "WebhookEventNotFoundError";
+  }
+}
+
+/**
+ * Raised when a replay cannot re-establish the webhook's authenticity, so we
+ * refuse to mutate any payment state. Two causes:
+ *   - the row predates raw-payload capture (no bytes/headers to re-verify), or
+ *   - the stored signature no longer matches any configured webhook secret
+ *     (e.g. the secret was rotated).
+ * Either way the replay fails closed — it never bypasses verification.
+ */
+export class WebhookReplayUnverifiableError extends Error {
+  readonly code = "WEBHOOK_REPLAY_UNVERIFIABLE";
+  constructor(
+    public readonly eventRowId: number,
+    public readonly reason: "no_verification_inputs" | "signature_mismatch",
+    message: string,
+  ) {
+    super(message);
+    this.name = "WebhookReplayUnverifiableError";
+  }
+}
+
+export interface ReplayWebhookResult {
+  status: "processed" | "ignored" | "failed";
+  intentId?: number;
+  /** processing_status the row had immediately before this replay. */
+  previousStatus: string;
+  /** processing_status the row holds after the replay. */
+  processingStatus: string;
+  processingError: string | null;
+  processedAt: Date | null;
+  branchId: number | null;
+  gateway: PaymentGateway;
+  eventId: string;
+  eventType: string;
+}
+
+/**
+ * Replay a previously-received webhook event by re-entering the SAME
+ * verify-then-ingest path the live receiver uses — never a trusted shortcut.
+ *
+ * Operators reach for this when a webhook landed but got stuck — usually
+ * "No matching intent" because of a multi-branch routing miss or because the
+ * intent was created after the event arrived. After fixing the underlying
+ * config, replaying re-runs intent linking and the state transition.
+ *
+ * Trust model: the stored raw bytes + headers are re-run through
+ * {@link verifyWebhookAgainstSettings}, exactly as on first delivery. If the
+ * row has no captured verification inputs (legacy) or the signature no longer
+ * matches any configured secret, we throw {@link WebhookReplayUnverifiableError}
+ * and mutate nothing. A replay therefore cannot force-process an unverifiable
+ * payload.
+ *
+ * Idempotency: this never inserts a new row. It re-processes the **same**
+ * `(gateway, event_id)` row, matching the unique-index contract enforced on
+ * first delivery.
+ */
+export async function replayWebhookEvent(args: {
+  eventRowId: number;
+  orgId: number;
+}): Promise<ReplayWebhookResult> {
+  const [row] = await db
+    .select()
+    .from(paymentWebhookEventsTable)
+    .where(
+      and(
+        eq(paymentWebhookEventsTable.id, args.eventRowId),
+        eq(paymentWebhookEventsTable.orgId, args.orgId),
+      ),
+    );
+  if (!row) throw new WebhookEventNotFoundError(args.eventRowId);
+
+  const gateway = row.gateway as PaymentGateway;
+  const { getAdapter } = await import("./gateway-router");
+  const adapter = getAdapter(gateway);
+  if (!adapter) {
+    throw new Error(
+      `Gateway "${gateway}" is not implemented; cannot replay webhook event #${args.eventRowId}.`,
+    );
+  }
+
+  // Fail closed if we can't re-establish authenticity. Rows captured before
+  // raw-payload storage have nothing to verify against.
+  if (!row.rawBody || !row.signatureHeaders) {
+    throw new WebhookReplayUnverifiableError(
+      args.eventRowId,
+      "no_verification_inputs",
+      `Webhook event #${args.eventRowId} predates raw-payload capture, so its ` +
+        `signature can no longer be verified. It cannot be safely replayed.`,
+    );
+  }
+
+  // Re-run the EXACT signature check the live receiver does, over the stored
+  // raw bytes. A rotated/removed secret means no match → refuse to process.
+  const { matched: verified } = await verifyWebhookAgainstSettings({
+    gateway,
+    adapter,
+    rawBody: Buffer.from(row.rawBody, "base64"),
+    headers: row.signatureHeaders as WebhookHeaders,
+  });
+  if (!verified) {
+    throw new WebhookReplayUnverifiableError(
+      args.eventRowId,
+      "signature_mismatch",
+      `The stored signature for webhook event #${args.eventRowId} no longer ` +
+        `verifies against any configured webhook secret (it may have been ` +
+        `rotated). Replay refused.`,
+    );
+  }
+
+  const previousStatus = row.processingStatus;
+  const event = adapter.parseWebhookEvent(row.payload);
+
+  // Re-attempt intent linking. The whole point of a replay is that a
+  // previously-unmatched event can now resolve once the admin has fixed the
+  // routing/config.
+  const { intentId, intentOrgId, intentBranchId } = await findIntentForEvent(
+    gateway,
+    event,
+    args.orgId,
+  );
+
+  // Keep the existing row's attribution accurate when we newly resolve an
+  // intent — rather than spawning a duplicate row.
+  const effectiveBranchId = intentId != null ? intentBranchId : row.branchId;
+  if (
+    intentId != null &&
+    (row.intentId !== intentId || row.branchId !== effectiveBranchId)
+  ) {
+    await db
+      .update(paymentWebhookEventsTable)
+      .set({ intentId, branchId: effectiveBranchId, orgId: intentOrgId ?? row.orgId })
+      .where(eq(paymentWebhookEventsTable.id, row.id));
+  }
+
+  if (intentId != null) {
+    await applyWebhookToIntent(intentId, gateway, event);
+    await markWebhookProcessed(gateway, event.eventId, "processed");
+  } else {
+    await markWebhookProcessed(gateway, event.eventId, "ignored", "No matching intent");
+  }
+
+  // Re-read so the caller (and inline UI) sees the canonical post-replay row.
+  const [updated] = await db
+    .select()
+    .from(paymentWebhookEventsTable)
+    .where(eq(paymentWebhookEventsTable.id, row.id));
+
+  return {
+    status: (updated?.processingStatus ?? "ignored") as ReplayWebhookResult["status"],
+    intentId,
+    previousStatus,
+    processingStatus: updated?.processingStatus ?? "ignored",
+    processingError: updated?.processingError ?? null,
+    processedAt: updated?.processedAt ?? null,
+    branchId: effectiveBranchId,
+    gateway,
+    eventId: event.eventId,
+    eventType: event.eventType,
+  };
 }
 
 async function markWebhookProcessed(

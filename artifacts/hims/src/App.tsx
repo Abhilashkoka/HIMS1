@@ -97,6 +97,7 @@ const BillsExplain = lazy(() => import("@/pages/admin/BillsExplain"));
 const SystemStatus = lazy(() => import("@/pages/admin/SystemStatus"));
 const PaymentGateways = lazy(() => import("@/pages/admin/PaymentGateways"));
 const PaymentsPending = lazy(() => import("@/pages/admin/PaymentsPending"));
+const WebhookEvents = lazy(() => import("@/pages/admin/WebhookEvents"));
 const Pharmacy = lazy(() => import("@/pages/Pharmacy"));
 const TpaInsurance = lazy(() => import("@/pages/TpaInsurance"));
 const Billing = lazy(() => import("@/pages/Billing"));
@@ -305,6 +306,7 @@ function ProtectedRoutes() {
             <Route path="/admin/system" component={SystemStatus} />
             <Route path="/admin/payment-gateways" component={PaymentGateways} />
             <Route path="/admin/payments-pending" component={PaymentsPending} />
+            <Route path="/admin/webhook-events" component={WebhookEvents} />
             <Route path="/admin" component={Administration} />
             <Route path="/crm/leads" component={CrmLeads} />
             <Route path="/crm/accounts" component={CrmAccounts} />

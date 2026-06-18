@@ -7,6 +7,7 @@ const TABS: { href: string; label: string }[] = [
   { href: "/admin/webhooks",         label: "Webhooks" },
   { href: "/admin/payment-gateways", label: "Payment Gateways" },
   { href: "/admin/payments-pending", label: "Payments Pending" },
+  { href: "/admin/webhook-events",   label: "Webhook Events" },
   { href: "/admin/system",           label: "System Status" },
 ];
 

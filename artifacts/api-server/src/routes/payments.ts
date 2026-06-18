@@ -40,6 +40,10 @@ import {
   issueRefund,
   PaymentsNotConfiguredError,
   reconcileIntent,
+  replayWebhookEvent,
+  WebhookEventNotFoundError,
+  WebhookReplayUnverifiableError,
+  verifyWebhookAgainstSettings,
 } from "../services/payments/service";
 import { getReconcilerState } from "../services/payment-reconciler";
 import {
@@ -789,40 +793,17 @@ router.post(
       return;
     }
 
-    // Try every enabled, fully-configured row for this gateway. The first
-    // row whose webhook secret produces a matching HMAC wins, and we attribute
-    // the event to that row's org/branch. This is the right thing to do for
-    // multi-tenant deployments (different secrets per tenant) and is also
-    // safe single-tenant.
-    const candidateRows = await db
-      .select()
-      .from(paymentsGatewaySettingsTable)
-      .where(
-        and(
-          eq(paymentsGatewaySettingsTable.gateway, gateway),
-          eq(paymentsGatewaySettingsTable.enabled, true),
-        ),
-      );
-
-    let matched: typeof candidateRows[number] | null = null;
-    for (const row of candidateRows) {
-      if (!row.webhookSecretRef || !row.secretRef || !row.keyIdMasked) continue;
-      const webhookSecret = readSecretOptional(row.webhookSecretRef);
-      const keySecret = readSecretOptional(row.secretRef);
-      if (!webhookSecret || !keySecret) continue;
-      const ok = adapter.verifyWebhookSignature({
-        rawBody,
-        headers: req.headers,
-        creds: {
-          keyId: row.keyIdMasked,
-          keySecret,
-          webhookSecret,
-          mode: row.mode === "live" ? "live" : "test",
-          secretRef: row.secretRef,
-        },
-      });
-      if (ok) { matched = row; break; }
-    }
+    // Verify against every enabled, fully-configured row for this gateway via
+    // the shared verifier — the same function a later admin replay re-runs, so
+    // the live path and replay can never diverge. The first row whose webhook
+    // secret produces a matching HMAC wins, and we attribute the event to that
+    // row's org/branch (correct for multi-tenant, safe single-tenant).
+    const { matched, candidateCount } = await verifyWebhookAgainstSettings({
+      gateway,
+      adapter,
+      rawBody,
+      headers: req.headers,
+    });
 
     if (!matched) {
       // No enabled, fully-configured row exists OR the signature didn't
@@ -831,7 +812,7 @@ router.post(
       //   - "bad signature" so an attacker can't probe for tenants by
       //     watching status codes. Verification failures are still logged
       //     server-side via the request logger.
-      const reason = candidateRows.length === 0
+      const reason = candidateCount === 0
         ? "Gateway not configured"
         : "Signature did not match any configured webhook secret";
       req.log?.warn?.({ gateway, reason }, "payment webhook not processed");
@@ -851,6 +832,10 @@ router.post(
       rawJson: parsed,
       orgId: matched.orgId,
       branchId: matched.branchId,
+      // Persist the exact bytes + headers so an admin can later re-verify and
+      // replay this event without us ever trusting the stored payload blindly.
+      rawBody,
+      headers: req.headers,
     });
     res.status(200).json({ received: true, ...result, signatureVerified: true });
   },
@@ -1094,5 +1079,65 @@ router.get("/payments/webhook-events", requireAuth, requireRbac("admin", null, n
     .limit(limit);
   res.json({ events: rows });
 });
+
+/**
+ * POST /payments/webhook-events/:id/replay
+ *
+ * Re-process a previously-received webhook event against our own ingest path.
+ * Operators use this when an event landed but got stuck (typically
+ * "No matching intent" from a multi-branch routing miss, or the intent was
+ * created after the event arrived). After fixing the underlying config, a
+ * replay re-links the stored payload to an intent and applies the state
+ * transition — upserting onto the SAME (gateway, event_id) row rather than
+ * creating a duplicate.
+ *
+ * RBAC: `admin:edit` (a state-changing action, unlike the read-only listing).
+ * The replay is org-scoped: the event must belong to the caller's org.
+ * Every replay is audit-logged against the original webhook event id.
+ */
+router.post(
+  "/payments/webhook-events/:id/replay",
+  requireAuth,
+  requireRbac("admin", null, null, "edit"),
+  async (req, res): Promise<void> => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid webhook event id" });
+      return;
+    }
+    const orgId = getOrgId(req);
+    try {
+      const result = await replayWebhookEvent({ eventRowId: id, orgId });
+      await logAuditTrail(req, {
+        entityType: "payment_webhook_events",
+        entityId: id,
+        action: "replay",
+        oldValue: result.previousStatus,
+        newValue: result.processingStatus,
+        metadata: {
+          gateway: result.gateway,
+          eventId: result.eventId,
+          eventType: result.eventType,
+          intentId: result.intentId ?? null,
+          branchId: result.branchId,
+        },
+      });
+      res.json({ replay: result });
+    } catch (e: unknown) {
+      if (e instanceof WebhookEventNotFoundError) {
+        res.status(404).json({ error: e.message });
+        return;
+      }
+      if (e instanceof WebhookReplayUnverifiableError) {
+        // Fail closed: we could not re-establish the webhook's authenticity,
+        // so no payment state was changed. 422 = understood but unprocessable.
+        res.status(422).json({ error: e.message, reason: e.reason });
+        return;
+      }
+      req.log?.error?.({ err: e, webhookEventId: id }, "payment webhook replay failed");
+      res.status(500).json({ error: e instanceof Error ? e.message : "Replay failed" });
+    }
+  },
+);
 
 export default router;

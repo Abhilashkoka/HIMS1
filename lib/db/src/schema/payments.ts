@@ -207,6 +207,15 @@ export const paymentWebhookEventsTable = pgTable(
     branchId: integer("branch_id").references(() => authBranchesTable.id),
     intentId: integer("intent_id").references(() => paymentIntentsTable.id),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    // Verification inputs captured at receipt time so an admin replay can
+    // re-run the SAME HMAC check the live receiver did — never bypass it.
+    // `rawBody` is the base64 of the exact request bytes the signature was
+    // computed over (JSON re-serialization will not round-trip identically).
+    // `signatureHeaders` holds the request headers an adapter reads (e.g.
+    // Stripe's `stripe-signature`). Both are nullable: rows written before
+    // this column existed cannot be re-verified, so replay fails closed.
+    rawBody: text("raw_body"),
+    signatureHeaders: jsonb("signature_headers").$type<Record<string, string>>(),
     processingStatus: varchar("processing_status", { length: 30 }).notNull().default("received"),
     processingError: text("processing_error"),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
