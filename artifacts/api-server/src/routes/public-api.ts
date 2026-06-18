@@ -220,6 +220,7 @@ import {
   recordSlowBillsQuery,
   summarizeBillsPlan,
   listSlowBillsQueries,
+  getSlowQueryRetentionStats,
 } from "../services/public-api/bills-slow-queries";
 
 const router: IRouter = Router();
@@ -6415,19 +6416,51 @@ router.put(
       res.status(400).json({ error: "missing org context" });
       return;
     }
-    const body = (req.body ?? {}) as { thresholdMs?: unknown; sampleRate?: unknown };
+    const body = (req.body ?? {}) as {
+      thresholdMs?: unknown;
+      sampleRate?: unknown;
+      retentionDays?: unknown;
+    };
     const thresholdMs = Number(body.thresholdMs);
     const sampleRate = Number(body.sampleRate);
+    // retentionDays is optional — omit to preserve the current value.
+    const retentionDays =
+      body.retentionDays === undefined || body.retentionDays === null
+        ? undefined
+        : Number(body.retentionDays);
     try {
       const cfg = await setSlowQueryConfig(orgId, {
         thresholdMs,
         sampleRate,
+        retentionDays,
         updatedBy: userIdOf(req),
       });
       res.json(cfg);
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     }
+  }
+);
+
+// Task #842 — retention stats for the slow-query log. Surfaces the
+// configured window, the last background purge tick, and the org's
+// current row count + approximate bytes held, so the admin Webhooks
+// page can render a retention card the same way the deliveries log
+// does. Branch admins see org-wide + their-branch rows only (matching
+// the listing).
+router.get(
+  "/public-api/bills/slow-queries/retention-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const stats = await getSlowQueryRetentionStats(orgId, scope);
+    res.json(stats);
   }
 );
 

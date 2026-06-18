@@ -11,3 +11,4 @@
 - [payment_receipts.bill_id dev-DB drift](payment-receipts-billid-drift.md) — old dev DBs may have bill_id NOT NULL; bill-less advance/deposit receipt routes 500 until realigned to canonical nullable.
 - [Test mock module-const TDZ](test-mock-module-const-tdz.md) — capture arrays referenced unconditionally in a vi.mock db.execute must be vi.hoisted or bootstrap-time import crashes (TDZ).
 - [Webhook delivery GET 500s in dev](webhook-delivery-get-redaction-500.md) — GET deliveries/:id 500s on missing org_settings redaction column; test webhooks via service fns + direct DB, not the HTTP route.
+- [WebhookSubscriptions test catch-all crashes](webhook-subscriptions-test-catchall-crashes.md) — deliveries-tab cards crash under the `{}` catch-all mock; add a dedicated mock branch per unmocked endpoint a render touches.

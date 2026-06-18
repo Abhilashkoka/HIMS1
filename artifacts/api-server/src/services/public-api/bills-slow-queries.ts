@@ -43,6 +43,14 @@ let bootstrapped = false;
 
 export const DEFAULT_SLOW_BILLS_THRESHOLD_MS = 250;
 export const DEFAULT_SLOW_BILLS_SAMPLE_RATE = 1.0;
+// Task #842: how long a sampled slow-query row is kept before the
+// background purger deletes it. Per-org config (parallel to the
+// threshold + sample-rate knobs). 30 days matches the webhook
+// delivery-body purger's default retention window.
+export const DEFAULT_SLOW_BILLS_RETENTION_DAYS = 30;
+// Upper bound on the retention knob so a fat-finger can't effectively
+// disable purging by setting a multi-year window. ~5 years.
+export const MAX_SLOW_BILLS_RETENTION_DAYS = 1825;
 
 export async function bootstrapBillsSlowQueries(): Promise<void> {
   if (bootstrapped) return;
@@ -73,6 +81,26 @@ export async function bootstrapBillsSlowQueries(): Promise<void> {
       updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_by    INTEGER
     );
+    -- Task #842: per-org retention window for the slow-query log. Added
+    -- to the existing config singleton so it lives next to the other
+    -- per-org knobs and a single GET/PUT can read + write all three.
+    ALTER TABLE public_api_bills_slow_query_config
+      ADD COLUMN IF NOT EXISTS retention_days INTEGER NOT NULL DEFAULT ${sql.raw(
+        String(DEFAULT_SLOW_BILLS_RETENTION_DAYS),
+      )};
+
+    -- Task #842: singleton row that records the last purger tick so the
+    -- admin UI (and any other replica) sees the same "last ran" /
+    -- rows-cleared figures even after a restart. Mirrors the
+    -- webhook_purge_state pattern.
+    CREATE TABLE IF NOT EXISTS public_api_bills_slow_query_purge_state (
+      id                 INTEGER PRIMARY KEY DEFAULT 1,
+      last_purge_at      TIMESTAMPTZ,
+      last_purge_cleared INTEGER NOT NULL DEFAULT 0,
+      cumulative_cleared BIGINT NOT NULL DEFAULT 0,
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT public_api_bills_slow_query_purge_state_singleton CHECK (id = 1)
+    );
   `);
   bootstrapped = true;
 }
@@ -80,26 +108,31 @@ export async function bootstrapBillsSlowQueries(): Promise<void> {
 export interface SlowQueryConfig {
   thresholdMs: number;
   sampleRate: number;
+  retentionDays: number;
 }
 
 export async function getSlowQueryConfig(orgId: number): Promise<SlowQueryConfig> {
   await bootstrapBillsSlowQueries();
   const r = (await db.execute(sql`
-    SELECT threshold_ms, sample_rate
+    SELECT threshold_ms, sample_rate, retention_days
     FROM public_api_bills_slow_query_config
     WHERE org_id = ${orgId}
     LIMIT 1
-  `)) as unknown as { rows: Array<{ threshold_ms: number; sample_rate: number }> };
+  `)) as unknown as {
+    rows: Array<{ threshold_ms: number; sample_rate: number; retention_days: number }>;
+  };
   const row = r.rows[0];
   if (!row) {
     return {
       thresholdMs: DEFAULT_SLOW_BILLS_THRESHOLD_MS,
       sampleRate: DEFAULT_SLOW_BILLS_SAMPLE_RATE,
+      retentionDays: DEFAULT_SLOW_BILLS_RETENTION_DAYS,
     };
   }
   return {
     thresholdMs: Number(row.threshold_ms),
     sampleRate: Number(row.sample_rate),
+    retentionDays: Number(row.retention_days),
   };
 }
 
@@ -108,11 +141,19 @@ export async function getSlowQueryConfig(orgId: number): Promise<SlowQueryConfig
  * non-negative integer (0 = log every call — useful for tests) and at
  * most 60_000ms (one minute) so a fat-finger doesn't silently disable
  * logging by setting a number larger than any real query. Sample rate
- * must be in [0, 1].
+ * must be in [0, 1]. Retention must be a positive integer day count
+ * (>= 1 — zero would purge everything immediately) capped at
+ * MAX_SLOW_BILLS_RETENTION_DAYS so an absurd window can't effectively
+ * disable purging.
  */
 export async function setSlowQueryConfig(
   orgId: number,
-  opts: { thresholdMs: number; sampleRate: number; updatedBy?: number | null },
+  opts: {
+    thresholdMs: number;
+    sampleRate: number;
+    retentionDays?: number;
+    updatedBy?: number | null;
+  },
 ): Promise<SlowQueryConfig> {
   await bootstrapBillsSlowQueries();
   const t = Math.floor(Number(opts.thresholdMs));
@@ -123,17 +164,33 @@ export async function setSlowQueryConfig(
   if (!Number.isFinite(s) || s < 0 || s > 1) {
     throw new Error("sampleRate must be a number between 0 and 1");
   }
+  // Retention is optional in the payload — when omitted we preserve the
+  // org's current value (or the default if none) so an old client that
+  // only knows about threshold + sample-rate can't silently reset it.
+  let retentionDays: number;
+  if (opts.retentionDays === undefined || opts.retentionDays === null) {
+    retentionDays = (await getSlowQueryConfig(orgId)).retentionDays;
+  } else {
+    const r = Math.floor(Number(opts.retentionDays));
+    if (!Number.isFinite(r) || r < 1 || r > MAX_SLOW_BILLS_RETENTION_DAYS) {
+      throw new Error(
+        `retentionDays must be an integer between 1 and ${MAX_SLOW_BILLS_RETENTION_DAYS}`,
+      );
+    }
+    retentionDays = r;
+  }
   await db.execute(sql`
     INSERT INTO public_api_bills_slow_query_config
-      (org_id, threshold_ms, sample_rate, updated_at, updated_by)
-    VALUES (${orgId}, ${t}, ${s}, NOW(), ${opts.updatedBy ?? null})
+      (org_id, threshold_ms, sample_rate, retention_days, updated_at, updated_by)
+    VALUES (${orgId}, ${t}, ${s}, ${retentionDays}, NOW(), ${opts.updatedBy ?? null})
     ON CONFLICT (org_id) DO UPDATE SET
-      threshold_ms = EXCLUDED.threshold_ms,
-      sample_rate  = EXCLUDED.sample_rate,
-      updated_at   = NOW(),
-      updated_by   = EXCLUDED.updated_by
+      threshold_ms   = EXCLUDED.threshold_ms,
+      sample_rate    = EXCLUDED.sample_rate,
+      retention_days = EXCLUDED.retention_days,
+      updated_at     = NOW(),
+      updated_by     = EXCLUDED.updated_by
   `);
-  return { thresholdMs: t, sampleRate: s };
+  return { thresholdMs: t, sampleRate: s, retentionDays };
 }
 
 /**
@@ -286,6 +343,201 @@ export async function listSlowBillsQueries(
     LIMIT ${limit} OFFSET ${offset}
   `)) as unknown as { rows: SlowQueryRow[] };
   return { rows: rows.rows, total, limit, offset };
+}
+
+// ── Task #842: retention purger ──────────────────────────────────────────
+//
+// The slow-query log grows one row per sampled slow `/v1/bills` call and
+// has no natural ceiling, so storage cost and the admin listing's scan
+// cost climb forever. This purger deletes rows past each org's
+// configured `retentionDays` window on a background tick, mirroring the
+// webhook delivery-body purger.
+//
+// Config: WEBHOOK-style env overrides.
+//   BILLS_SLOW_QUERY_PURGE_INTERVAL_MS — default 3_600_000 (1h); 0 disarms
+//   BILLS_SLOW_QUERY_PURGE_BATCH       — default 5_000 rows per tick
+
+export const DEFAULT_SLOW_BILLS_PURGE_INTERVAL_MS = 60 * 60 * 1000;
+export const DEFAULT_SLOW_BILLS_PURGE_BATCH = 5_000;
+
+function readPurgeIntervalMs(): number {
+  const raw = process.env["BILLS_SLOW_QUERY_PURGE_INTERVAL_MS"];
+  if (raw === undefined || raw === "") return DEFAULT_SLOW_BILLS_PURGE_INTERVAL_MS;
+  const n = Number(raw);
+  // 0 is a valid sentinel meaning "disarm"; negatives / NaN fall back.
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_SLOW_BILLS_PURGE_INTERVAL_MS;
+  return Math.floor(n);
+}
+
+function readPurgeBatch(): number {
+  const raw = process.env["BILLS_SLOW_QUERY_PURGE_BATCH"];
+  if (raw === undefined || raw === "") return DEFAULT_SLOW_BILLS_PURGE_BATCH;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_SLOW_BILLS_PURGE_BATCH;
+  return Math.min(Math.floor(n), 100_000);
+}
+
+/**
+ * Delete slow-query rows older than each owning org's configured
+ * retention window. Rows whose org has no explicit config row fall back
+ * to DEFAULT_SLOW_BILLS_RETENTION_DAYS via the LEFT JOIN COALESCE.
+ *
+ * Batched (CTE + LIMIT) so a large backlog never locks the table for
+ * too long — the scheduler chips away at it over successive ticks. Pass
+ * `retentionDays` to force a single uniform window (used by tests).
+ *
+ * The tick is persisted to the singleton purge-state row so the admin
+ * UI sees the same "last ran" / rows-cleared figures after a restart.
+ */
+export async function purgeOldSlowBillsQueries(
+  opts: { retentionDays?: number; batch?: number } = {},
+): Promise<{ cleared: number; batch: number }> {
+  await bootstrapBillsSlowQueries();
+  const batch = opts.batch ?? readPurgeBatch();
+  // When a uniform override is given, every row uses the same cutoff;
+  // otherwise each row's cutoff is derived from its org's config.
+  const cutoffExpr =
+    opts.retentionDays === undefined
+      ? sql`NOW() - (COALESCE(c.retention_days, ${DEFAULT_SLOW_BILLS_RETENTION_DAYS}) || ' days')::interval`
+      : sql`NOW() - (${Math.max(0, Math.floor(Number(opts.retentionDays)))} || ' days')::interval`;
+  const r = (await db.execute(sql`
+    WITH victims AS (
+      SELECT q.id
+      FROM public_api_bills_slow_queries q
+      LEFT JOIN public_api_bills_slow_query_config c ON c.org_id = q.org_id
+      WHERE q.created_at < ${cutoffExpr}
+      ORDER BY q.id ASC
+      LIMIT ${batch}
+    )
+    DELETE FROM public_api_bills_slow_queries d
+    USING victims
+    WHERE d.id = victims.id
+    RETURNING d.id
+  `)) as unknown as { rows: Array<{ id: number }>; rowCount?: number | null };
+  const cleared = Number(r.rowCount ?? r.rows?.length ?? 0);
+  // Persist the tick. Singleton keyed on id=1; cumulative counter is
+  // incremented atomically by adding this tick's cleared count.
+  await db.execute(sql`
+    INSERT INTO public_api_bills_slow_query_purge_state
+      (id, last_purge_at, last_purge_cleared, cumulative_cleared, updated_at)
+    VALUES (1, NOW(), ${cleared}, ${cleared}, NOW())
+    ON CONFLICT (id) DO UPDATE SET
+      last_purge_at      = EXCLUDED.last_purge_at,
+      last_purge_cleared = EXCLUDED.last_purge_cleared,
+      cumulative_cleared =
+        public_api_bills_slow_query_purge_state.cumulative_cleared + EXCLUDED.last_purge_cleared,
+      updated_at         = EXCLUDED.updated_at
+  `);
+  return { cleared, batch };
+}
+
+export interface SlowQueryRetentionStats {
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  cumulativeCleared: number;
+  totalRows: number;
+  bytesHeld: number;
+}
+
+/**
+ * Retention-card stats for the admin page. `retentionDays` is the
+ * calling org's configured window; totalRows + bytesHeld are scoped to
+ * the org (and, for branch admins, to their visible rows) so the figure
+ * matches the listing above it. The last-purge / cumulative figures
+ * come from the global singleton — the purger runs cross-org per tick,
+ * so the "last ran" timestamp is a server-wide fact (the deliveries
+ * card surfaces its singleton the same way).
+ */
+export async function getSlowQueryRetentionStats(
+  orgId: number,
+  branchScope: number[] | null,
+): Promise<SlowQueryRetentionStats> {
+  await bootstrapBillsSlowQueries();
+  const cfg = await getSlowQueryConfig(orgId);
+  const branchClause =
+    branchScope === null
+      ? sql``
+      : branchScope.length === 0
+        ? sql`AND q.branch_id IS NULL`
+        : sql`AND (q.branch_id IS NULL OR q.branch_id = ANY(${`{${branchScope
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n > 0)
+            .join(",")}}`}::int[]))`;
+  const agg = (await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total_rows,
+           COALESCE(SUM(pg_column_size(q.*)), 0)::bigint AS bytes_held
+    FROM public_api_bills_slow_queries q
+    WHERE q.org_id = ${orgId}
+    ${branchClause}
+  `)) as unknown as {
+    rows: Array<{ total_rows: string | number; bytes_held: string | number }>;
+  };
+  const state = (await db.execute(sql`
+    SELECT last_purge_at, last_purge_cleared, cumulative_cleared
+    FROM public_api_bills_slow_query_purge_state
+    WHERE id = 1
+    LIMIT 1
+  `)) as unknown as {
+    rows: Array<{
+      last_purge_at: string | Date | null;
+      last_purge_cleared: number;
+      cumulative_cleared: string | number;
+    }>;
+  };
+  const s = state.rows[0];
+  const lastPurgeAt = s?.last_purge_at
+    ? s.last_purge_at instanceof Date
+      ? s.last_purge_at.toISOString()
+      : String(s.last_purge_at)
+    : null;
+  return {
+    retentionDays: cfg.retentionDays,
+    purgeIntervalMs: readPurgeIntervalMs(),
+    lastPurgeAt,
+    lastPurgeCleared: Number(s?.last_purge_cleared ?? 0),
+    cumulativeCleared: Number(s?.cumulative_cleared ?? 0),
+    totalRows: Number(agg.rows[0]?.total_rows ?? 0),
+    bytesHeld: Number(agg.rows[0]?.bytes_held ?? 0),
+  };
+}
+
+let purgeTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startSlowBillsQueryPurger(intervalMs?: number): void {
+  if (purgeTimer) return;
+  const iv = intervalMs ?? readPurgeIntervalMs();
+  if (iv <= 0) {
+    console.log(
+      "[PublicAPI] slow-query retention purger disarmed (BILLS_SLOW_QUERY_PURGE_INTERVAL_MS=0)",
+    );
+    return;
+  }
+  purgeTimer = setInterval(() => {
+    void purgeOldSlowBillsQueries()
+      .then((res) => {
+        if (res.cleared > 0) {
+          console.log(
+            `[PublicAPI] slow-query retention purge cleared ${res.cleared} row(s)`,
+          );
+        }
+      })
+      .catch((e) =>
+        console.error("[PublicAPI] slow-query retention purge error:", e),
+      );
+  }, iv);
+  if (typeof purgeTimer.unref === "function") purgeTimer.unref();
+  console.log(
+    `[PublicAPI] slow-query retention purger armed (every ${iv}ms, default retention ${DEFAULT_SLOW_BILLS_RETENTION_DAYS}d)`,
+  );
+}
+
+export function stopSlowBillsQueryPurger(): void {
+  if (purgeTimer) {
+    clearInterval(purgeTimer);
+    purgeTimer = null;
+  }
 }
 
 // Test helper: reset the latch so integration tests that drop / recreate

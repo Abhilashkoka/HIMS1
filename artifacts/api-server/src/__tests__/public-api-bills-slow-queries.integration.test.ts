@@ -283,3 +283,91 @@ describe("Task #250: slow /v1/bills audit log", () => {
     expect(put.status).toBe(401);
   });
 });
+
+describe("Task #842: slow-query log retention purger", () => {
+  it("config returns default retention (30d) and PUT validates + persists it", async () => {
+    await exec(sql`DELETE FROM public_api_bills_slow_query_config WHERE org_id = ${ORG_ID}`);
+    const def = await request()
+      .get("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(def.status).toBe(200);
+    expect(def.body.retentionDays).toBe(30);
+
+    const ok = await request()
+      .put("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ thresholdMs: 0, sampleRate: 1, retentionDays: 7 });
+    expect(ok.status).toBe(200);
+    expect(ok.body.retentionDays).toBe(7);
+
+    // Out-of-range retention rejected.
+    const bad = await request()
+      .put("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ thresholdMs: 0, sampleRate: 1, retentionDays: 0 });
+    expect(bad.status).toBe(400);
+
+    // Omitting retentionDays preserves the current value (7d).
+    const preserve = await request()
+      .put("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ thresholdMs: 0, sampleRate: 1 });
+    expect(preserve.status).toBe(200);
+    expect(preserve.body.retentionDays).toBe(7);
+  });
+
+  it("purges rows older than the org's retention window and records stats", async () => {
+    const {
+      purgeOldSlowBillsQueries,
+      getSlowQueryRetentionStats,
+    } = await import("../services/public-api/bills-slow-queries");
+
+    await exec(sql`DELETE FROM public_api_bills_slow_queries WHERE org_id = ${ORG_ID}`);
+    // Retention = 30d for this org.
+    await request()
+      .put("/api/public-api/bills/slow-queries/config")
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ thresholdMs: 0, sampleRate: 1, retentionDays: 30 });
+
+    // One old row (45d) and one fresh row.
+    await exec(sql`
+      INSERT INTO public_api_bills_slow_queries
+        (org_id, branch_id, api_key_id, filters, db_time_ms, row_count,
+         plan_summary, created_at)
+      VALUES
+        (${ORG_ID}, ${branchId}, ${apiKeyId}, '{}'::jsonb, 100, 0,
+         'Limit', NOW() - interval '45 days'),
+        (${ORG_ID}, ${branchId}, ${apiKeyId}, '{}'::jsonb, 100, 0,
+         'Limit', NOW())
+    `);
+
+    const res = await purgeOldSlowBillsQueries();
+    expect(res.cleared).toBeGreaterThanOrEqual(1);
+
+    // The fresh row survives, the 45d row is gone.
+    const remaining = await countSlowRows();
+    expect(remaining).toBe(1);
+
+    const stats = await getSlowQueryRetentionStats(ORG_ID, null);
+    expect(stats.retentionDays).toBe(30);
+    expect(stats.lastPurgeAt).not.toBeNull();
+    expect(stats.lastPurgeCleared).toBeGreaterThanOrEqual(1);
+    expect(stats.totalRows).toBeGreaterThanOrEqual(1);
+    expect(stats.bytesHeld).toBeGreaterThan(0);
+  });
+
+  it("retention-stats endpoint is admin-gated", async () => {
+    const anon = await request().get(
+      "/api/public-api/bills/slow-queries/retention-stats",
+    );
+    expect(anon.status).toBe(401);
+
+    const ok = await request()
+      .get("/api/public-api/bills/slow-queries/retention-stats")
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(ok.status).toBe(200);
+    expect(typeof ok.body.retentionDays).toBe("number");
+    expect(typeof ok.body.totalRows).toBe("number");
+    expect(typeof ok.body.bytesHeld).toBe("number");
+  });
+});

@@ -497,11 +497,33 @@ let slowQueriesListResponse: {
   limit: number;
   offset: number;
 } = { rows: [], total: 0, limit: 25, offset: 0 };
-let slowQueriesConfig: { thresholdMs: number; sampleRate: number } = {
+let slowQueriesConfig: { thresholdMs: number; sampleRate: number; retentionDays: number } = {
   thresholdMs: 250,
   sampleRate: 1,
+  retentionDays: 30,
 };
-let slowQueriesConfigPuts: Array<{ thresholdMs: number; sampleRate: number }> = [];
+let slowQueriesConfigPuts: Array<{ thresholdMs: number; sampleRate: number; retentionDays?: number }> = [];
+// Task #842 — slow-query log retention stats (mirrors the deliveries
+// retention card). Distinct from the webhook `retentionStats` fixture
+// above because the slow-query stats expose `totalRows`/`cumulativeCleared`
+// rather than the deliveries-specific byte fields.
+let slowQueriesRetentionStats: {
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  cumulativeCleared: number;
+  totalRows: number;
+  bytesHeld: number;
+} = {
+  retentionDays: 30,
+  purgeIntervalMs: 3_600_000,
+  lastPurgeAt: null,
+  lastPurgeCleared: 0,
+  cumulativeCleared: 0,
+  totalRows: 0,
+  bytesHeld: 0,
+};
 
 // Task #364: when set, GET /public-api/webhooks/saved-views returns
 // this payload instead of falling through to the localStorage-backed
@@ -850,6 +872,13 @@ vi.mock("@/lib/authFetch", () => ({
       if (method === "PUT" || method === "DELETE") return json({ ok: true });
       return json(auditHistoryFiltersResponse);
     }
+    // Task #842 — slow-query log retention stats. Must be matched BEFORE
+    // the generic `/retention-stats` catch-all below (which returns the
+    // deliveries `retentionStats` shape that lacks `totalRows`/
+    // `cumulativeCleared` and would crash the slow-query stats block).
+    if (url.includes("/public-api/bills/slow-queries/retention-stats")) {
+      return json(slowQueriesRetentionStats);
+    }
     if (url.includes("/retention-stats")) return json(retentionStats);
     // Task #881 — noisiest-subscriptions panel feed. Match BEFORE the
     // generic /public-api/webhooks branch so the new link-target test
@@ -877,8 +906,16 @@ vi.mock("@/lib/authFetch", () => ({
           const body = JSON.parse(((init?.body as string) ?? "{}")) as {
             thresholdMs: number;
             sampleRate: number;
+            retentionDays?: number;
           };
-          slowQueriesConfig = body;
+          slowQueriesConfig = {
+            thresholdMs: body.thresholdMs,
+            sampleRate: body.sampleRate,
+            retentionDays:
+              typeof body.retentionDays === "number"
+                ? body.retentionDays
+                : slowQueriesConfig.retentionDays,
+          };
           slowQueriesConfigPuts.push(body);
         } catch {
           /* malformed body — fall through to existing config */
@@ -1139,6 +1176,33 @@ vi.mock("@/lib/authFetch", () => ({
     }
     if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
     if (url.includes("/admin/branches")) return json([]);
+    // Replay-backfill status card: the deliveries tab renders this card
+    // unconditionally and reads `data.lastRunRows` with no field guard,
+    // so the catch-all `{}` reply crashes the render. Answer with a
+    // well-typed zero payload (same defensive pattern as the purge-
+    // history / digest-activity branches above) so any test that mounts
+    // the deliveries tab keeps rendering.
+    if (url.includes("/public-api/webhooks/admin/signed-at-backfill-status")) {
+      return json({
+        lastRunAt: null,
+        lastRunRows: 0,
+        lastRunDurationMs: 0,
+        cumulativeRows: 0,
+        runCount: 0,
+      });
+    }
+    // Redaction-keys editor card (org-admin gated). Reads `data.keys`
+    // with no field guard, so the catch-all `{}` reply crashes the
+    // render once a test flips `mockedRoles` to org_admin. Same
+    // defensive pattern as the other deliveries-tab cards above.
+    if (url.includes("/admin/webhook-redaction-keys")) {
+      return json({
+        keys: [],
+        defaults: [],
+        maxKeys: 100,
+        maxKeyLength: 100,
+      });
+    }
     // Task #524: audit-history/filters is handled earlier (above) via
     // the `auditHistoryFiltersResponse` fixture. Keep this block free
     // of a second handler so per-test overrides flow through one path.
@@ -1413,7 +1477,16 @@ describe("WebhookSubscriptions retention staleness", () => {
     // test that overrode them doesn't leak rows or a non-default
     // threshold into the next renderPage().
     slowQueriesListResponse = { rows: [], total: 0, limit: 25, offset: 0 };
-    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1 };
+    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1, retentionDays: 30 };
+    slowQueriesRetentionStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 3_600_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      cumulativeCleared: 0,
+      totalRows: 0,
+      bytesHeld: 0,
+    };
     slowQueriesConfigPuts = [];
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
@@ -14374,12 +14447,21 @@ describe("Task #250: slow /v1/bills audit-log card", () => {
     toastSpy.mockClear();
     mockedRoles.length = 0;
     slowQueriesListResponse = { rows: [], total: 0, limit: 25, offset: 0 };
-    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1 };
+    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1, retentionDays: 30 };
+    slowQueriesRetentionStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 3_600_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      cumulativeCleared: 0,
+      totalRows: 0,
+      bytesHeld: 0,
+    };
     slowQueriesConfigPuts = [];
   });
 
   it("seeds the threshold + sample-rate inputs from the per-org server config", async () => {
-    slowQueriesConfig = { thresholdMs: 500, sampleRate: 0.25 };
+    slowQueriesConfig = { thresholdMs: 500, sampleRate: 0.25, retentionDays: 30 };
     renderPage();
 
     const threshold = (await screen.findByTestId(
@@ -14485,7 +14567,7 @@ describe("Task #250: slow /v1/bills audit-log card", () => {
 
     await waitFor(() => {
       expect(slowQueriesConfigPuts).toEqual([
-        { thresholdMs: 750, sampleRate: 0.5 },
+        { thresholdMs: 750, sampleRate: 0.5, retentionDays: 30 },
       ]);
     });
     await waitFor(() => {

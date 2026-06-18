@@ -11643,12 +11643,31 @@ export default function WebhookSubscriptions() {
       `/public-api/bills/slow-queries?limit=${slowQueriesPageSize}&offset=0`,
     ),
   });
-  const slowQueryConfigQuery = useQuery<{ thresholdMs: number; sampleRate: number }>({
+  const slowQueryConfigQuery = useQuery<{ thresholdMs: number; sampleRate: number; retentionDays: number }>({
     queryKey: ["public-api-bills-slow-queries-config"],
     queryFn: () => jsonFetch("/public-api/bills/slow-queries/config"),
   });
+  // Task #842 — retention stats for the slow-query log. Mirrors the
+  // deliveries retention card: configured window + last background
+  // purge tick + the org's current row count and approximate bytes
+  // held. Refetched on the same cadence as the deliveries retention
+  // card so a quick visit doesn't show a stale picture.
+  const slowQueryRetentionQuery = useQuery<{
+    retentionDays: number;
+    purgeIntervalMs: number;
+    lastPurgeAt: string | null;
+    lastPurgeCleared: number;
+    cumulativeCleared: number;
+    totalRows: number;
+    bytesHeld: number;
+  }>({
+    queryKey: ["public-api-bills-slow-queries-retention-stats"],
+    queryFn: () => jsonFetch("/public-api/bills/slow-queries/retention-stats"),
+    refetchInterval: 60_000,
+  });
   const [slowThresholdInput, setSlowThresholdInput] = useState<string>("");
   const [slowSampleRateInput, setSlowSampleRateInput] = useState<string>("");
+  const [slowRetentionInput, setSlowRetentionInput] = useState<string>("");
   // Seed the editable inputs from the server config the first time it
   // arrives, but don't keep clobbering local edits on every refetch —
   // an admin in the middle of typing should not have their value
@@ -11664,20 +11683,27 @@ export default function WebhookSubscriptions() {
     ) {
       setSlowThresholdInput(String(cfg.thresholdMs));
       setSlowSampleRateInput(String(cfg.sampleRate));
+      if (typeof cfg.retentionDays === "number") {
+        setSlowRetentionInput(String(cfg.retentionDays));
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slowQueryConfigQuery.data]);
   const updateSlowQueryConfig = useMutation({
-    mutationFn: (body: { thresholdMs: number; sampleRate: number }) =>
-      jsonFetch<{ thresholdMs: number; sampleRate: number }>(
+    mutationFn: (body: { thresholdMs: number; sampleRate: number; retentionDays: number }) =>
+      jsonFetch<{ thresholdMs: number; sampleRate: number; retentionDays: number }>(
         "/public-api/bills/slow-queries/config",
         { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
       ),
     onSuccess: (out) => {
       qc.invalidateQueries({ queryKey: ["public-api-bills-slow-queries-config"] });
       qc.invalidateQueries({ queryKey: ["public-api-bills-slow-queries"] });
+      qc.invalidateQueries({ queryKey: ["public-api-bills-slow-queries-retention-stats"] });
       setSlowThresholdInput(String(out.thresholdMs));
       setSlowSampleRateInput(String(out.sampleRate));
+      if (typeof out.retentionDays === "number") {
+        setSlowRetentionInput(String(out.retentionDays));
+      }
       toast({ title: "Slow-query config saved" });
     },
     onError: (e: unknown) => {
@@ -22593,6 +22619,20 @@ export default function WebhookSubscriptions() {
                 className="w-32"
               />
             </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="slow-retention-days">Retention (days)</Label>
+              <Input
+                id="slow-retention-days"
+                data-testid="input-slow-retention-days"
+                type="number"
+                min={1}
+                max={1825}
+                value={slowRetentionInput}
+                onChange={(e) => setSlowRetentionInput(e.target.value)}
+                disabled={!isOrgAdmin || updateSlowQueryConfig.isPending}
+                className="w-32"
+              />
+            </div>
             {isOrgAdmin && (
               <Button
                 size="sm"
@@ -22603,11 +22643,13 @@ export default function WebhookSubscriptions() {
                   typeof slowQueryConfigQuery.data.thresholdMs !== "number" ||
                   typeof slowQueryConfigQuery.data.sampleRate !== "number" ||
                   (Number(slowThresholdInput) === slowQueryConfigQuery.data.thresholdMs &&
-                    Number(slowSampleRateInput) === slowQueryConfigQuery.data.sampleRate)
+                    Number(slowSampleRateInput) === slowQueryConfigQuery.data.sampleRate &&
+                    Number(slowRetentionInput) === slowQueryConfigQuery.data.retentionDays)
                 }
                 onClick={() => {
                   const t = Number(slowThresholdInput);
                   const r = Number(slowSampleRateInput);
+                  const d = Number(slowRetentionInput);
                   if (!Number.isFinite(t) || t < 0 || t > 60000) {
                     toast({
                       title: "Invalid threshold",
@@ -22624,7 +22666,19 @@ export default function WebhookSubscriptions() {
                     });
                     return;
                   }
-                  updateSlowQueryConfig.mutate({ thresholdMs: t, sampleRate: r });
+                  if (!Number.isFinite(d) || d < 1 || d > 1825) {
+                    toast({
+                      title: "Invalid retention",
+                      description: "Must be between 1 and 1825 days.",
+                      variant: "destructive",
+                    });
+                    return;
+                  }
+                  updateSlowQueryConfig.mutate({
+                    thresholdMs: t,
+                    sampleRate: r,
+                    retentionDays: d,
+                  });
                 }}
               >
                 {updateSlowQueryConfig.isPending ? "Saving..." : "Save"}
@@ -22636,6 +22690,55 @@ export default function WebhookSubscriptions() {
               </span>
             )}
           </div>
+
+          {/* Task #842 — retention stats. Surfaces the auto-purge policy
+              (configured window + last background tick) plus the org's
+              current row count and approximate bytes held, the same way
+              the deliveries retention card does, so admins can reason
+              about how the log stays bounded. */}
+          {slowQueryRetentionQuery.data &&
+            typeof slowQueryRetentionQuery.data.totalRows === "number" &&
+            typeof slowQueryRetentionQuery.data.cumulativeCleared === "number" && (
+            <div
+              className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-md border bg-muted/30 p-3 text-sm"
+              data-testid="block-slow-retention-stats"
+            >
+              <div>
+                <div className="text-xs uppercase text-muted-foreground">Retention</div>
+                <div className="tabular-nums" data-testid="text-slow-retention-days">
+                  {slowQueryRetentionQuery.data.retentionDays} days
+                </div>
+              </div>
+              <div>
+                <div className="text-xs uppercase text-muted-foreground">Rows held</div>
+                <div className="tabular-nums" data-testid="text-slow-total-rows">
+                  {slowQueryRetentionQuery.data.totalRows.toLocaleString()}
+                  <span className="text-muted-foreground">
+                    {" "}(~{formatBytes(slowQueryRetentionQuery.data.bytesHeld)})
+                  </span>
+                </div>
+              </div>
+              <div>
+                <div className="text-xs uppercase text-muted-foreground">Last purge</div>
+                <div data-testid="text-slow-last-purge">
+                  {slowQueryRetentionQuery.data.lastPurgeAt
+                    ? new Date(slowQueryRetentionQuery.data.lastPurgeAt).toLocaleString()
+                    : "never"}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs uppercase text-muted-foreground">Cleared (last / total)</div>
+                <div className="tabular-nums" data-testid="text-slow-cleared">
+                  {slowQueryRetentionQuery.data.lastPurgeCleared.toLocaleString()}
+                  {" / "}
+                  {slowQueryRetentionQuery.data.cumulativeCleared.toLocaleString()}
+                  {slowQueryRetentionQuery.data.purgeIntervalMs === 0 && (
+                    <span className="ml-1 text-amber-600">(purger disarmed)</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {slowQueriesQuery.isLoading && (
             <div className="text-sm text-muted-foreground" data-testid="text-slow-loading">

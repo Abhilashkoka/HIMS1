@@ -25,6 +25,7 @@ import {
 import { startSharedViewHideDigestScheduler } from "./services/public-api/saved-views-hide-digest";
 import { startAuthorHideDigestScheduler } from "./services/public-api/saved-views-author-digest";
 import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
+import { startSlowBillsQueryPurger } from "./services/public-api/bills-slow-queries";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 import { shutdownSharedViewEventsBus } from "./realtime/sharedViewEventsBus";
 
@@ -63,6 +64,11 @@ startUndoStagingJanitor();
 // can't grow unboundedly. The summary panel only ever queries the
 // last 30 days, so anything older is dead weight.
 startFilterRescueEventsPurger();
+// Task #842 — prune `public_api_bills_slow_queries` rows past each org's
+// configured retention window (default 30d) on an hourly cadence so the
+// slow-query audit log can't grow unboundedly. Mirrors the webhook
+// delivery-body purger. Disarm with BILLS_SLOW_QUERY_PURGE_INTERVAL_MS=0.
+startSlowBillsQueryPurger();
 // Task #1291 — re-page on-call when a purger incident has been open
 // for too long without recovering (default 12h). The first-cross
 // alert dispatch + cooldown gates an admin sees on the WebhookSubscriptions
