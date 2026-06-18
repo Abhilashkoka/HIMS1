@@ -1059,7 +1059,24 @@ export default function CancellationMappings() {
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result ?? "");
-      importCsv.mutate(text);
+      // Task #816 — route file uploads through the same dry-run preview
+      // as the paste flow instead of committing immediately. Load the
+      // file contents into the textarea (so the admin can review/edit
+      // and the preview-gating `importPreview.csv === pastedCsv` check
+      // holds), then run a dry-run preview the admin must explicitly
+      // Apply. Nothing is written until they click "Apply previewed
+      // batch".
+      const normalised = normalisePastedCsv(text);
+      setPastedCsv(text);
+      if (!normalised.trim()) {
+        toast({
+          title: "Empty file",
+          description: "The selected file has no rows to import.",
+          variant: "destructive",
+        });
+        return;
+      }
+      previewImportCsv.mutate(normalised);
     };
     reader.onerror = () =>
       toast({
@@ -1110,10 +1127,12 @@ export default function CancellationMappings() {
           <CardTitle>Bulk import / export</CardTitle>
           <CardDescription>
             Download all current mappings as CSV, edit them in a spreadsheet,
-            then upload the file — or paste the rows directly below — to
-            apply the changes. Existing phrases are updated, new ones are
-            inserted, and bad rows are reported below without stopping the
-            rest of the import. Header row is{" "}
+            then upload the file — or paste the rows directly below. You'll
+            first see a dry-run preview of exactly what would change (inserts,
+            updates and errors) and nothing is saved until you click{" "}
+            <strong>Apply previewed batch</strong>. Existing phrases are
+            updated, new ones are inserted, and bad rows are reported without
+            stopping the rest of the import. Header row is{" "}
             <code>phrase,category</code> (also accepts tab-separated rows
             copied straight from a spreadsheet).
           </CardDescription>
@@ -1132,11 +1151,12 @@ export default function CancellationMappings() {
             <Button
               variant="outline"
               onClick={() => fileInputRef.current?.click()}
-              disabled={importCsv.isPending}
+              disabled={importCsv.isPending || previewImportCsv.isPending}
               data-testid="button-import-mappings-csv"
+              title="Pick a CSV file — you'll see a dry-run preview of what would change before anything is saved."
             >
               <Upload className="h-4 w-4 mr-1" />
-              {importCsv.isPending ? "Importing…" : "Import CSV"}
+              {previewImportCsv.isPending ? "Reading…" : "Import CSV"}
             </Button>
             <input
               ref={fileInputRef}

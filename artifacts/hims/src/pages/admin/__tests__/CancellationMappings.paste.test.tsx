@@ -480,6 +480,54 @@ describe("Task #261: paste-CSV bulk import", () => {
     expect(screen.queryByTestId("import-preview")).toBeNull();
   });
 
+  it("previews an uploaded CSV file instead of committing it immediately (Task #816)", async () => {
+    previewResponse = {
+      inserted: 1,
+      updated: 0,
+      errors: 0,
+      results: [
+        { row: 1, phrase: "re-billed", category: "re_billed", status: "inserted" },
+      ],
+    };
+    importResponse = {
+      inserted: 1,
+      updated: 0,
+      errors: 0,
+      results: previewResponse.results,
+    };
+    renderPage();
+    const fileInput = (await screen.findByTestId(
+      "input-import-mappings-file",
+    )) as HTMLInputElement;
+    const csv = "phrase,category\nre-billed,re_billed\n";
+    const file = new File([csv], "mappings.csv", { type: "text/csv" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    // The upload runs a dry-run preview (`?dryRun=1`) — nothing is
+    // committed until the admin explicitly clicks Apply.
+    await waitFor(() => expect(previewPayloads).toHaveLength(1));
+    expect(previewPayloads[0]).toBe(csv);
+    expect(importPayloads).toHaveLength(0);
+
+    // Preview panel surfaces the would-insert summary and the textarea
+    // is populated with the file contents so the admin can review/edit.
+    expect(
+      await screen.findByTestId("import-preview-would-insert"),
+    ).toHaveTextContent("1 would insert");
+    const ta = screen.getByTestId(
+      "textarea-paste-mappings-csv",
+    ) as HTMLTextAreaElement;
+    expect(ta.value).toBe(csv);
+
+    // Apply commits the previewed batch.
+    fireEvent.click(screen.getByTestId("button-apply-previewed-import"));
+    await waitFor(() => expect(importPayloads).toHaveLength(1));
+    expect(importPayloads[0]).toBe(csv);
+    expect(
+      await screen.findByTestId("import-summary-inserted"),
+    ).toHaveTextContent("1 inserted");
+  });
+
   it("clears the textarea when the explicit Clear button is clicked", async () => {
     renderPage();
     const ta = (await screen.findByTestId(
