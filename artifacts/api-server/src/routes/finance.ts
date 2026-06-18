@@ -650,6 +650,9 @@ async function bootstrapFinanceTables() {
         org_id INTEGER NOT NULL,
         bank_account_id INTEGER REFERENCES fin_account_master(id),
         auto_match_enabled BOOLEAN NOT NULL DEFAULT true,
+        date_window_days INTEGER NOT NULL DEFAULT 0,
+        amount_tolerance NUMERIC(14,2) NOT NULL DEFAULT 0,
+        require_utr BOOLEAN NOT NULL DEFAULT false,
         updated_by INTEGER,
         updated_at TIMESTAMP DEFAULT NOW(),
         created_at TIMESTAMP DEFAULT NOW()
@@ -660,6 +663,14 @@ async function bootstrapFinanceTables() {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_bank_recon_settings_org_default
         ON fin_bank_recon_settings(org_id)
         WHERE bank_account_id IS NULL;
+      -- Task #850: per-account tolerance knobs. Added via ALTER so existing
+      -- deployments (rows created under Task #773) pick up the new columns
+      -- with the strict defaults that preserve today's auto-match behaviour:
+      -- same calendar day (window 0), exact amount (tolerance 0), and
+      -- UTR-or-cheque hits allowed (require_utr false).
+      ALTER TABLE fin_bank_recon_settings ADD COLUMN IF NOT EXISTS date_window_days INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE fin_bank_recon_settings ADD COLUMN IF NOT EXISTS amount_tolerance NUMERIC(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE fin_bank_recon_settings ADD COLUMN IF NOT EXISTS require_utr BOOLEAN NOT NULL DEFAULT false;
     `);
 
     // Task #103: GRN ↔ Purchase invoice link table.
@@ -6374,24 +6385,53 @@ router.post("/finance/bank-recon/unmatch", requireAuth, requireRbac("finance",nu
   }
 });
 
-// Task #773: returns the effective auto-match setting for a bank account,
-// preferring a per-account override over the org-wide default and falling
-// back to "enabled" when nothing has been configured. Splitting this out
-// keeps the upload handler honest and lets the GET /settings endpoint
-// surface what would happen without re-deriving the rule client-side.
-async function getAutoMatchEnabled(orgId: number, bankAccountId: number): Promise<boolean> {
+// Task #773 / #850: the effective auto-match configuration for a bank
+// account. `enabled` is the original on/off toggle; the tolerance knobs
+// (Task #850) let finance staff loosen the otherwise-strict rule per
+// account. The strict defaults (window 0 = same day, tolerance 0 = exact
+// amount, require_utr false = accept UTR or cheque) reproduce the Task #773
+// behaviour when nothing has been configured.
+type AutoMatchConfig = {
+  enabled: boolean;
+  dateWindowDays: number;
+  amountTolerance: number;
+  requireUtr: boolean;
+};
+
+const STRICT_AUTO_MATCH: AutoMatchConfig = {
+  enabled: true,
+  dateWindowDays: 0,
+  amountTolerance: 0,
+  requireUtr: false,
+};
+
+function autoMatchConfigFromRow(row: any): AutoMatchConfig {
+  return {
+    enabled: Boolean(row.auto_match_enabled),
+    dateWindowDays: Math.max(0, Number(row.date_window_days ?? 0) || 0),
+    amountTolerance: Math.max(0, Number(row.amount_tolerance ?? 0) || 0),
+    requireUtr: Boolean(row.require_utr),
+  };
+}
+
+// Returns the effective auto-match config for a bank account, preferring a
+// per-account override over the org-wide default and falling back to the
+// strict defaults when nothing has been configured. Splitting this out keeps
+// the upload handler honest and lets the GET /settings endpoint surface what
+// would happen without re-deriving the rule client-side.
+async function getAutoMatchConfig(orgId: number, bankAccountId: number): Promise<AutoMatchConfig> {
   const r = await pool.query(
-    `SELECT bank_account_id, auto_match_enabled
+    `SELECT bank_account_id, auto_match_enabled, date_window_days, amount_tolerance, require_utr
        FROM fin_bank_recon_settings
       WHERE org_id = $1 AND (bank_account_id = $2 OR bank_account_id IS NULL)`,
     [orgId, bankAccountId],
   );
-  if (r.rows.length === 0) return true;
+  if (r.rows.length === 0) return { ...STRICT_AUTO_MATCH };
   // Prefer the per-account override when both rows exist.
   const account = r.rows.find((row: any) => Number(row.bank_account_id) === Number(bankAccountId));
-  if (account) return Boolean(account.auto_match_enabled);
+  if (account) return autoMatchConfigFromRow(account);
   const orgDefault = r.rows.find((row: any) => row.bank_account_id === null);
-  return orgDefault ? Boolean(orgDefault.auto_match_enabled) : true;
+  return orgDefault ? autoMatchConfigFromRow(orgDefault) : { ...STRICT_AUTO_MATCH };
 }
 
 // Task #773: walks the just-inserted statement rows and links any pair that
@@ -6410,6 +6450,7 @@ async function autoMatchInsertedStatements(
   bankAccountId: number,
   statementIds: number[],
   userId: number,
+  config: AutoMatchConfig = STRICT_AUTO_MATCH,
 ): Promise<{ pairs: Array<{ statement_id: number; journal_entry_id: number; amount: number }> }> {
   if (statementIds.length === 0) return { pairs: [] };
 
@@ -6459,12 +6500,17 @@ async function autoMatchInsertedStatements(
   const payments = await client.query(payQ, payParams);
 
   const norm = (s: any) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
-  const sameDay = (a: any, b: any) => {
+  // Task #850: the date gate is now a configurable +/- window rather than a
+  // hard "same calendar day". A window of 0 reproduces the original rule.
+  const withinDateWindow = (a: any, b: any, windowDays: number) => {
     const da = new Date(a).getTime();
     const db = new Date(b).getTime();
     if (!Number.isFinite(da) || !Number.isFinite(db)) return false;
-    return Math.abs(Math.round((da - db) / 86400000)) === 0;
+    return Math.abs(Math.round((da - db) / 86400000)) <= Math.max(0, windowDays);
   };
+  // Float-comparison epsilon kept below any sane rupee tolerance so that a
+  // tolerance of 0 still means "exact to the paisa".
+  const AMOUNT_EPS = 0.005;
 
   const usedJournals = new Set<number>();
   const pairs: Array<{ statement_id: number; journal_entry_id: number; amount: number }> = [];
@@ -6476,14 +6522,19 @@ async function autoMatchInsertedStatements(
     for (const p of payments.rows) {
       if (usedJournals.has(Number(p.journal_entry_id))) continue;
       const payAmt = Number(p.bank_credit_amount || 0);
-      if (Math.abs(stmtAmt - payAmt) > 0.01) continue;
+      if (Math.abs(stmtAmt - payAmt) > config.amountTolerance + AMOUNT_EPS) continue;
       const payDate = p.payment_date || p.entry_date;
-      if (!sameDay(stmt.transaction_date, payDate)) continue;
+      if (!withinDateWindow(stmt.transaction_date, payDate, config.dateWindowDays)) continue;
       const utr = norm(p.utr_number);
       const chq = norm(p.cheque_number);
       const utrHit = utr.length > 0 && stmtRef.includes(utr);
       const chqHit = chq.length > 0 && stmtRef.includes(chq);
-      if (!utrHit && !chqHit) continue;
+      // require_utr drops the cheque-only fallback: only a UTR hit qualifies.
+      if (config.requireUtr) {
+        if (!utrHit) continue;
+      } else if (!utrHit && !chqHit) {
+        continue;
+      }
       chosen = p;
       break;
     }
@@ -6568,7 +6619,8 @@ router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",
       return res.status(403).json({ error: "Forbidden: out of branch scope" });
     }
 
-    const autoMatchEnabled = await getAutoMatchEnabled(orgId, bankAccountId);
+    const autoMatchConfig = await getAutoMatchConfig(orgId, bankAccountId);
+    const autoMatchEnabled = autoMatchConfig.enabled;
 
     await client.query("BEGIN");
     const insertedIds: number[] = [];
@@ -6583,7 +6635,7 @@ router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",
 
     let autoMatched = 0;
     if (autoMatchEnabled) {
-      const result = await autoMatchInsertedStatements(client, req, orgId, bankAccountId, insertedIds, userId);
+      const result = await autoMatchInsertedStatements(client, req, orgId, bankAccountId, insertedIds, userId, autoMatchConfig);
       autoMatched = result.pairs.length;
     }
     await client.query("COMMIT");
@@ -6623,7 +6675,7 @@ router.get("/finance/bank-recon/settings", requireAuth, requireRbac("finance",nu
   try {
     const { orgId } = getUser(req);
     const r = await pool.query(
-      `SELECT bank_account_id, auto_match_enabled, updated_at, updated_by
+      `SELECT bank_account_id, auto_match_enabled, date_window_days, amount_tolerance, require_utr, updated_at, updated_by
          FROM fin_bank_recon_settings
         WHERE org_id = $1
         ORDER BY bank_account_id NULLS FIRST`,
@@ -6632,14 +6684,23 @@ router.get("/finance/bank-recon/settings", requireAuth, requireRbac("finance",nu
     const orgDefaultRow = r.rows.find((row: any) => row.bank_account_id === null);
     const overrides = r.rows.filter((row: any) => row.bank_account_id !== null);
     res.json({
+      // Task #850: expose the strict defaults so the UI can render sensible
+      // values even before anything has been configured.
+      defaults: { ...STRICT_AUTO_MATCH },
       org_default: {
-        auto_match_enabled: orgDefaultRow ? Boolean(orgDefaultRow.auto_match_enabled) : true,
+        auto_match_enabled: orgDefaultRow ? Boolean(orgDefaultRow.auto_match_enabled) : STRICT_AUTO_MATCH.enabled,
+        date_window_days: orgDefaultRow ? Number(orgDefaultRow.date_window_days) : STRICT_AUTO_MATCH.dateWindowDays,
+        amount_tolerance: orgDefaultRow ? Number(orgDefaultRow.amount_tolerance) : STRICT_AUTO_MATCH.amountTolerance,
+        require_utr: orgDefaultRow ? Boolean(orgDefaultRow.require_utr) : STRICT_AUTO_MATCH.requireUtr,
         is_explicit: Boolean(orgDefaultRow),
         updated_at: orgDefaultRow?.updated_at ?? null,
       },
       account_overrides: overrides.map((row: any) => ({
         bank_account_id: Number(row.bank_account_id),
         auto_match_enabled: Boolean(row.auto_match_enabled),
+        date_window_days: Number(row.date_window_days),
+        amount_tolerance: Number(row.amount_tolerance),
+        require_utr: Boolean(row.require_utr),
         updated_at: row.updated_at,
       })),
     });
@@ -6671,29 +6732,92 @@ router.put("/finance/bank-recon/settings", requireAuth, requireRbac("finance",nu
       bankAccountId = parsed;
     }
 
+    // Task #850: tolerance knobs. Each is optional in the request — when a
+    // field is omitted we preserve the existing row value (so a toggle-only
+    // PUT never silently resets tolerances), falling back to the strict
+    // default when no row exists yet. Bounds keep the values sane: a 0-30 day
+    // window, a non-negative amount tolerance capped to avoid runaway matches.
+    const existing = await pool.query(
+      bankAccountId === null
+        ? `SELECT date_window_days, amount_tolerance, require_utr FROM fin_bank_recon_settings WHERE org_id = $1 AND bank_account_id IS NULL`
+        : `SELECT date_window_days, amount_tolerance, require_utr FROM fin_bank_recon_settings WHERE org_id = $1 AND bank_account_id = $2`,
+      bankAccountId === null ? [orgId] : [orgId, bankAccountId],
+    );
+    const prior = existing.rows[0];
+
+    const resolveNumber = (
+      raw: any,
+      fallback: number,
+      min: number,
+      max: number,
+      mustBeInt: boolean,
+    ): number | null => {
+      if (raw === undefined) return fallback;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return null;
+      if (mustBeInt && !Number.isInteger(n)) return null;
+      if (n < min || n > max) return null;
+      return n;
+    };
+
+    const dateWindowInt = resolveNumber(
+      req.body?.date_window_days,
+      prior ? Number(prior.date_window_days) : STRICT_AUTO_MATCH.dateWindowDays,
+      0, 30, true,
+    );
+    if (dateWindowInt === null) return res.status(400).json({ error: "date_window_days must be an integer between 0 and 30" });
+
+    const amountTolerance = resolveNumber(
+      req.body?.amount_tolerance,
+      prior ? Number(prior.amount_tolerance) : STRICT_AUTO_MATCH.amountTolerance,
+      0, 100000, false,
+    );
+    if (amountTolerance === null) return res.status(400).json({ error: "amount_tolerance must be a number between 0 and 100000" });
+
+    // Parse require_utr as a strict boolean rather than truthy-coercing, so a
+    // string body value like "false" from a third-party client isn't read as
+    // true. Accept real booleans and the canonical string forms.
+    const rawRequireUtr = req.body?.require_utr;
+    let requireUtr: boolean;
+    if (rawRequireUtr === undefined) {
+      requireUtr = prior ? Boolean(prior.require_utr) : STRICT_AUTO_MATCH.requireUtr;
+    } else if (typeof rawRequireUtr === "boolean") {
+      requireUtr = rawRequireUtr;
+    } else if (rawRequireUtr === "true" || rawRequireUtr === "false") {
+      requireUtr = rawRequireUtr === "true";
+    } else {
+      return res.status(400).json({ error: "require_utr must be a boolean" });
+    }
+
     // Two upsert paths because the partial unique indexes can't both be
     // referenced by a single ON CONFLICT clause: bank_account_id NULL uses
     // `uq_fin_bank_recon_settings_org_default`, the rest use
     // `uq_fin_bank_recon_settings_account`.
     if (bankAccountId === null) {
       await pool.query(
-        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, updated_by)
-         VALUES ($1, NULL, $2, $3)
+        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, date_window_days, amount_tolerance, require_utr, updated_by)
+         VALUES ($1, NULL, $2, $3, $4, $5, $6)
          ON CONFLICT (org_id) WHERE bank_account_id IS NULL
          DO UPDATE SET auto_match_enabled = EXCLUDED.auto_match_enabled,
+                       date_window_days = EXCLUDED.date_window_days,
+                       amount_tolerance = EXCLUDED.amount_tolerance,
+                       require_utr = EXCLUDED.require_utr,
                        updated_by = EXCLUDED.updated_by,
                        updated_at = NOW()`,
-        [orgId, enabled, userId],
+        [orgId, enabled, dateWindowInt, amountTolerance, requireUtr, userId],
       );
     } else {
       await pool.query(
-        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, updated_by)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, date_window_days, amount_tolerance, require_utr, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (org_id, bank_account_id) WHERE bank_account_id IS NOT NULL
          DO UPDATE SET auto_match_enabled = EXCLUDED.auto_match_enabled,
+                       date_window_days = EXCLUDED.date_window_days,
+                       amount_tolerance = EXCLUDED.amount_tolerance,
+                       require_utr = EXCLUDED.require_utr,
                        updated_by = EXCLUDED.updated_by,
                        updated_at = NOW()`,
-        [orgId, bankAccountId, enabled, userId],
+        [orgId, bankAccountId, enabled, dateWindowInt, amountTolerance, requireUtr, userId],
       );
     }
 
@@ -6702,12 +6826,25 @@ router.put("/finance/bank-recon/settings", requireAuth, requireRbac("finance",nu
       entityId: bankAccountId ?? 0,
       action: "update",
       changeReason: bankAccountId === null
-        ? `Org-default bank-recon auto-match set to ${enabled}`
-        : `Bank account #${bankAccountId} auto-match set to ${enabled}`,
-      metadata: { auto_match_enabled: enabled, bank_account_id: bankAccountId },
+        ? `Org-default bank-recon auto-match set to ${enabled} (window ${dateWindowInt}d, tolerance ${amountTolerance}, require UTR ${requireUtr})`
+        : `Bank account #${bankAccountId} auto-match set to ${enabled} (window ${dateWindowInt}d, tolerance ${amountTolerance}, require UTR ${requireUtr})`,
+      metadata: {
+        auto_match_enabled: enabled,
+        bank_account_id: bankAccountId,
+        date_window_days: dateWindowInt,
+        amount_tolerance: amountTolerance,
+        require_utr: requireUtr,
+      },
     }).catch(() => {});
 
-    return res.json({ org_id: orgId, bank_account_id: bankAccountId, auto_match_enabled: enabled });
+    return res.json({
+      org_id: orgId,
+      bank_account_id: bankAccountId,
+      auto_match_enabled: enabled,
+      date_window_days: dateWindowInt,
+      amount_tolerance: amountTolerance,
+      require_utr: requireUtr,
+    });
   } catch (e: any) {
     return res.status(500).json({ error: e.message });
   }

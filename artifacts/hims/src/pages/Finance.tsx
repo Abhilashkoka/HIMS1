@@ -4071,8 +4071,23 @@ function BankReconTab() {
   const autoMatchedUrl = bankId ? `/api/finance/bank-recon/auto-matched?bank_account_id=${bankId}&days=${autoMatchedDays}` : "";
   const { data: autoMatchedRows, reload: reloadAutoMatched } = useFetch<any[]>(autoMatchedUrl, [bankId, autoMatchedDays]);
   const { data: settings, reload: reloadSettings } = useFetch<{
-    org_default: { auto_match_enabled: boolean; is_explicit: boolean; updated_at: string | null };
-    account_overrides: Array<{ bank_account_id: number; auto_match_enabled: boolean; updated_at: string | null }>;
+    defaults?: { enabled: boolean; dateWindowDays: number; amountTolerance: number; requireUtr: boolean };
+    org_default: {
+      auto_match_enabled: boolean;
+      date_window_days: number;
+      amount_tolerance: number;
+      require_utr: boolean;
+      is_explicit: boolean;
+      updated_at: string | null;
+    };
+    account_overrides: Array<{
+      bank_account_id: number;
+      auto_match_enabled: boolean;
+      date_window_days: number;
+      amount_tolerance: number;
+      require_utr: boolean;
+      updated_at: string | null;
+    }>;
   }>("/api/finance/bank-recon/settings");
 
   const accountOverride = useMemo(() => {
@@ -4083,6 +4098,52 @@ function BankReconTab() {
   const effectiveAutoMatch = accountOverride
     ? accountOverride.auto_match_enabled
     : settings?.org_default.auto_match_enabled ?? true;
+
+  // Task #850: the tolerance values currently in force for the selected bank
+  // account — the per-account override when present, otherwise the org
+  // default (which itself falls back to strict defaults when unset).
+  const effectiveTolerances = useMemo(() => {
+    const src = accountOverride ?? settings?.org_default;
+    return {
+      date_window_days: src?.date_window_days ?? 0,
+      amount_tolerance: src?.amount_tolerance ?? 0,
+      require_utr: src?.require_utr ?? false,
+    };
+  }, [accountOverride, settings]);
+
+  // Task #850: editable draft of the tolerance knobs for the selected bank
+  // account. Seeded from the effective values and only persisted when the
+  // user clicks "Save tolerances", so typing doesn't fire a PUT per keystroke.
+  const [tolDraft, setTolDraft] = useState({ date_window_days: 0, amount_tolerance: 0, require_utr: false });
+  const [tolSaving, setTolSaving] = useState(false);
+  useEffect(() => {
+    setTolDraft({
+      date_window_days: effectiveTolerances.date_window_days,
+      amount_tolerance: effectiveTolerances.amount_tolerance,
+      require_utr: effectiveTolerances.require_utr,
+    });
+  }, [effectiveTolerances.date_window_days, effectiveTolerances.amount_tolerance, effectiveTolerances.require_utr, bankId]);
+
+  const tolDirty =
+    tolDraft.date_window_days !== effectiveTolerances.date_window_days ||
+    tolDraft.amount_tolerance !== effectiveTolerances.amount_tolerance ||
+    tolDraft.require_utr !== effectiveTolerances.require_utr;
+
+  const saveTolerances = async () => {
+    if (bankId === "" || typeof bankId !== "number") return;
+    setTolSaving(true);
+    // Persist as a per-account override, carrying the account's current
+    // on/off state so the tolerance save never flips auto-match itself.
+    const enabledNow = accountOverride
+      ? accountOverride.auto_match_enabled
+      : (settings?.org_default.auto_match_enabled ?? true);
+    await updateAutoMatch(bankId, enabledNow, {
+      date_window_days: tolDraft.date_window_days,
+      amount_tolerance: tolDraft.amount_tolerance,
+      require_utr: tolDraft.require_utr,
+    });
+    setTolSaving(false);
+  };
 
   const reloadAll = useCallback(() => {
     reloadStmts();
@@ -4168,13 +4229,17 @@ function BankReconTab() {
   // Task #773: PUT a single setting row. `bank_account_id = null`
   // updates the org-wide default; passing a bank id sets a per-account
   // override that beats the default.
-  const updateAutoMatch = async (bankAccountId: number | null, enabled: boolean) => {
+  const updateAutoMatch = async (
+    bankAccountId: number | null,
+    enabled: boolean,
+    tolerances?: { date_window_days?: number; amount_tolerance?: number; require_utr?: boolean },
+  ) => {
     setErrorMsg(null);
     try {
       const r = await authFetch(`${API}/api/finance/bank-recon/settings`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({ bank_account_id: bankAccountId, auto_match_enabled: enabled }),
+        body: JSON.stringify({ bank_account_id: bankAccountId, auto_match_enabled: enabled, ...(tolerances ?? {}) }),
       });
       if (!r.ok) {
         const e = await r.json().catch(() => ({}));
@@ -4298,7 +4363,7 @@ function BankReconTab() {
             <div className="bg-white border rounded-lg p-3 space-y-2">
               <h3 className="font-semibold text-sm">Auto-match settings</h3>
               <div className="text-xs text-gray-600">
-                High-confidence pairs (exact amount + matching UTR or cheque + same day) link automatically with method <code>auto</code>.
+                High-confidence pairs link automatically with method <code>auto</code>. Tune how forgiving that rule is below.
               </div>
               <label className="flex items-center justify-between text-sm border rounded px-2 py-1.5">
                 <span>
@@ -4331,6 +4396,80 @@ function BankReconTab() {
               <p className="text-xs text-gray-500">
                 Per-account overrides take precedence over the org-wide default.
               </p>
+
+              {/* Task #850: tolerance knobs for the selected bank account. */}
+              <div className="border-t pt-2 mt-1 space-y-2" data-testid="tolerance-panel">
+                <div className="text-xs font-medium text-gray-700">
+                  Match tolerances for this bank account
+                </div>
+                <label className="flex items-center justify-between text-sm">
+                  <span className="text-gray-700">
+                    Date window
+                    <span className="text-xs text-gray-400 ml-1">days the bank can post late/early</span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={tolDraft.date_window_days}
+                      onChange={(e) =>
+                        setTolDraft((d) => ({ ...d, date_window_days: Math.max(0, Math.min(30, Math.floor(Number(e.target.value) || 0))) }))
+                      }
+                      className="w-16 border rounded px-1.5 py-0.5 text-right"
+                      data-testid="date-window-input"
+                    />
+                    <span className="text-xs text-gray-400">± days</span>
+                  </span>
+                </label>
+                <label className="flex items-center justify-between text-sm">
+                  <span className="text-gray-700">
+                    Amount tolerance
+                    <span className="text-xs text-gray-400 ml-1">rounding slack on the amount</span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="text-xs text-gray-400">±</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000}
+                      step="0.01"
+                      value={tolDraft.amount_tolerance}
+                      onChange={(e) =>
+                        setTolDraft((d) => ({ ...d, amount_tolerance: Math.max(0, Math.min(100000, Number(e.target.value) || 0)) }))
+                      }
+                      className="w-20 border rounded px-1.5 py-0.5 text-right"
+                      data-testid="amount-tolerance-input"
+                    />
+                  </span>
+                </label>
+                <label className="flex items-center justify-between text-sm">
+                  <span className="text-gray-700">
+                    Require UTR
+                    <span className="text-xs text-gray-400 ml-1">cheque-only matches won't auto-link</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={tolDraft.require_utr}
+                    onChange={(e) => setTolDraft((d) => ({ ...d, require_utr: e.target.checked }))}
+                    data-testid="require-utr-toggle"
+                  />
+                </label>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-gray-400">
+                    {accountOverride ? "Saved as per-account override." : "Saving creates a per-account override."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={saveTolerances}
+                    disabled={!tolDirty || tolSaving}
+                    className="text-xs px-2 py-1 rounded bg-blue-600 text-white disabled:opacity-40"
+                    data-testid="save-tolerances"
+                  >
+                    {tolSaving ? "Saving…" : "Save tolerances"}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 

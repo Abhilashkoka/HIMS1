@@ -330,6 +330,123 @@ describe("Task #773: POST /finance/bank-recon/statement auto-matches obvious pai
     expect(linked.rows.length).toBe(1);
   });
 
+  it("honors per-account tolerances: date window, amount slack, and require-UTR", async () => {
+    // Reset state from the earlier tests: org default on, no per-account row.
+    await pool.query(
+      `DELETE FROM fin_bank_recon_settings WHERE org_id = $1 AND bank_account_id = $2`,
+      [orgId, bankAccountId],
+    );
+    await pool.query(
+      `UPDATE fin_bank_recon_settings SET auto_match_enabled = true
+        WHERE org_id = $1 AND bank_account_id IS NULL`,
+      [orgId],
+    );
+
+    // Strict baseline: a payment posted on the 1st, but the bank line lands
+    // on the 3rd with the amount rounded up by 0.40. With strict defaults
+    // neither the date nor the amount lines up, so it stays for review.
+    const payDay = "2026-06-01";
+    const bankDay = "2026-06-03";
+    const lateJe = await seedVendorPaymentJournal({ date: payDay, amount: 1000.0, utr: "UTRLATE1" });
+
+    const strict = await request()
+      .post("/api/finance/bank-recon/statement")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        bank_account_id: bankAccountId,
+        transactions: [
+          { transaction_date: bankDay, description: "NEFT REF UTRLATE1", debit_amount: 1000.4 },
+        ],
+      });
+    expect(strict.status).toBe(200);
+    expect(strict.body.auto_matched).toBe(0);
+    expect(strict.body.needs_review).toBe(1);
+
+    // Loosen tolerances for this account: 3-day window + 0.50 amount slack.
+    const tune = await request()
+      .put("/api/finance/bank-recon/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        bank_account_id: bankAccountId,
+        auto_match_enabled: true,
+        date_window_days: 3,
+        amount_tolerance: 0.5,
+        require_utr: false,
+      });
+    expect(tune.status).toBe(200);
+    expect(tune.body.date_window_days).toBe(3);
+    expect(tune.body.amount_tolerance).toBe(0.5);
+
+    // GET reflects the per-account override.
+    const afterTune = await request()
+      .get("/api/finance/bank-recon/settings")
+      .set("Authorization", `Bearer ${token}`);
+    const override = afterTune.body.account_overrides.find(
+      (o: any) => o.bank_account_id === bankAccountId,
+    );
+    expect(override).toBeTruthy();
+    expect(override.date_window_days).toBe(3);
+    expect(override.amount_tolerance).toBe(0.5);
+    expect(override.require_utr).toBe(false);
+
+    // Same scenario now auto-links because both gates are within tolerance.
+    const payDay2 = "2026-06-05";
+    const bankDay2 = "2026-06-07";
+    const lateJe2 = await seedVendorPaymentJournal({ date: payDay2, amount: 2000.0, utr: "UTRLATE2" });
+    const loosened = await request()
+      .post("/api/finance/bank-recon/statement")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        bank_account_id: bankAccountId,
+        transactions: [
+          { transaction_date: bankDay2, description: "NEFT REF UTRLATE2", debit_amount: 2000.4 },
+        ],
+      });
+    expect(loosened.status).toBe(200);
+    expect(loosened.body.auto_matched).toBe(1);
+    const linked2 = await pool.query(
+      `SELECT 1 FROM fin_bank_statements
+        WHERE matched_journal_entry_id = $1 AND match_method = 'auto'`,
+      [lateJe2],
+    );
+    expect(linked2.rows.length).toBe(1);
+
+    // require_utr should block a cheque-only match that would otherwise pass.
+    await request()
+      .put("/api/finance/bank-recon/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        bank_account_id: bankAccountId,
+        auto_match_enabled: true,
+        date_window_days: 3,
+        amount_tolerance: 0.5,
+        require_utr: true,
+      });
+    const chequeDay = "2026-06-10";
+    await seedVendorPaymentJournal({ date: chequeDay, amount: 3000.0, utr: null, cheque: "778899" });
+    const chequeOnly = await request()
+      .post("/api/finance/bank-recon/statement")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        bank_account_id: bankAccountId,
+        transactions: [
+          { transaction_date: chequeDay, description: "CHQ 778899 CLEARED", debit_amount: 3000.0 },
+        ],
+      });
+    expect(chequeOnly.status).toBe(200);
+    expect(chequeOnly.body.auto_matched).toBe(0);
+    expect(chequeOnly.body.needs_review).toBe(1);
+
+    // Silence unused-var lint for the strict-baseline journal id.
+    expect(lateJe).toBeGreaterThan(0);
+
+    // Clean up the per-account override so the next test starts neutral.
+    await pool.query(
+      `DELETE FROM fin_bank_recon_settings WHERE org_id = $1 AND bank_account_id = $2`,
+      [orgId, bankAccountId],
+    );
+  });
+
   it("does not auto-link journals from branches outside the caller's scope", async () => {
     // Re-enable auto-match org-wide so this scenario isn't masked by the
     // opt-out toggled in the previous test.
