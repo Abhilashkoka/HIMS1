@@ -205,6 +205,21 @@ interface SubscriptionAuditRow {
 }
 
 const STATUS_OPTIONS = ["pending", "retry", "failed", "delivered"] as const;
+
+// Mirrors the backend `ALLOWED_DELIVERY_DATE_FIELDS` allow-list on
+// GET /public-api/webhooks/:id/deliveries (and its count/.csv
+// siblings). Controls which column the From/Until bounds are applied
+// against: `created_at` ("when was it queued") vs `effective`
+// ("when did it actually land"). `created_at` is the server default,
+// so it is treated as the no-op value and not counted as an active
+// filter or sent as an explicit param.
+const DATE_FIELD_OPTIONS = [
+  { value: "created_at", label: "Created at" },
+  { value: "effective", label: "Effective" },
+] as const;
+type DateFieldOption = (typeof DATE_FIELD_OPTIONS)[number]["value"];
+const DEFAULT_DATE_FIELD: DateFieldOption = "created_at";
+
 const PAGE_SIZE = 50;
 // Above this many matching rows, the Download CSV button warns the
 // admin (icon + tooltip) that the export may take a while to stream.
@@ -309,6 +324,10 @@ export default function WebhookSubscriptionDetail() {
   const [eventType, setEventType] = useState<string>("");
   const [since, setSince] = useState<string>("");
   const [until, setUntil] = useState<string>("");
+  // Which timestamp column the From/Until bounds are applied against.
+  // Defaults to the server's `created_at`; switching to `effective`
+  // asks "which deliveries actually landed in this window".
+  const [dateField, setDateField] = useState<DateFieldOption>(DEFAULT_DATE_FIELD);
 
   const [sizeSort, setSizeSort] = useState<"" | "size_asc" | "size_desc">("");
 
@@ -330,8 +349,11 @@ export default function WebhookSubscriptionDetail() {
     const untilIso = localToIso(until);
     if (sinceIso) p.set("since", sinceIso);
     if (untilIso) p.set("until", untilIso);
+    // Only send the toggle when it differs from the server default so
+    // the CSV link, count, and list query all carry the same value.
+    if (dateField !== DEFAULT_DATE_FIELD) p.set("dateField", dateField);
     return p.toString();
-  }, [status, eventType, since, until]);
+  }, [status, eventType, since, until, dateField]);
 
   const queryParams = useMemo(() => {
     const p = new URLSearchParams(filterParams);
@@ -494,11 +516,15 @@ export default function WebhookSubscriptionDetail() {
     setEventType("");
     setSince("");
     setUntil("");
+    setDateField(DEFAULT_DATE_FIELD);
     setSizeSort("");
     resetPaging();
   }
 
-  const hasActiveFilters = !!(status || eventType.trim() || since || until || sizeSort);
+  const hasActiveFilters = !!(
+    status || eventType.trim() || since || until ||
+    dateField !== DEFAULT_DATE_FIELD || sizeSort
+  );
   const pageNumber = cursors.length;
 
   if (detail.isLoading && !detail.data) {
@@ -747,7 +773,7 @@ export default function WebhookSubscriptionDetail() {
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Filter controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div className="space-y-1">
               <Label htmlFor="filter-status" className="text-xs">Status</Label>
               <Select
@@ -794,6 +820,24 @@ export default function WebhookSubscriptionDetail() {
                 onChange={(e) => { setUntil(e.target.value); resetPaging(); }}
                 data-testid="input-filter-until"
               />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="filter-date-field" className="text-xs">Bucket by</Label>
+              <Select
+                value={dateField}
+                onValueChange={(v) => { setDateField(v as DateFieldOption); resetPaging(); }}
+              >
+                <SelectTrigger id="filter-date-field" data-testid="select-filter-date-field">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DATE_FIELD_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value} data-testid={`option-date-field-${o.value}`}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="flex items-end gap-2">
               <Button
