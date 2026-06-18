@@ -1,7 +1,8 @@
 - [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.
 - [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.
 - [Immediate override-email per-invoice log](immediate-override-email-log.md) — high-value override-email outcomes persisted per invoice (latest-wins); global "feature off" states not stored; ensure table before JOIN.
-- [HIMS e2e SSE connection starvation](hims-e2e-sse-connection-starvation.md) — post-load fetch hangs on HTTP/1.1 when SSE streams saturate the 6-conn pool; abort unneeded streams in the spec.
+- [HIMS e2e SSE connection starvation](hims-e2e-sse-connection-starvation.md) — post-load fetch AND lazy-route navigation hang on HTTP/1.1 when SSE streams saturate the 6-conn pool; abort unneeded streams in the spec.
+- [EXPLAIN test planner determinism](explain-test-planner-determinism.md) — to assert an index is used, seed lopsided data (many out-of-window + few in-window rows) then ANALYZE so the planner picks it.
 - [Per-org override email threshold](digest-threshold-per-org.md) — high-value finance override email threshold is per-org (parallel table) with singleton fallback; global digest fields stay on the singleton.
 - [Override digest recipient lists](override-digest-recipients.md) — admin-managed global+per-branch override-email recipients; bypass per-user opt-out, weekly path skips excluded list but immediate path applies it.
 - [Webhook delivery-body purger NULLs, never deletes](webhook-body-purger-nulls.md) — purgeOldDeliveryBodies only NULLs response_body/headers; parent rows + child attempt rows stay, so FK CASCADE never fires.

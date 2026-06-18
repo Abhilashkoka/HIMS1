@@ -15,6 +15,16 @@ loading branch and never resolves/errors. A plain node `fetch` to the *same*
 URL returns in ~13ms, which makes it look like a backend bug. It is not: the
 server + vite proxy are fine.
 
+**Also manifests as broken navigation into lazy routes.** Clicking a header
+link (or `page.goto`) into a `React.lazy` admin route reached *from* an
+SSE-heavy page (e.g. /admin/webhooks → /admin/webhooks/bills-explain) stalls
+the dynamic chunk import: the request can't get a socket, so the Suspense
+fallback ("Loading…") is stuck, the app goes blank, or `page.goto` times out
+at `domcontentloaded` (30s). The console shows a misleading "script has an
+unsupported MIME type ('text/html')" — it's the starved import, not a real
+MIME/optimizer problem (curl of the same module returns 200 text/javascript
+instantly). Don't chase it as vite on-demand dep optimization.
+
 **Root cause:** The browser caps concurrent connections per origin at ~6 over
 HTTP/1.1. The persistent SSE sockets consume the pool, so the new fetch can't
 get a socket. Confirmed via in-page diag: `navigator.serviceWorker.controller`
