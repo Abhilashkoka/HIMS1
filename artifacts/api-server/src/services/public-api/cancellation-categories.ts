@@ -607,10 +607,175 @@ export async function bulkUpsertMappings(opts: {
  * per-org mapping lookup and the built-in keyword categoriser yield no
  * useful category (the latter falls back to `other`).
  */
+/**
+ * Task #814 — a "why is this in 'other'?" hint attached to each unmapped
+ * reason. Points the admin at the closest *near-miss*: either an existing
+ * org mapping whose phrase is a typo away ("re-billd" vs the saved
+ * "re-billed") or a built-in keyword the reason almost tripped ("patient
+ * ask" vs "patient asked"). Computed with a cheap Levenshtein match so
+ * admins fix the typo in the existing mapping instead of creating a
+ * duplicate, and learn which built-in keywords exist.
+ *
+ * `kind`:
+ *   - "mapping"  — the near-miss is an existing org mapping. `mappingId`
+ *                  is set so the UI can jump straight to editing it.
+ *   - "builtin"  — the near-miss is a built-in keyword. `mappingId` is
+ *                  absent; the UI pre-fills `phrase` as a new mapping.
+ * `phrase`    — the candidate phrase as it should be shown / pre-filled.
+ * `category`  — the category that candidate resolves to (the mapping's
+ *               own category, or the built-in keyword's bucket).
+ * `distance`  — Levenshtein edit distance of the closest token window;
+ *               always ≥ 1 (an exact match would already have matched).
+ */
+export interface UnmappedReasonHint {
+  kind: "mapping" | "builtin";
+  phrase: string;
+  category: string;
+  distance: number;
+  mappingId?: number;
+}
+
 export interface UnmappedRecentReason {
   reason: string;
   count: number;
   lastSeenAt: string;
+  hint?: UnmappedReasonHint;
+}
+
+// Built-in keyword near-miss candidates. These mirror the keyword checks
+// in `domain-events.categoriseCancellationReason` — when one of those
+// checks *almost* fired (a typo/inflection away) we surface the canonical
+// keyword so the admin can map it explicitly. The `phrase` is what the UI
+// pre-fills as a new mapping; `category` is the bucket the built-in
+// categoriser assigns when the keyword matches exactly.
+const BUILTIN_KEYWORD_CANDIDATES: ReadonlyArray<{
+  phrase: string;
+  category: string;
+}> = [
+  { phrase: "duplicate", category: "duplicate" },
+  { phrase: "appointment cancelled", category: "appointment_cancelled" },
+  { phrase: "patient request", category: "patient_request" },
+  { phrase: "patient requested", category: "patient_request" },
+  { phrase: "patient asked", category: "patient_request" },
+];
+
+// Max Levenshtein distance for a near-miss to be worth surfacing. ≤ 2
+// catches single typos and short inflections ("ask" → "asked") without
+// pairing unrelated phrases.
+const NEAR_MISS_MAX_DISTANCE = 2;
+
+interface HintCandidate {
+  kind: "mapping" | "builtin";
+  phrase: string;
+  phraseLower: string;
+  category: string;
+  mappingId?: number;
+}
+
+/**
+ * Classic two-row Levenshtein edit distance. Small inputs (cancel
+ * reasons and phrase windows), so the O(m·n) DP is fine.
+ */
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[n];
+}
+
+/**
+ * Distance of the closest token-window in `words` (the reason split on
+ * whitespace) to `phraseLower`. We slide a window the same word-count as
+ * the candidate phrase so a short phrase ("duplicate") is compared
+ * against individual reason words rather than the whole sentence — that
+ * keeps the distance meaningful for long noisy reasons. Returns `null`
+ * when nothing lands within the near-miss threshold, or when the closest
+ * window is an exact match (distance 0) — an exact match would already
+ * have been caught by the substring matcher / built-in categoriser, so
+ * it can't be an *unmapped* reason.
+ */
+function nearMissDistance(
+  words: string[],
+  reasonLower: string,
+  phraseLower: string,
+): number | null {
+  const phraseWords = phraseLower.split(/\s+/).filter(Boolean);
+  const wc = phraseWords.length;
+  if (wc === 0) return null;
+  let dist = Infinity;
+  if (words.length >= wc) {
+    for (let i = 0; i + wc <= words.length; i++) {
+      const window = words.slice(i, i + wc).join(" ");
+      const d = levenshtein(window, phraseLower);
+      if (d < dist) dist = d;
+      if (dist === 0) break;
+    }
+  } else {
+    dist = levenshtein(reasonLower, phraseLower);
+  }
+  if (!Number.isFinite(dist) || dist === 0) return null;
+  // Don't let the fixed cap pair tiny phrases with anything: a distance
+  // of 2 against a 3-char phrase is noise. Cap at phrase length - 1.
+  const maxAllowed = Math.min(
+    NEAR_MISS_MAX_DISTANCE,
+    Math.max(1, phraseLower.length - 1),
+  );
+  if (dist > maxAllowed) return null;
+  return dist;
+}
+
+/**
+ * Pick the single best near-miss hint for one reason. Lowest distance
+ * wins; ties prefer an existing mapping over a built-in keyword (so
+ * admins fix their own typo instead of duplicating it), then the longer
+ * (more specific) phrase.
+ */
+function findUnmappedHint(
+  reasonLower: string,
+  candidates: HintCandidate[],
+): UnmappedReasonHint | null {
+  if (!reasonLower) return null;
+  const words = reasonLower.split(/\s+/).filter(Boolean);
+  let best: { candidate: HintCandidate; distance: number } | null = null;
+  for (const c of candidates) {
+    const d = nearMissDistance(words, reasonLower, c.phraseLower);
+    if (d === null) continue;
+    if (best === null) {
+      best = { candidate: c, distance: d };
+      continue;
+    }
+    if (d < best.distance) {
+      best = { candidate: c, distance: d };
+    } else if (d === best.distance) {
+      const better =
+        c.kind !== best.candidate.kind
+          ? c.kind === "mapping"
+          : c.phraseLower.length > best.candidate.phraseLower.length;
+      if (better) best = { candidate: c, distance: d };
+    }
+  }
+  if (!best) return null;
+  return {
+    kind: best.candidate.kind,
+    phrase: best.candidate.phrase,
+    category: best.candidate.category,
+    distance: best.distance,
+    ...(best.candidate.mappingId !== undefined
+      ? { mappingId: best.candidate.mappingId }
+      : {}),
+  };
 }
 
 const UNMAPPED_DEFAULT_DAYS = 30;
@@ -683,6 +848,38 @@ export async function listUnmappedRecentReasons(opts: {
   // Lazy import to avoid the module-load cycle described above.
   const { categoriseCancellationReason } = await import("./domain-events");
 
+  // Task #814 — assemble the near-miss candidate pool once: the org's
+  // own mappings (with id + category so the UI can jump to edit) plus the
+  // built-in keywords. Reused for every unmapped row's hint computation.
+  const mappingRows = (await db.execute(sql`
+    SELECT id, phrase, category
+    FROM cancellation_category_mappings
+    WHERE org_id = ${opts.orgId}
+  `)) as unknown as {
+    rows: { id: number; phrase: string; category: string }[];
+  };
+  const hintCandidates: HintCandidate[] = [];
+  for (const m of mappingRows.rows) {
+    const phrase = String(m.phrase);
+    const phraseLower = phrase.toLowerCase().trim();
+    if (!phraseLower) continue;
+    hintCandidates.push({
+      kind: "mapping",
+      phrase,
+      phraseLower,
+      category: String(m.category),
+      mappingId: Number(m.id),
+    });
+  }
+  for (const b of BUILTIN_KEYWORD_CANDIDATES) {
+    hintCandidates.push({
+      kind: "builtin",
+      phrase: b.phrase,
+      phraseLower: b.phrase,
+      category: b.category,
+    });
+  }
+
   const out: UnmappedRecentReason[] = [];
   for (const row of aggregated.rows) {
     const reason = String(row.display_reason ?? "").trim();
@@ -690,10 +887,12 @@ export async function listUnmappedRecentReasons(opts: {
     const mapped = await findMappingMatch(opts.orgId, reason);
     if (mapped) continue;
     if (categoriseCancellationReason(reason) !== "other") continue;
+    const hint = findUnmappedHint(reason.toLowerCase().trim(), hintCandidates);
     out.push({
       reason,
       count: Number(row.count) || 0,
       lastSeenAt: String(row.last_seen_at),
+      ...(hint ? { hint } : {}),
     });
     if (out.length >= limit) break;
   }

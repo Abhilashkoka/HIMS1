@@ -193,6 +193,22 @@ vi.mock("@workspace/db", () => ({
         };
       }
       if (upper.startsWith("SELECT ID, PHRASE, CATEGORY")
+          && upper.includes("FROM CANCELLATION_CATEGORY_MAPPINGS")
+          && upper.includes("WHERE ORG_ID")
+          && !upper.includes("WHERE ID")) {
+        // Task #814 — listUnmappedRecentReasons loads the org's
+        // candidate mappings (id, phrase, category) so it can compute a
+        // near-miss hint per unmapped reason. Org-scoped only (no id
+        // filter), which distinguishes it from the id-keyed header load
+        // below.
+        const [orgId] = params;
+        return {
+          rows: store.rows
+            .filter((r) => r.org_id === Number(orgId))
+            .map((r) => ({ id: r.id, phrase: r.phrase, category: r.category })),
+        };
+      }
+      if (upper.startsWith("SELECT ID, PHRASE, CATEGORY")
           && upper.includes("FROM CANCELLATION_CATEGORY_MAPPINGS")) {
         // listMatchedBillsForMapping (Task #878) loads the mapping
         // header by (id, org_id) so it can return null on miss.
@@ -1103,6 +1119,76 @@ describe("cancellation-categories", () => {
       });
       r = await listUnmappedRecentReasons({ orgId: 7 });
       expect(r.rows).toEqual([]);
+    });
+
+    describe("near-miss hints (Task #814)", () => {
+      it("flags a typo of an existing mapping as a 'mapping' hint", async () => {
+        const m = await createMapping({
+          orgId: 7,
+          phrase: "re-billed",
+          category: "rebill",
+        });
+        seedBill({ orgId: 7, reason: "re-billd", cancelledDaysAgo: 1 });
+        const r = await listUnmappedRecentReasons({ orgId: 7 });
+        const row = r.rows.find((x) => x.reason === "re-billd");
+        expect(row).toBeDefined();
+        expect(row!.hint).toBeDefined();
+        expect(row!.hint!.kind).toBe("mapping");
+        expect(row!.hint!.phrase).toBe("re-billed");
+        expect(row!.hint!.category).toBe("rebill");
+        expect(row!.hint!.mappingId).toBe(m.id);
+        expect(row!.hint!.distance).toBe(1);
+      });
+
+      it("flags an almost-matched built-in keyword as a 'builtin' hint", async () => {
+        // "patient ask" misses the built-in "patient asked" check by an
+        // inflection, so it buckets as `other` but should hint at the
+        // keyword it nearly matched.
+        seedBill({ orgId: 7, reason: "patient ask", cancelledDaysAgo: 1 });
+        const r = await listUnmappedRecentReasons({ orgId: 7 });
+        const row = r.rows.find((x) => x.reason === "patient ask");
+        expect(row).toBeDefined();
+        expect(row!.hint).toBeDefined();
+        expect(row!.hint!.kind).toBe("builtin");
+        expect(row!.hint!.phrase).toBe("patient asked");
+        expect(row!.hint!.category).toBe("patient_request");
+        expect(row!.hint!.mappingId).toBeUndefined();
+      });
+
+      it("omits the hint entirely when nothing is within edit distance", async () => {
+        seedBill({
+          orgId: 7,
+          reason: "totally unrelated gibberish xyz",
+          cancelledDaysAgo: 1,
+        });
+        const r = await listUnmappedRecentReasons({ orgId: 7 });
+        const row = r.rows.find((x) =>
+          x.reason.startsWith("totally unrelated"),
+        );
+        expect(row).toBeDefined();
+        expect(row!.hint).toBeUndefined();
+      });
+
+      it("prefers an existing mapping over a built-in keyword on a distance tie", async () => {
+        // "duplicat" is distance 1 from the built-in "duplicate" AND from
+        // a custom mapping "duplicate-bill"? No — set up an explicit tie:
+        // mapping "duplicat3" (dist 1) vs built-in "duplicate" (dist 1).
+        const m = await createMapping({
+          orgId: 7,
+          phrase: "duplicatx",
+          category: "dupe_custom",
+        });
+        seedBill({ orgId: 7, reason: "duplicaty", cancelledDaysAgo: 1 });
+        const r = await listUnmappedRecentReasons({ orgId: 7 });
+        const row = r.rows.find((x) => x.reason === "duplicaty");
+        expect(row).toBeDefined();
+        expect(row!.hint).toBeDefined();
+        // Both "duplicatx" (mapping) and "duplicate" (built-in) are
+        // distance 1 from "duplicaty"; the mapping wins the tie so admins
+        // fix their own near-duplicate instead of layering a new one.
+        expect(row!.hint!.kind).toBe("mapping");
+        expect(row!.hint!.mappingId).toBe(m.id);
+      });
     });
   });
 

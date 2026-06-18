@@ -49,6 +49,7 @@ import {
   ArrowRight,
   ListChecks,
   FileText,
+  Lightbulb,
 } from "lucide-react";
 import { Link } from "wouter";
 
@@ -69,10 +70,19 @@ interface ListResponse {
   builtinCategories: readonly string[];
 }
 
+interface UnmappedReasonHint {
+  kind: "mapping" | "builtin";
+  phrase: string;
+  category: string;
+  distance: number;
+  mappingId?: number;
+}
+
 interface UnmappedReason {
   reason: string;
   count: number;
   lastSeenAt: string;
+  hint?: UnmappedReasonHint;
 }
 
 interface UnmappedResponse {
@@ -433,6 +443,27 @@ export default function CancellationMappings() {
         block: "center",
       });
     }, 0);
+  }
+
+  // Task #814 — jump straight to editing an existing mapping when an
+  // unmapped reason's "Closest mapping" hint is clicked. Opens the inline
+  // editor for that row, pre-fills its current phrase/category, and
+  // scrolls it into view + highlights it so the admin can fix the typo
+  // (e.g. broaden "re-billed" to also catch "re-billd").
+  function startEditMapping(mappingId: number) {
+    const target = rows.find((m) => m.id === mappingId);
+    if (!target) return;
+    setEditId(mappingId);
+    setEditPhrase(target.phrase);
+    setEditCategory(target.category);
+    requestAnimationFrame(() => {
+      const el = document.querySelector(
+        `[data-testid="row-mapping-${mappingId}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
   }
 
   const scrollToRowAfterRerun = useCallback(() => {
@@ -2096,6 +2127,44 @@ export default function CancellationMappings() {
                         >
                           {u.reason}
                         </span>
+                        {u.hint &&
+                          (u.hint.kind === "mapping" &&
+                          u.hint.mappingId != null ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                startEditMapping(u.hint!.mappingId!)
+                              }
+                              className="mt-1 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500 hover:underline text-left"
+                              title="Looks like a near-miss of an existing mapping. Click to edit that mapping instead of creating a duplicate."
+                              data-testid={`unmapped-hint-${idx}`}
+                            >
+                              <Lightbulb className="h-3 w-3 shrink-0" />
+                              <span>
+                                Closest mapping:{" "}
+                                <code className="font-mono">
+                                  {u.hint.phrase}
+                                </code>{" "}
+                                → <code>{u.hint.category}</code>
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => startMapping(u.hint!.phrase)}
+                              className="mt-1 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500 hover:underline text-left"
+                              title="Almost matched a built-in keyword. Click to pre-fill that keyword as a new mapping phrase."
+                              data-testid={`unmapped-hint-${idx}`}
+                            >
+                              <Lightbulb className="h-3 w-3 shrink-0" />
+                              <span>
+                                Almost matched built-in keyword{" "}
+                                <code className="font-mono">
+                                  {u.hint.phrase}
+                                </code>
+                              </span>
+                            </button>
+                          ))}
                       </td>
                       <td className="px-4 py-2 text-right">
                         <Badge
