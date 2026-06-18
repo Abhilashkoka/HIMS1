@@ -1,3 +1,4 @@
+- [bash tool pkill -f self-match](bash-pkill-self-match.md) — broad `pkill -f "vite"` kills the tool's own shell (143/137, no output); free ports with `fuser -k`, kill own servers by PID, finish lifecycle in one call.
 - [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.
 - [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.
 - [Immediate override-email per-invoice log](immediate-override-email-log.md) — high-value override-email outcomes persisted per invoice (latest-wins); global "feature off" states not stored; ensure table before JOIN.
