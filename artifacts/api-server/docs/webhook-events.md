@@ -361,6 +361,17 @@ translate the raw `cancelled_by` user id themselves. Both fields are
 `null` on receipts that have never been cancelled, and on cancelled
 receipts whose `cancelled_by` user record is missing.
 
+By default the list endpoint (`GET /billing/engine/receipts`) returns
+only active receipts — cancelled (reversed) receipts are hidden so
+existing dashboards don't suddenly surface reversals. To reconcile
+reversals on the read side, pass `status=cancelled` to list only
+reversed receipts, or `status=all` to list both active and cancelled
+(`includeCancelled=true` is an alias for `status=all`). The
+`cancelledByName` / `cancelledByRole` fields are populated on the
+cancelled rows returned by these opt-in views. The single-receipt
+endpoint (`GET /billing/engine/receipts/:id`) is unaffected and always
+returns the receipt regardless of cancellation state.
+
 ### `ipd.advance_deposit.received`  *(branch)*
 
 Fires when an IPD advance deposit is collected — covers all three

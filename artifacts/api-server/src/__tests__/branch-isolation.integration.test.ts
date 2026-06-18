@@ -1213,6 +1213,68 @@ describe("branch isolation: billing engine (/billing/engine/bills, patient_bills
     expect(row.cancelledByRole).toBeNull();
   });
 
+  it("GET /billing/engine/receipts excludes cancelled by default and opts them in via status flag (with name/role)", async () => {
+    // Cancel receipt A by the branch-A user so the canceller name/role can
+    // be resolved on the LEFT JOIN. Receipt A (bill A) becomes the cancelled
+    // fixture; receipt B (bill B) stays active. org_admin lists both branches,
+    // so the unfiltered list contains both and we can assert membership.
+    await exec(sql`
+      UPDATE payment_receipts
+      SET is_cancelled = true,
+          cancellation_reason = 'integration test',
+          cancelled_by = ${branchAUserId},
+          cancelled_at = NOW()
+      WHERE id = ${receiptAId}
+    `);
+    try {
+      // Default view: cancelled receipt A is hidden, active receipt B shows.
+      const def = await get(`/api/billing/engine/receipts`, orgToken).expect(200);
+      const defIds = (def.body as any[]).map((x) => Number(x.id));
+      expect(defIds).not.toContain(receiptAId);
+      expect(defIds).toContain(receiptBId);
+
+      // status=cancelled: the reversed receipt is included with name/role
+      // populated, and the active receipt is excluded.
+      const onlyCancelled = await get(
+        `/api/billing/engine/receipts?status=cancelled`,
+        orgToken,
+      ).expect(200);
+      const cancelledIds = (onlyCancelled.body as any[]).map((x) => Number(x.id));
+      expect(cancelledIds).toContain(receiptAId);
+      expect(cancelledIds).not.toContain(receiptBId);
+      const cancelledRow = (onlyCancelled.body as any[]).find((x) => Number(x.id) === receiptAId);
+      expect(cancelledRow.is_cancelled).toBe(true);
+      expect(cancelledRow.cancelledByName).toBe(`${TAG}-a`);
+      expect(cancelledRow.cancelledByRole).toBe("pharmacy_manager");
+
+      // status=all: both the cancelled and active receipt appear.
+      const all = await get(
+        `/api/billing/engine/receipts?status=all`,
+        orgToken,
+      ).expect(200);
+      const allIds = (all.body as any[]).map((x) => Number(x.id));
+      expect(allIds).toEqual(expect.arrayContaining([receiptAId, receiptBId]));
+
+      // includeCancelled=true is an alias for status=all.
+      const incl = await get(
+        `/api/billing/engine/receipts?includeCancelled=true`,
+        orgToken,
+      ).expect(200);
+      const inclIds = (incl.body as any[]).map((x) => Number(x.id));
+      expect(inclIds).toEqual(expect.arrayContaining([receiptAId, receiptBId]));
+    } finally {
+      // Restore so unrelated assertions later in the suite aren't affected.
+      await exec(sql`
+        UPDATE payment_receipts
+        SET is_cancelled = false,
+            cancellation_reason = NULL,
+            cancelled_by = NULL,
+            cancelled_at = NULL
+        WHERE id = ${receiptAId}
+      `);
+    }
+  });
+
   it("branch A user POSTing a bill with branchId=B is rejected (403)", async () => {
     const r = await post(`/api/billing/engine/bills`, aToken, {
       patientId: patientAId,

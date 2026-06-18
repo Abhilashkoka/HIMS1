@@ -1283,7 +1283,27 @@ router.get("/billing/engine/receipts", requireRbac("billing",null,null,"view"), 
     const billId = req.query.billId ? parseInt(req.query.billId as string) : undefined;
     const patientId = req.query.patientId ? parseInt(req.query.patientId as string) : undefined;
 
-    let conditions = [sql`pr.is_cancelled = false`];
+    // Cancelled receipts are hidden by default so existing consumers keep
+    // seeing only active receipts in their dashboards. Partners reconciling
+    // reversals can opt in via `status=cancelled` (only reversed receipts)
+    // or `status=all` (both). The legacy `includeCancelled=true` flag is a
+    // convenience alias for `status=all`. Anything else falls back to the
+    // default active-only view.
+    const statusRaw = typeof req.query.status === "string"
+      ? req.query.status.trim().toLowerCase()
+      : "";
+    const includeCancelled = req.query.includeCancelled === "true";
+    let cancelledFilter: any | null = sql`pr.is_cancelled = false`;
+    if (statusRaw === "all" || includeCancelled) {
+      cancelledFilter = null;
+    } else if (statusRaw === "cancelled") {
+      cancelledFilter = sql`pr.is_cancelled = true`;
+    }
+
+    // Seed with TRUE so `status=all` with no bill/patient filter still
+    // produces a valid WHERE clause (sql.join over an empty array would not).
+    let conditions: any[] = [sql`TRUE`];
+    if (cancelledFilter) conditions.push(cancelledFilter);
     if (billId) conditions.push(sql`pr.bill_id = ${billId}`);
     if (patientId) conditions.push(sql`pr.patient_id = ${patientId}`);
 
