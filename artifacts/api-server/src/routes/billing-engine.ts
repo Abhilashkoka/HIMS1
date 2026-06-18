@@ -1720,6 +1720,53 @@ router.get("/billing/engine/stats", requireRbac("billing",null,null,"view"), asy
   }
 });
 
+// Cancelled-bill counts grouped by resolved cancellation_category over a
+// configurable trailing window (default 30 days). Powers the finance
+// dashboard "Cancellations by Category" tile so leadership can spot trends
+// (e.g. spike in 'duplicate' = front-desk training issue). Branch-scoped the
+// same way as the bills list, and gated by billing:view.
+router.get("/billing/engine/cancellation-summary", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
+  try {
+    // `days` clamps to 1..365 so a pasted huge value can't run an unbounded
+    // scan; defaults to 30 to match the dashboard tile's default range.
+    const rawDays = Number(req.query.days);
+    const days = Number.isFinite(rawDays) ? Math.min(365, Math.max(1, Math.trunc(rawDays))) : 30;
+
+    const conditions: any[] = [
+      sql`pb.is_cancelled = true`,
+      sql`pb.cancelled_at >= (now() - (${days}::int * interval '1 day'))`,
+    ];
+
+    // Same branch-scope rules as GET /billing/engine/bills: legacy NULL-branch
+    // rows stay visible to everyone, scoped users also see their branches.
+    const scope = req.allowedBranchIds;
+    if (scope !== undefined && scope !== null) {
+      if (scope.length === 0) conditions.push(sql`pb.branch_id IS NULL`);
+      else conditions.push(sql.raw(`(pb.branch_id IS NULL OR ${branchScopeRawClause(scope, "pb.branch_id")})`));
+    }
+
+    const whereClause = sql.join(conditions, sql` AND `);
+    const result = await db.execute(sql`
+      SELECT COALESCE(NULLIF(TRIM(pb.cancellation_category), ''), 'other') AS category,
+             COUNT(*)::int AS count
+      FROM patient_bills pb
+      WHERE ${whereClause}
+      GROUP BY 1
+      ORDER BY count DESC, category ASC
+    `);
+
+    const categories = (result.rows as any[]).map((r) => ({
+      category: String(r.category),
+      count: Number(r.count),
+    }));
+    const total = categories.reduce((sum, c) => sum + c.count, 0);
+
+    res.json({ days, total, categories });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 
 router.get("/billing/engine/services/search", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {

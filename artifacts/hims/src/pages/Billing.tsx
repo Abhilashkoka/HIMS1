@@ -207,8 +207,19 @@ export default function Billing() {
     const v = new URLSearchParams(search).get("bill");
     return v ? v.trim() : "";
   }, [search]);
+  // Deep-link from the finance dashboard "Cancellations by Category" tile:
+  // ?status=cancelled&category=<slug> lands directly on the cancelled-bills
+  // view with that category pre-selected. Read once on mount to seed state.
+  const initialStatus = useMemo(() => {
+    const v = new URLSearchParams(search).get("status");
+    return v ? v.trim().toLowerCase() : "";
+  }, [search]);
+  const initialCategory = useMemo(() => {
+    const v = new URLSearchParams(search).get("category");
+    return v ? v.trim().toLowerCase() : "";
+  }, [search]);
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialBillNumber ? "bill-list" : "bill-create",
+    initialBillNumber || initialStatus === "cancelled" ? "bill-list" : "bill-create",
   );
 
   const { data: engineStats } = useQuery({
@@ -272,7 +283,13 @@ export default function Billing() {
       </div>
 
       {activeTab === "bill-create" && <BillCreation />}
-      {activeTab === "bill-list" && <BillList initialBillNumber={initialBillNumber} />}
+      {activeTab === "bill-list" && (
+        <BillList
+          initialBillNumber={initialBillNumber}
+          initialStatus={initialStatus}
+          initialCategory={initialCategory}
+        />
+      )}
       {activeTab === "receipts" && <ReceiptList />}
       {activeTab === "concessions" && <ConcessionManager />}
       {activeTab === "refund-tracker" && <RefundTracker />}
@@ -2875,15 +2892,29 @@ function formatCancellationCategory(c: string | null | undefined) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
+function BillList({
+  initialBillNumber = "",
+  initialStatus = "",
+  initialCategory = "",
+}: {
+  initialBillNumber?: string;
+  initialStatus?: string;
+  initialCategory?: string;
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const [statusFilter, setStatusFilter] = useState("all");
+  // Seed from the deep-link (?status=cancelled&category=…) when present so the
+  // finance dashboard tile lands directly on the filtered cancelled view.
+  const [statusFilter, setStatusFilter] = useState(
+    initialStatus === "cancelled" ? "cancelled" : "all",
+  );
   const [typeFilter, setTypeFilter] = useState("all");
   // The cancellation-category filter is only relevant when status=cancelled;
   // it's reset to "all" whenever the user leaves that view so a stale slug
   // doesn't accidentally narrow the next listing.
-  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState(
+    initialStatus === "cancelled" && initialCategory ? initialCategory : "all",
+  );
   // Task #829 — cancelled-date range for finance reconciliation. Only used on
   // the cancelled view; cleared when leaving it so a stale window can't narrow
   // the next listing. Both bounds are inclusive (the server treats `toDate` as

@@ -1,5 +1,6 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/AuthContext";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { buildSupplierOptions } from "@/lib/finance-utils";
@@ -174,6 +175,90 @@ function KPICard({ title, value, sub }: { title: string; value: string; sub?: st
   );
 }
 
+function formatCancellationCategory(c: string) {
+  if (!c) return "Uncategorised";
+  const spaced = String(c).replace(/_/g, " ").trim();
+  if (!spaced) return "Uncategorised";
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+const CANCELLATION_RANGES = [
+  { days: 7, label: "Last 7 days" },
+  { days: 30, label: "Last 30 days" },
+  { days: 90, label: "Last 90 days" },
+];
+
+function CancellationSummaryCard() {
+  const [days, setDays] = useState(30);
+  const [, navigate] = useLocation();
+  const { data, loading, error } = useFetch<{ days: number; total: number; categories: { category: string; count: number }[] }>(
+    `/api/billing/engine/cancellation-summary?days=${days}`,
+    [days],
+  );
+
+  const categories = data?.categories || [];
+  const total = data?.total || 0;
+  const maxCount = categories.reduce((m, c) => Math.max(m, c.count), 0);
+
+  return (
+    <div className="bg-white border rounded-lg p-4">
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="font-semibold text-sm">Cancellations by Category</h3>
+        <select
+          value={days}
+          onChange={(e) => setDays(Number(e.target.value))}
+          className="border rounded px-2 py-1 text-xs"
+          data-testid="select-cancellation-range"
+        >
+          {CANCELLATION_RANGES.map((r) => (
+            <option key={r.days} value={r.days}>{r.label}</option>
+          ))}
+        </select>
+      </div>
+      {loading && !data ? (
+        <p className="text-sm text-gray-400">Loading...</p>
+      ) : error ? (
+        <p className="text-sm text-red-500">Couldn't load cancellation data ({error})</p>
+      ) : categories.length === 0 ? (
+        <p className="text-sm text-gray-400">No cancelled bills in this period</p>
+      ) : (
+        <div className="space-y-2">
+          {categories.map((c) => {
+            const pct = total > 0 ? Math.round((c.count / total) * 100) : 0;
+            const barWidth = maxCount > 0 ? Math.round((c.count / maxCount) * 100) : 0;
+            return (
+              <a
+                key={c.category}
+                href={`/billing?status=cancelled&category=${encodeURIComponent(c.category)}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(`/billing?status=cancelled&category=${encodeURIComponent(c.category)}`);
+                }}
+                className="block group cursor-pointer"
+                data-testid={`cancellation-cat-${c.category}`}
+              >
+                <div className="flex justify-between items-baseline text-sm">
+                  <span className="text-gray-700 group-hover:text-primary group-hover:underline">
+                    {formatCancellationCategory(c.category)}
+                  </span>
+                  <span className="font-medium tabular-nums">{c.count} <span className="text-xs text-gray-400">({pct}%)</span></span>
+                </div>
+                <div className="mt-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                  <div className="h-full bg-primary/70 group-hover:bg-primary rounded-full" style={{ width: `${barWidth}%` }} />
+                </div>
+              </a>
+            );
+          })}
+          <div className="border-t pt-2 flex justify-between text-sm font-bold">
+            <span>Total</span>
+            <span className="tabular-nums">{total}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DashboardTab() {
   const { data: dash } = useFetch<any>("/api/finance/dashboard");
   const { data: arData } = useFetch<any>("/api/finance/reports/ar-ageing");
@@ -227,6 +312,8 @@ function DashboardTab() {
             </div>
           ) : <p className="text-sm text-gray-400">No outstanding payables</p>}
         </div>
+
+        <CancellationSummaryCard />
       </div>
     </div>
   );
