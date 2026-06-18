@@ -16,6 +16,7 @@ import {
   BUILTIN_CANCELLATION_CATEGORIES,
 } from "../services/public-api/domain-events";
 import { listMappings as listCancellationMappings } from "../services/public-api/cancellation-categories";
+import { postReceiptJournal, reverseReceiptJournal } from "./finance";
 import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
@@ -1157,6 +1158,42 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
       WHERE id = ${billId}
     `);
 
+    // Auto-post an accounting journal per receipt (Task #853): Dr cash/bank,
+    // Cr Patient Receivables (or Patient Advances for advance payments). This is
+    // what makes the receipt surface in /finance/bank-recon/suggestions as an
+    // incoming credit-line match. Best-effort and non-fatal: a finance setup gap
+    // (no open period / missing account) must never block collecting a payment —
+    // mirrors the IPD/OPD sync blocks below, which also fail soft.
+    {
+      const journalOrgId = Number(req.user?.orgId ?? bill.org_id ?? 1) || 1;
+      const journalBranchId =
+        Number(req.user?.branchId ?? bill.branch_id ?? 0) || (bill.branch_id ?? null);
+      for (const r of receipts) {
+        const rr = r as any;
+        const recAmount = Number(rr.amount) || 0;
+        if (recAmount <= 0) continue;
+        try {
+          await postReceiptJournal({
+            orgId: journalOrgId,
+            branchId: journalBranchId as number,
+            userId: req.user?.userId ?? null,
+            sourceModule: "patient_receipt",
+            sourceId: Number(rr.id),
+            amount: recAmount,
+            paymentMode: String(rr.payment_mode || "cash"),
+            receiptDate: rr.receipt_date ?? null,
+            isAdvance: rr.is_advance_payment === true,
+            reference: rr.payment_reference ?? rr.receipt_number ?? null,
+          });
+        } catch (journalErr: unknown) {
+          req.log?.error(
+            { err: journalErr, receiptId: rr.id, billId },
+            "Auto-post receipt journal failed (payment still recorded)",
+          );
+        }
+      }
+    }
+
     // IPD ledger sync: when a bill that references an IPD admission is paid
     // through the generic billing engine, the IPD deposit balance must reflect
     // the payment. The canonical IPD deposit path (/ipd/deposits) already writes
@@ -1525,6 +1562,27 @@ router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,nu
         ${'Reversal of ' + receipt.receipt_number + ': ' + reason}
       )
     `);
+
+    // Reverse the auto-posted accounting journal (Task #853) so the cancelled
+    // receipt no longer shows as an unmatched incoming bank line. Best-effort:
+    // receipts collected before auto-posting have no journal to reverse, and a
+    // finance gap must not block the cancellation.
+    try {
+      await reverseReceiptJournal({
+        orgId: Number(req.user.orgId ?? receipt.org_id ?? 1) || 1,
+        branchId:
+          Number(req.user.branchId ?? receipt.branch_id ?? 0) || (receipt.branch_id ?? null),
+        userId: req.user.userId ?? null,
+        sourceModule: "patient_receipt",
+        sourceId: Number(id),
+        reason,
+      });
+    } catch (journalErr: unknown) {
+      req.log?.error(
+        { err: journalErr, receiptId: id },
+        "Reverse receipt journal failed (receipt still cancelled)",
+      );
+    }
 
     const billResult = await db.execute(sql`SELECT * FROM patient_bills WHERE id = ${receipt.bill_id}`);
     let postRefundBill: any = null;

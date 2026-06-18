@@ -4314,6 +4314,262 @@ async function postVendorPaymentJournal(
   return entryId;
 }
 
+// ─── Customer-receipt auto-posting (Task #853) ──────────────────────────────
+// Mirror of the outgoing vendor-payment flow for INCOMING money. When a patient
+// or corporate receipt is confirmed, post a journal that DEBITS the cash/bank
+// account the money landed in and CREDITS the matching AR (or advance) account.
+// Tagging the journal with source_module='patient_receipt'/'corporate_receipt'
+// and source_id = receipt id is what lets /finance/bank-recon/suggestions surface
+// and match it against an imported bank-statement credit line.
+
+// Resolve the cash/bank account a receipt's money lands in, from its payment
+// mode: cash → Cash in Hand (1101); UPI → UPI Collections Clearing (1160);
+// card → Card Collections Clearing (1170); every other mode (NEFT/RTGS/IMPS/
+// cheque/DD/netbanking/bank transfer) → a real declared bank account so the
+// incoming bank-recon flow can match it against an imported statement credit.
+async function resolveReceiptDebitAccount(
+  client: any,
+  orgId: number,
+  paymentMode: string,
+): Promise<any | null> {
+  const mode = String(paymentMode || "").toLowerCase();
+  const tryCode = async (code: string): Promise<any | null> => {
+    const r = await client.query(
+      `SELECT * FROM fin_account_master
+        WHERE org_id = $1 AND account_code = $2 AND deleted_at IS NULL
+          AND COALESCE(is_active, true) = true
+        LIMIT 1`,
+      [orgId, code],
+    );
+    return r.rows[0] || null;
+  };
+  // Prefer a real declared bank account; fall back to any posting bank-subtype
+  // account (e.g. the UPI/card clearing accounts also carry subtype 'bank').
+  const firstBankAccount = async (): Promise<any | null> => {
+    const r = await client.query(
+      `SELECT * FROM fin_account_master
+        WHERE org_id = $1 AND deleted_at IS NULL
+          AND COALESCE(is_active, true) = true
+          AND is_posting_account = true
+          AND (is_bank_account = true OR LOWER(COALESCE(account_subtype, '')) = 'bank')
+        ORDER BY (is_bank_account = true) DESC, account_code
+        LIMIT 1`,
+      [orgId],
+    );
+    return r.rows[0] || null;
+  };
+  if (mode === "cash") return (await tryCode("1101")) || (await tryCode("1102"));
+  if (mode === "upi") return (await tryCode("1160")) || (await firstBankAccount());
+  if (mode === "card") return (await tryCode("1170")) || (await firstBankAccount());
+  return (await firstBankAccount()) || (await tryCode("1160"));
+}
+
+export interface ReceiptJournalInput {
+  orgId: number;
+  branchId: number | null;
+  userId: number | null;
+  sourceModule: string; // 'patient_receipt' | 'corporate_receipt'
+  sourceId: number; // payment_receipts.id (or corporate invoice id)
+  amount: number; // positive receipt amount
+  paymentMode: string;
+  receiptDate?: string | Date | null;
+  isAdvance?: boolean; // credit Patient Advances (2102) instead of AR
+  creditAccountCode?: string; // explicit override for the credit account code
+  reference?: string | null; // UTR/cheque/receipt ref, used for narration
+  narration?: string;
+}
+
+// Post the receipt journal. Manages its own transaction unless the caller
+// supplies a pg client (in which case the caller owns BEGIN/COMMIT). Returns
+// the new journal entry id, or null when the amount is non-positive.
+export async function postReceiptJournal(
+  input: ReceiptJournalInput,
+  externalClient?: any,
+): Promise<number | null> {
+  const amount = Math.round(Number(input.amount) * 100) / 100;
+  if (!(amount > 0)) return null;
+  const client = externalClient || (await pool.connect());
+  const ownTx = !externalClient;
+  try {
+    if (ownTx) await client.query("BEGIN");
+
+    const bankAcct = await resolveReceiptDebitAccount(client, input.orgId, input.paymentMode);
+    if (!bankAcct) {
+      throw new Error(`No cash/bank account configured for payment mode '${input.paymentMode}'`);
+    }
+
+    // Credit side: advance receipts credit the Patient Advances liability
+    // (2102); regular patient receipts settle Patient Receivables (1121) and
+    // corporate receipts settle Corporate Receivables (1123).
+    const isCorporate =
+      input.sourceModule === "corporate_receipt" || input.sourceModule === "corporate_invoice_payment";
+    const creditCode =
+      input.creditAccountCode || (input.isAdvance ? "2102" : isCorporate ? "1123" : "1121");
+    const creditRes = await client.query(
+      `SELECT * FROM fin_account_master
+        WHERE org_id = $1 AND account_code = $2 AND deleted_at IS NULL
+        LIMIT 1`,
+      [input.orgId, creditCode],
+    );
+    const creditAcct = creditRes.rows[0];
+    if (!creditAcct) throw new Error(`Credit account (code ${creditCode}) not configured`);
+
+    const period = await getCurrentPeriod(input.orgId);
+    if (!period) throw new Error("No open financial period to post receipt journal");
+
+    const entryNumber = await getNextEntryNumber(input.orgId, input.branchId ?? 0, client);
+    const entryDate = input.receiptDate ? new Date(input.receiptDate) : new Date();
+    const narration =
+      input.narration || `Receipt ${input.reference || `#${input.sourceId}`} via ${input.paymentMode}`;
+
+    const lines: { account_id: number; debit: number; credit: number; narration: string }[] = [
+      { account_id: bankAcct.id, debit: amount, credit: 0, narration: `Receipt into ${bankAcct.account_code}` },
+      { account_id: creditAcct.id, debit: 0, credit: amount, narration },
+    ];
+
+    const entryRes = await client.query(
+      `INSERT INTO fin_journal_entries
+         (org_id, branch_id, entry_number, entry_date, period_id, entry_type,
+          narration, total_debit, total_credit, status, source_module, source_id,
+          prepared_by, approved_by, posted_at, created_by)
+       VALUES ($1,$2,$3,$4,$5,'receipt',$6,$7,$8,'posted',$9,$10,$11,$11,NOW(),$11)
+       RETURNING id`,
+      [
+        input.orgId, input.branchId, entryNumber, entryDate, period.id, narration,
+        amount, amount, input.sourceModule, input.sourceId, input.userId,
+      ],
+    );
+    const entryId = entryRes.rows[0].id;
+
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      await client.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [entryId, i + 1, l.account_id, l.debit, l.credit, l.narration],
+      );
+    }
+
+    // Update account balances (same convention as /journals/:id/post).
+    for (const l of lines) {
+      const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+      if (acct.rows.length === 0) continue;
+      const t = acct.rows[0].account_type;
+      const balChange = ["asset", "expense"].includes(t) ? l.debit - l.credit : l.credit - l.debit;
+      await client.query(
+        `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+        [balChange, l.account_id],
+      );
+    }
+
+    if (ownTx) await client.query("COMMIT");
+    return entryId;
+  } catch (e) {
+    if (ownTx) {
+      try { await client.query("ROLLBACK"); } catch {}
+    }
+    throw e;
+  } finally {
+    if (ownTx) client.release();
+  }
+}
+
+// Reverse the posted receipt journal for a receipt that is being voided. Finds
+// the latest posted entry tagged with (sourceModule, sourceId), posts a swapped
+// dr/cr reversal tagged source_module='<module>_void' (so it is not re-detected
+// as a fresh incoming receipt by the bank-recon allowlist) and marks the
+// original 'reversed'. Returns the reversal entry id, or null when there is no
+// posted journal to reverse (e.g. the receipt pre-dates auto-posting).
+export async function reverseReceiptJournal(
+  input: {
+    orgId: number;
+    branchId: number;
+    userId: number | null;
+    sourceModule: string;
+    sourceId: number;
+    reason?: string;
+  },
+  externalClient?: any,
+): Promise<number | null> {
+  const client = externalClient || (await pool.connect());
+  const ownTx = !externalClient;
+  try {
+    if (ownTx) await client.query("BEGIN");
+
+    const origRes = await client.query(
+      `SELECT * FROM fin_journal_entries
+        WHERE org_id = $1 AND source_module = $2 AND source_id = $3 AND status = 'posted'
+        ORDER BY id DESC LIMIT 1`,
+      [input.orgId, input.sourceModule, input.sourceId],
+    );
+    const orig = origRes.rows[0];
+    if (!orig) {
+      if (ownTx) await client.query("COMMIT");
+      return null;
+    }
+    const origLines = await client.query(
+      `SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
+      [orig.id],
+    );
+
+    const period = await getCurrentPeriod(input.orgId);
+    if (!period) throw new Error("No open financial period to reverse receipt journal");
+
+    // Reverse-balance accounts using the original line direction (the reversal
+    // swaps dr/cr, so the balance change is opposite of the original).
+    for (const l of origLines.rows) {
+      const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+      if (acct.rows.length === 0) continue;
+      const t = acct.rows[0].account_type;
+      const debit = Number(l.debit_amount || 0);
+      const credit = Number(l.credit_amount || 0);
+      const origChange = ["asset", "expense"].includes(t) ? debit - credit : credit - debit;
+      await client.query(
+        `UPDATE fin_account_master SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+        [origChange, l.account_id],
+      );
+    }
+
+    const revNumber = await getNextEntryNumber(input.orgId, input.branchId ?? 0, client);
+    const revModule = `${input.sourceModule}_void`;
+    const revRes = await client.query(
+      `INSERT INTO fin_journal_entries
+         (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
+          total_debit, total_credit, status, source_module, source_id, is_reversal,
+          prepared_by, approved_by, posted_at, created_by)
+       VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'posted',$9,$10,true,$11,$11,NOW(),$11)
+       RETURNING id`,
+      [
+        input.orgId, input.branchId, revNumber, period.id, orig.entry_type,
+        `Reversal of ${orig.entry_number}: voided receipt #${input.sourceId}${input.reason ? ` (${input.reason})` : ""}`,
+        orig.total_debit, orig.total_credit, revModule, input.sourceId, input.userId,
+      ],
+    );
+    const revId = revRes.rows[0].id;
+    for (const l of origLines.rows) {
+      await client.query(
+        `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [revId, l.line_number, l.account_id, l.credit_amount, l.debit_amount, `Reversal: ${l.narration || ""}`],
+      );
+    }
+    await client.query(
+      `UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`,
+      [revId, orig.id],
+    );
+
+    if (ownTx) await client.query("COMMIT");
+    return revId;
+  } catch (e) {
+    if (ownTx) {
+      try { await client.query("ROLLBACK"); } catch {}
+    }
+    throw e;
+  } finally {
+    if (ownTx) client.release();
+  }
+}
+
 router.get("/finance/vendor-payments/:id", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
