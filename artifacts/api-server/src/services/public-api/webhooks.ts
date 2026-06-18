@@ -1917,6 +1917,11 @@ export async function* streamDeliveriesForSubscription(
   // sort and audit large payloads without opening every drawer.
   // BIGINT in Postgres → number | null after coercion.
   request_body_bytes: number | null;
+  // Task #238: count of response headers HIMS discarded for this
+  // delivery, mirroring the JSON list endpoints' projection so the
+  // CSV export carries the same triage signal. Always a number
+  // (0 when no headers were dropped) via COALESCE(array_length...).
+  dropped_response_headers_count: number;
 }>> {
   await bootstrapWebhooks();
   const batchSize = Math.min(Math.max(Number(opts.batchSize) || 500, 1), 1000);
@@ -1962,6 +1967,9 @@ export async function* streamDeliveriesForSubscription(
     // Number.MAX_SAFE_INTEGER) or a string. NULL on legacy rows that
     // pre-date the request_body_bytes backfill.
     request_body_bytes: number | string | null;
+    // COALESCE(array_length(...), 0) so it's always present; pg may
+    // hand back a string for the int expression.
+    dropped_response_headers_count: number | string | null;
   };
   for (let i = 0; i < MAX_BATCHES; i++) {
     const cursorClause: SQL = beforeId !== null
@@ -1971,7 +1979,9 @@ export async function* streamDeliveriesForSubscription(
       SELECT id, subscription_id, event_id, event_type, status,
              attempts, response_code, last_error,
              next_attempt_at, delivered_at, created_at,
-             request_body_bytes
+             request_body_bytes,
+             COALESCE(array_length(dropped_response_headers, 1), 0)
+               AS dropped_response_headers_count
       FROM webhook_deliveries
       WHERE subscription_id = ${subscriptionId}
         AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
@@ -2015,6 +2025,12 @@ export async function* streamDeliveriesForSubscription(
         if (row.request_body_bytes == null) return null;
         const n = Number(row.request_body_bytes);
         return Number.isFinite(n) ? n : null;
+      })(),
+      // COALESCE guarantees a value; coerce defensively and floor at 0
+      // so a malformed string can't surface as NaN in the export.
+      dropped_response_headers_count: (() => {
+        const n = Number(row.dropped_response_headers_count ?? 0);
+        return Number.isFinite(n) ? n : 0;
       })(),
     }));
     if (rows.length < batchSize) break;

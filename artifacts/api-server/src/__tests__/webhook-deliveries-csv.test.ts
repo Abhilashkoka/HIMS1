@@ -39,6 +39,10 @@ type Delivery = {
   // Task #833: BIGINT in Postgres → string from pg in production.
   // null on legacy rows that pre-date the byte-counter backfill.
   request_body_bytes: number | string | null;
+  // Task #238: array of header names HIMS discarded for this delivery.
+  // The CSV projects COALESCE(array_length(...), 0) so the export
+  // always carries a count (0 when nothing was dropped).
+  dropped_response_headers: string[] | null;
 };
 
 const subs: Sub[] = [];
@@ -102,7 +106,15 @@ vi.mock("@workspace/db", () => ({
           .filter(d => cursor === null || d.id < cursor)
           .sort((a, b) => b.id - a.id)
           .slice(0, Number.isFinite(limitVal) && limitVal > 0 ? limitVal : undefined);
-        return { rows: filtered };
+        // Mirror the SQL projection COALESCE(array_length(...), 0) so
+        // the service's coercion path sees the same shape pg returns.
+        const projected = filtered.map(d => ({
+          ...d,
+          dropped_response_headers_count: d.dropped_response_headers
+            ? d.dropped_response_headers.length
+            : 0,
+        }));
+        return { rows: projected };
       }
 
       return { rows: [] };
@@ -169,6 +181,7 @@ function seedDelivery(
     delivered_at: "2026-01-01T00:00:01.000Z",
     created_at: "2026-01-01T00:00:00.000Z",
     request_body_bytes: null,
+    dropped_response_headers: null,
     ...overrides,
   };
   deliveries.push(d);
@@ -215,7 +228,7 @@ describe("GET /public-api/webhooks/:id/deliveries.csv", () => {
     const text = r.body.toString("utf8").slice(1); // strip BOM for line parsing
     const lines = text.split("\n").filter(l => l.length > 0);
     expect(lines[0]).toBe(
-      "id,subscription_id,event_id,event_type,status,attempts,response_code,created_at,next_attempt_at,delivered_at,last_error,request_body_bytes",
+      "id,subscription_id,event_id,event_type,status,attempts,response_code,created_at,next_attempt_at,delivered_at,last_error,request_body_bytes,dropped_response_headers_count",
     );
     // Newest-first ordering — id=2 (appointment.created) before id=1.
     expect(lines[1]?.startsWith("2,")).toBe(true);
@@ -375,16 +388,42 @@ describe("GET /public-api/webhooks/:id/deliveries.csv", () => {
     const r = await getCsv(`/api/public-api/webhooks/${s.id}/deliveries.csv`);
     expect(r.status).toBe(200);
     const lines = r.body.toString("utf8").slice(1).split("\n").filter(l => l.length > 0);
-    // Header carries the new column at the end so existing index-
-    // based consumers don't shift.
+    // Header carries the new column near the end so existing index-
+    // based consumers don't shift. (dropped_response_headers_count is
+    // appended after it — see Task #238 — so request_body_bytes is no
+    // longer the very last column.)
     const header = lines[0]!.split(",");
-    expect(header[header.length - 1]).toBe("request_body_bytes");
     const sizeIdx = header.indexOf("request_body_bytes");
     expect(sizeIdx).toBeGreaterThan(-1);
     // Newest-first: id=3 (NULL), id=2 ("987654"), id=1 (4321).
     expect(lines[1]!.split(",")[sizeIdx]).toBe("");
     expect(lines[2]!.split(",")[sizeIdx]).toBe("987654");
     expect(lines[3]!.split(",")[sizeIdx]).toBe("4321");
+  });
+
+  // Task #238: dropped-headers count in the deliveries CSV export so
+  // admins triaging rows where HIMS discarded response headers keep
+  // that signal offline — matching the JSON list endpoints + UI.
+  it("includes dropped_response_headers_count and emits 0 for rows with no dropped headers", async () => {
+    const s = seedSub(10, null);
+    // Mix: two headers dropped, none dropped (empty array), and the
+    // legacy NULL column — all three must project a concrete count.
+    seedDelivery(s.id, { dropped_response_headers: ["x-trace-id", "set-cookie"] });
+    seedDelivery(s.id, { dropped_response_headers: [] });
+    seedDelivery(s.id, { dropped_response_headers: null });
+
+    const r = await getCsv(`/api/public-api/webhooks/${s.id}/deliveries.csv`);
+    expect(r.status).toBe(200);
+    const lines = r.body.toString("utf8").slice(1).split("\n").filter(l => l.length > 0);
+    const header = lines[0]!.split(",");
+    // Appended at the very end so existing index-based consumers don't shift.
+    expect(header[header.length - 1]).toBe("dropped_response_headers_count");
+    const dropIdx = header.indexOf("dropped_response_headers_count");
+    expect(dropIdx).toBeGreaterThan(-1);
+    // Newest-first: id=3 (NULL → 0), id=2 ([] → 0), id=1 (2 headers → 2).
+    expect(lines[1]!.split(",")[dropIdx]).toBe("0");
+    expect(lines[2]!.split(",")[dropIdx]).toBe("0");
+    expect(lines[3]!.split(",")[dropIdx]).toBe("2");
   });
 
   it("preserves multibyte UTF-8 (non-Latin error strings) thanks to the BOM + utf-8 charset header", async () => {

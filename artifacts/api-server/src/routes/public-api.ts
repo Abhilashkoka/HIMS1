@@ -2767,10 +2767,16 @@ router.get(
     // header so existing CSV consumers that read by leading column
     // index don't break. Empty string for legacy rows that pre-date
     // the byte-counter backfill.
+    // Task #238: `dropped_response_headers_count` follows it (also at
+    // the end, same reason) so admins exporting the feed keep the
+    // "HIMS discarded response headers" triage signal the JSON list
+    // endpoints and the on-screen table already surface. Always a
+    // number (0 when nothing was dropped) so no blank cells here.
     const header = [
       "id", "subscription_id", "event_id", "event_type", "status",
       "attempts", "response_code", "created_at", "next_attempt_at",
       "delivered_at", "last_error", "request_body_bytes",
+      "dropped_response_headers_count",
     ].join(",");
     await writeChunk("\uFEFF" + header + "\n");
 
@@ -2800,6 +2806,7 @@ router.get(
           row.delivered_at ?? "",
           csvCell(row.last_error),
           row.request_body_bytes ?? "",
+          row.dropped_response_headers_count,
         ].join(","));
       }
       await writeChunk(lines.join("\n") + "\n");
