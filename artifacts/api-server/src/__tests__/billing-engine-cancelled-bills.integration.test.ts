@@ -251,3 +251,90 @@ describe("Task #224: cancelled-bills view + categories endpoint", () => {
     expect(cancelledFromTag.length).toBe(0);
   });
 });
+
+describe("Task #829: cancelled-bills CSV export", () => {
+  function parseCsv(body: string): { header: string[]; rows: string[][] } {
+    const noBom = body.replace(/^\ufeff/, "").trim();
+    const lines = noBom.split("\n");
+    // Minimal RFC-4180 field splitter (handles quoted commas / doubled quotes).
+    const split = (line: string): string[] => {
+      const out: string[] = [];
+      let cur = "";
+      let inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+          if (ch === '"') {
+            if (line[i + 1] === '"') { cur += '"'; i++; }
+            else inQ = false;
+          } else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ",") { out.push(cur); cur = ""; }
+        else cur += ch;
+      }
+      out.push(cur);
+      return out;
+    };
+    return { header: split(lines[0]), rows: lines.slice(1).map(split) };
+  }
+
+  it("streams text/csv with BOM, stamped filename, and the on-screen columns", async () => {
+    const r = await request()
+      .get("/api/billing/engine/bills?status=cancelled&format=csv")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.headers["content-type"]).toMatch(/text\/csv/);
+    expect(r.headers["content-disposition"]).toMatch(
+      /attachment;\s*filename="cancelled-bills-\d{4}-\d{2}-\d{2}\.csv"/,
+    );
+    const body: string = r.text;
+    expect(body.charCodeAt(0)).toBe(0xfeff);
+    const { header, rows } = parseCsv(body);
+    expect(header).toEqual([
+      "Bill #", "Patient", "MRN", "Cancelled By", "Category", "Reason", "Cancelled Date",
+    ]);
+    const ours = rows.filter((c) => c[0].startsWith(TAG));
+    // Both cancelled bills, ignoring pagination (no LIMIT 50 truncation).
+    expect(ours.length).toBe(2);
+    for (const c of ours) {
+      expect(c[1]).toBe("Test Cancelled");
+      expect(c[2]).toBe(`${TAG}-pt`);
+      expect(c[3]).toBe(`${TAG}-adm`);
+      // Cancelled Date is a parseable ISO timestamp.
+      expect(Number.isNaN(Date.parse(c[6]))).toBe(false);
+    }
+    // Category labels are the title-cased resolved labels, not raw slugs.
+    const labels = ours.map((c) => c[4]).sort();
+    expect(labels).toEqual(["Duplicate", "Re billed t224"]);
+  });
+
+  it("respects the active category filter", async () => {
+    const r = await request()
+      .get("/api/billing/engine/bills?status=cancelled&category=duplicate&format=csv")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    const { rows } = parseCsv(r.text);
+    const ours = rows.filter((c) => c[0].startsWith(TAG));
+    expect(ours.length).toBe(1);
+    expect(ours[0][4]).toBe("Duplicate");
+  });
+
+  it("rejects format=csv outside the cancelled view with 400", async () => {
+    const r = await request()
+      .get("/api/billing/engine/bills?status=paid&format=csv")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/cancelled/i);
+  });
+
+  it("respects the date range (future-from window excludes today's rows)", async () => {
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const r = await request()
+      .get(`/api/billing/engine/bills?status=cancelled&format=csv&fromDate=${tomorrow}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    const { rows } = parseCsv(r.text);
+    const ours = rows.filter((c) => c[0].startsWith(TAG));
+    expect(ours.length).toBe(0);
+  });
+});

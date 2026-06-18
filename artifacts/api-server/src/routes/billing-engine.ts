@@ -318,6 +318,27 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
     const offset = (page - 1) * limit;
 
+    // Task #829 — `format=csv` turns the cancelled-bills listing into a
+    // downloadable file for finance reconciliation / month-end audit. The
+    // CSV honours the same category + date-range filters as the on-screen
+    // view but ignores pagination so the export is a snapshot of EVERY
+    // matching row, not just the current 50-row page.
+    const isCsv =
+      typeof req.query.format === "string" &&
+      req.query.format.toLowerCase() === "csv";
+
+    // Optional cancelled-date range. Accepts YYYY-MM-DD bounds (inclusive)
+    // and filters on the same column the listing is ordered by — cancelled_at
+    // for the cancelled view, created_at otherwise. Malformed values are
+    // ignored rather than 400-ing so a stale UI can't break the listing.
+    const parseDateParam = (v: unknown): string | null => {
+      if (typeof v !== "string") return null;
+      const s = v.trim();
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+    };
+    const fromDate = parseDateParam(req.query.fromDate);
+    const toDate = parseDateParam(req.query.toDate);
+
     // Task #929 — `billNumber` exact-match lookup. When provided, the
     // is_cancelled / payment_status segregation is skipped so admins
     // jumping in from the cancellation-mapping drill-down land on the
@@ -367,6 +388,14 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
       conditions.push(sql`pb.cancellation_category = ${categoryRaw}`);
     }
 
+    // Date-range bounds, filtered on the same column the listing is ordered
+    // by so the picker means "cancelled between" on the cancelled view and
+    // "created between" elsewhere. `toDate` is treated as inclusive of the
+    // whole day via a `< toDate + 1 day` half-open range.
+    const dateCol = isCancelledView ? sql.raw("pb.cancelled_at") : sql.raw("pb.created_at");
+    if (fromDate) conditions.push(sql`${dateCol} >= ${fromDate}::date`);
+    if (toDate) conditions.push(sql`${dateCol} < (${toDate}::date + interval '1 day')`);
+
     // Branch scope enforcement.
     // Legacy/unscoped rows where pb.branch_id IS NULL remain visible to everyone
     // (these are pre-multi-branch records). Scoped users see those plus rows in their allowed branches.
@@ -377,6 +406,78 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     }
 
     const whereClause = sql.join(conditions, sql` AND `);
+    const orderCol = isCancelledView ? sql.raw("pb.cancelled_at") : sql.raw("pb.created_at");
+
+    // CSV export branch — Task #829. Streams every matching row (capped at a
+    // generous CSV_EXPORT_CAP so a runaway filter can't OOM the process) with
+    // the columns shown on the cancelled-bills view. Pagination is ignored on
+    // purpose: a half-page CSV would defeat the reconciliation use case.
+    if (isCsv) {
+      // The export emits cancellation-specific columns, so it only makes
+      // sense for the cancelled view. Reject other statuses with a 400 rather
+      // than handing back a file of non-cancelled rows under cancelled headers.
+      if (!isCancelledView) {
+        res.status(400).json({ error: "csv export is only available for status=cancelled" });
+        return;
+      }
+      const CSV_EXPORT_CAP = 50000;
+      const csvResult = await db.execute(sql`
+        SELECT pb.bill_number,
+          concat(p.first_name, ' ', p.last_name) as patient_name,
+          p.mrn as patient_mrn,
+          cu.full_name as cancelled_by_name,
+          pb.cancellation_category,
+          pb.cancellation_reason,
+          pb.cancelled_at
+        FROM patient_bills pb
+        LEFT JOIN patients p ON pb.patient_id = p.id
+        LEFT JOIN auth_users cu ON pb.cancelled_by = cu.id
+        WHERE ${whereClause}
+        ORDER BY ${orderCol} DESC
+        LIMIT ${CSV_EXPORT_CAP}
+      `);
+
+      // RFC 4180 escaping — wrap fields containing comma / quote / CR / LF in
+      // double-quotes with embedded quotes doubled. Mirrors the helper used by
+      // the other CSV exports so files parse identically in Excel / Sheets.
+      const csvEscape = (val: unknown): string => {
+        const s = val == null ? "" : String(val);
+        return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      };
+      // Title-case a cancellation_category slug to match the on-screen badge
+      // (e.g. "appointment_cancelled" → "Appointment cancelled"); blanks read
+      // as "Uncategorised" exactly like the UI.
+      const catLabel = (c: unknown): string => {
+        const slug = typeof c === "string" ? c.replace(/_/g, " ").trim() : "";
+        return slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : "Uncategorised";
+      };
+
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="cancelled-bills-${stamp}.csv"`,
+      );
+      // UTF-8 BOM so Excel on Windows auto-detects UTF-8 and doesn't garble
+      // non-Latin patient names when the file is double-clicked.
+      const headerRow = [
+        "Bill #", "Patient", "MRN", "Cancelled By", "Category", "Reason", "Cancelled Date",
+      ];
+      const lines = ["\uFEFF" + headerRow.map(csvEscape).join(",")];
+      for (const row of csvResult.rows as any[]) {
+        lines.push([
+          csvEscape(row.bill_number),
+          csvEscape(row.patient_name),
+          csvEscape(row.patient_mrn),
+          csvEscape(row.cancelled_by_name),
+          csvEscape(catLabel(row.cancellation_category)),
+          csvEscape(row.cancellation_reason),
+          csvEscape(row.cancelled_at ? new Date(row.cancelled_at).toISOString() : ""),
+        ].join(","));
+      }
+      res.send(lines.join("\n") + "\n");
+      return;
+    }
 
     // Cancelled rows include the canceller's display name so the cancellation
     // history table can render "Cancelled by … on …" without a second lookup.
@@ -394,7 +495,7 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
       LEFT JOIN auth_users cu ON pb.cancelled_by = cu.id
       LEFT JOIN referral_partners rp ON pb.referral_partner_id = rp.id
       WHERE ${whereClause}
-      ORDER BY ${isCancelledView ? sql.raw("pb.cancelled_at") : sql.raw("pb.created_at")} DESC
+      ORDER BY ${orderCol} DESC
       LIMIT ${limit} OFFSET ${offset}
     `);
 

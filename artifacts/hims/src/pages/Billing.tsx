@@ -69,6 +69,7 @@ import {
   Timer,
   LayoutDashboard,
   Globe,
+  Download,
 } from "lucide-react";
 import { createPaymentIntent, type CreateIntentResponse } from "@/lib/payment-checkout";
 import { PatientGatewayCheckout, type CheckoutPhase } from "@/components/PatientGatewayCheckout";
@@ -2883,6 +2884,12 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
   // it's reset to "all" whenever the user leaves that view so a stale slug
   // doesn't accidentally narrow the next listing.
   const [categoryFilter, setCategoryFilter] = useState("all");
+  // Task #829 — cancelled-date range for finance reconciliation. Only used on
+  // the cancelled view; cleared when leaving it so a stale window can't narrow
+  // the next listing. Both bounds are inclusive (the server treats `toDate` as
+  // end-of-day).
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   // Task #929 — bill-number search box. Seeded from the `?bill=…` URL
   // param when admins jump in from the cancellation-mapping drill-down
   // (Cancellation Mappings → matched bills). When non-empty, the
@@ -2893,6 +2900,7 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
   const [showPayment, setShowPayment] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [isExporting, setIsExporting] = useState(false);
 
   const isCancelledView = statusFilter === "cancelled" && billNumberFilter.trim() === "";
 
@@ -2908,28 +2916,65 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
   });
 
   const trimmedBillNumber = billNumberFilter.trim();
+  // Build the shared filter querystring so the listing and the CSV export
+  // stay in lockstep — the file always reflects exactly what's on screen.
+  const buildBillsParams = () => {
+    const params = new URLSearchParams({
+      status: statusFilter,
+      billType: typeFilter,
+    });
+    if (isCancelledView && categoryFilter !== "all") {
+      params.set("category", categoryFilter);
+    }
+    if (isCancelledView && fromDate) params.set("fromDate", fromDate);
+    if (isCancelledView && toDate) params.set("toDate", toDate);
+    if (trimmedBillNumber !== "") {
+      params.set("billNumber", trimmedBillNumber);
+    }
+    return params;
+  };
+
   const { data, isLoading } = useQuery({
     queryKey: [
       "billing-engine-bills",
       statusFilter,
       typeFilter,
       categoryFilter,
+      fromDate,
+      toDate,
       trimmedBillNumber,
     ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        status: statusFilter,
-        billType: typeFilter,
-      });
-      if (isCancelledView && categoryFilter !== "all") {
-        params.set("category", categoryFilter);
-      }
-      if (trimmedBillNumber !== "") {
-        params.set("billNumber", trimmedBillNumber);
-      }
-      return apiFetch(`/billing/engine/bills?${params.toString()}`);
-    },
+    queryFn: () => apiFetch(`/billing/engine/bills?${buildBillsParams().toString()}`),
   });
+
+  // CSV export — downloads the full filtered cancelled-bill history (not just
+  // the current page) via an authenticated blob fetch so the Bearer token and
+  // branch header travel with the request.
+  const handleExportCsv = async () => {
+    setIsExporting(true);
+    try {
+      const params = buildBillsParams();
+      params.set("format", "csv");
+      const res = await authFetch(`${API}/billing/engine/bills?${params.toString()}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const blob = await res.blob();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `cancelled-bills-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast({ title: "Export failed", description: err.message, variant: "destructive" });
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const bills = data?.bills || [];
 
@@ -2974,7 +3019,11 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
               value={statusFilter}
               onValueChange={(v) => {
                 setStatusFilter(v);
-                if (v !== "cancelled") setCategoryFilter("all");
+                if (v !== "cancelled") {
+                  setCategoryFilter("all");
+                  setFromDate("");
+                  setToDate("");
+                }
               }}
             >
               <SelectTrigger className="w-[140px]" data-testid="select-bill-status"><SelectValue /></SelectTrigger>
@@ -3014,6 +3063,37 @@ function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
                   ))}
                 </SelectContent>
               </Select>
+            )}
+            {isCancelledView && (
+              <>
+                <Input
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="w-[150px]"
+                  aria-label="Cancelled from date"
+                  data-testid="input-cancelled-from-date"
+                />
+                <Input
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="w-[150px]"
+                  aria-label="Cancelled to date"
+                  data-testid="input-cancelled-to-date"
+                />
+                <Button
+                  variant="outline"
+                  onClick={handleExportCsv}
+                  disabled={isExporting}
+                  data-testid="button-export-cancelled-csv"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  {isExporting ? "Exporting…" : "Download CSV"}
+                </Button>
+              </>
             )}
           </div>
         </CardHeader>
