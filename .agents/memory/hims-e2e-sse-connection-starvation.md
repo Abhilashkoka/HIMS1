@@ -40,3 +40,14 @@ for realtime-invalidation assertions). Do this before `page.goto`. This frees
 the connection pool for the post-load fetch. Don't chase it as a server bug and
 don't rely on waitForResponse(status===200) on the audit endpoint — prefer
 UI-state assertions (loading→empty/list) which also read cleaner.
+
+**One-shot WRITES hang the same way, not just reads.** A post-load DELETE/PUT
+(e.g. peer admin deleting a shared chip via the X→confirm flow) also can't get a
+socket once the ~6 streams are established, so `waitForResponse(DELETE)` times
+out even though the request was *sent* (visible via `page.on("request")`) — it
+just never gets a connection to receive a response on. When a spec needs zero
+realtime push (drives everything off explicit reloads/fetches), abort ALL
+streams with one route, not just the surplus ones:
+`page.route((u) => u.pathname.endsWith("/stream"), (r) => r.abort())` on every
+page/context before its `goto`. Install per-page (peer + author contexts each
+need it).
