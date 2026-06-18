@@ -27,6 +27,7 @@ import {
   ClipboardList,
   ShieldCheck,
   Power,
+  Sparkles,
 } from "lucide-react";
 import SettingsOrganization from "./SettingsOrganization";
 import { lazy, Suspense, useEffect } from "react";
@@ -42,6 +43,7 @@ const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
 const SettingsMfa = lazy(() => import("./SettingsMfa"));
 const SettingsEntities = lazy(() => import("./SettingsEntities"));
 const SettingsModuleToggles = lazy(() => import("./SettingsModuleToggles"));
+const SettingsAiModels = lazy(() => import("./SettingsAiModels"));
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -648,6 +650,12 @@ export default function Settings() {
             <TabsTrigger value="modules" className="text-xs" data-testid="tab-modules">
               <Power className="h-3.5 w-3.5 mr-1.5" />
               Modules
+            </TabsTrigger>
+          )}
+          {canManageModules && (
+            <TabsTrigger value="ai-models" className="text-xs" data-testid="tab-ai-models">
+              <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+              AI Models
             </TabsTrigger>
           )}
         </TabsList>
@@ -1445,6 +1453,12 @@ export default function Settings() {
         <TabsContent value="modules">
           <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>
             <SettingsModuleToggles />
+          </Suspense>
+        </TabsContent>
+
+        <TabsContent value="ai-models">
+          <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>
+            <SettingsAiModels />
           </Suspense>
         </TabsContent>
 

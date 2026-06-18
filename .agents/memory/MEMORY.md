@@ -1,5 +1,6 @@
 - [bash tool pkill -f self-match](bash-pkill-self-match.md) — broad `pkill -f "vite"` kills the tool's own shell (143/137, no output); free ports with `fuser -k`, kill own servers by PID, finish lifecycle in one call.
 - [AI stack real backend](ai-stack-real-backend.md) — "MedGemma/Gemma4" == gpt-4o via Replit OpenAI proxy (text-only today); Vision svc is classical-CV multipart only; analyzeVision JSON helper is mismatched/dormant.
+- [Workflow restart port-detection failure](workflow-restart-port-detection.md) — DIDNT_OPEN_A_PORT but service binds+serves 200; confirm with an untouched control service, then treat as platform blocker (full env restart), don't keep retrying.
 - [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.
 - [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.
 - [Immediate override-email per-invoice log](immediate-override-email-log.md) — high-value override-email outcomes persisted per invoice (latest-wins); global "feature off" states not stored; ensure table before JOIN.
@@ -16,3 +17,4 @@
 - [Webhook delivery GET 500s in dev](webhook-delivery-get-redaction-500.md) — GET deliveries/:id 500s on missing org_settings redaction column; test webhooks via service fns + direct DB, not the HTTP route.
 - [WebhookSubscriptions test catch-all crashes](webhook-subscriptions-test-catchall-crashes.md) — deliveries-tab cards crash under the `{}` catch-all mock; add a dedicated mock branch per unmocked endpoint a render touches.
 - [WebhookSubscriptions test unmocked-card aborts](webhook-subscriptions-test-unmocked-cards.md) — cards reading data.X without optional chaining + catch-all {} mock crash render as uncaught async error, aborting the whole test file mid-run and masking later pre-existing failures.
+- [Global body parser pre-empts route limit](global-json-parser-route-limit.md) — global express.json(1mb) in app.ts 413s big bodies before route-level parsers run; exempt the path at the global mount.

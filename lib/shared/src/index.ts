@@ -8,6 +8,23 @@ export {
   isRequiredModule,
 } from "./module-registry";
 export type { ModuleRegistryEntry, ModuleCategory } from "./module-registry";
+export {
+  AI_PROVIDERS,
+  AI_TASKS,
+  AI_TASK_CATEGORY_ORDER,
+  getAiProvider,
+  isKnownAiProvider,
+  getAiTask,
+  isKnownAiTask,
+  isBuiltinVisionModel,
+  listVisionModels,
+} from "./ai-model-registry";
+export type {
+  AiProviderId,
+  AiModelOption,
+  AiProviderEntry,
+  AiTaskEntry,
+} from "./ai-model-registry";
 export { MODULE_PATH_MAP, findModuleForPath } from "./module-paths";
 export type { ModulePathEntry } from "./module-paths";
 export { BILL_PURPOSE_LABELS, formatBillPurpose } from "./bill-purpose";

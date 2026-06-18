@@ -1,4 +1,9 @@
 import { pool } from "@workspace/db";
+import {
+  ensureAiModelTables,
+  resolveModelForTask,
+  type ResolvedModel,
+} from "./ai-model-settings";
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://localhost:8001";
@@ -138,10 +143,43 @@ export async function updateInteractionAcceptance(
   }
 }
 
+/**
+ * Resolve the configured provider+model for a task, returning a routing payload
+ * the Python AI service understands. Best-effort: any failure (missing tenant
+ * context, unknown task, DB hiccup) yields `null` so the AI service falls back
+ * to its built-in default model. Cloud creds live in the AI service's env; only
+ * the local provider's endpoint/key are forwarded.
+ */
+async function resolveRouting(
+  task: string,
+  orgId?: number,
+  branchId?: number,
+): Promise<{ payload: Record<string, unknown>; resolved: ResolvedModel } | null> {
+  if (typeof orgId !== "number") return null;
+  try {
+    await ensureAiModelTables();
+    const resolved = await resolveModelForTask(orgId, branchId ?? null, task);
+    return {
+      resolved,
+      payload: {
+        provider: resolved.providerId,
+        model: resolved.modelId,
+        ...(resolved.isLocal
+          ? { base_url: resolved.baseUrl, api_key: resolved.apiKey }
+          : {}),
+      },
+    };
+  } catch (e) {
+    console.warn("[aiHub] routing resolution failed; using AI service default:", (e as Error).message);
+    return null;
+  }
+}
+
 export async function queryMedGemma(opts: AiCallOptions): Promise<AiResponse> {
   const startTime = Date.now();
   const timeout = opts.timeout_ms || DEFAULT_TIMEOUT_MS;
   try {
+    const routing = await resolveRouting(opts.task, opts.org_id, opts.branch_id);
     const resp = await fetchWithTimeout(`${AI_SERVICE_URL}/ai/query`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -156,6 +194,7 @@ export async function queryMedGemma(opts: AiCallOptions): Promise<AiResponse> {
         entity_id: opts.entity_id,
         user_id: opts.user_id,
         preferred_language: opts.preferred_language || "en",
+        ...(routing?.payload ?? {}),
       }),
     }, timeout);
 
@@ -178,6 +217,92 @@ export async function queryMedGemma(opts: AiCallOptions): Promise<AiResponse> {
     const status = e.name === "AbortError" ? "timeout" : "unavailable";
     await logInteraction({ ...opts, latency_ms: latency, service: "medgemma", status, error_message: e.message });
     return { result: null, latency_ms: latency, service: "medgemma", status, error: e.message };
+  }
+}
+
+export interface AnalyzeImagesOptions {
+  /** Routable AI task — picks the vision model. Defaults to symptom_photo_diagnosis. */
+  task?: string;
+  /** Images as data URLs or http(s) URLs. */
+  images: Array<{ url?: string; data?: string; mime_type?: string }>;
+  /** Free-text instruction for the model (what to look for). */
+  prompt?: string;
+  /** Optional structured clinical context merged into the prompt. */
+  clinical_context?: Record<string, any>;
+  patient_context?: Record<string, any>;
+  module?: string;
+  patient_id?: number;
+  entity_type?: string;
+  entity_id?: number;
+  user_id?: number;
+  org_id?: number;
+  branch_id?: number;
+  preferred_language?: string;
+  timeout_ms?: number;
+}
+
+/**
+ * Multimodal analysis of one or more images. Resolves the configured
+ * vision-capable provider/model for the task and posts to the AI service's
+ * `/ai/multimodal` endpoint. Returns the same `AiResponse` envelope as the
+ * text path so callers and the interaction log stay uniform.
+ */
+export async function analyzeImages(opts: AnalyzeImagesOptions): Promise<AiResponse & { resolved?: ResolvedModel }> {
+  const startTime = Date.now();
+  const timeout = opts.timeout_ms || 30000;
+  const task = opts.task || "symptom_photo_diagnosis";
+  const module = opts.module || "vision";
+  try {
+    const routing = await resolveRouting(task, opts.org_id, opts.branch_id);
+    const resp = await fetchWithTimeout(`${AI_SERVICE_URL}/ai/multimodal`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        task,
+        module,
+        images: opts.images,
+        prompt: opts.prompt,
+        clinical_context: opts.clinical_context,
+        patient_context: opts.patient_context,
+        preferred_language: opts.preferred_language || "en",
+        ...(routing?.payload ?? {}),
+      }),
+    }, timeout);
+
+    const latency = Date.now() - startTime;
+    if (resp.ok) {
+      const data = await resp.json() as any;
+      const logId = await logInteraction({
+        org_id: opts.org_id, branch_id: opts.branch_id, module, task,
+        entity_type: opts.entity_type, entity_id: opts.entity_id,
+        patient_id: opts.patient_id, user_id: opts.user_id,
+        latency_ms: latency, service: "multimodal", status: "success",
+        model_version: data.model || routing?.resolved.modelId,
+      });
+      return {
+        result: data.result, interaction_log_id: logId ?? data.interaction_log_id,
+        latency_ms: latency, service: "multimodal", status: "success",
+        resolved: routing?.resolved,
+      };
+    }
+
+    const latencyErr = Date.now() - startTime;
+    await logInteraction({
+      org_id: opts.org_id, branch_id: opts.branch_id, module, task,
+      patient_id: opts.patient_id, user_id: opts.user_id,
+      latency_ms: latencyErr, service: "multimodal", status: "error",
+      error_message: `HTTP ${resp.status}`,
+    });
+    return { result: null, latency_ms: latencyErr, service: "multimodal", status: "error", error: `AI service returned ${resp.status}`, resolved: routing?.resolved };
+  } catch (e: any) {
+    const latency = Date.now() - startTime;
+    const status = e.name === "AbortError" ? "timeout" : "unavailable";
+    await logInteraction({
+      org_id: opts.org_id, branch_id: opts.branch_id, module, task,
+      patient_id: opts.patient_id, user_id: opts.user_id,
+      latency_ms: latency, service: "multimodal", status, error_message: e.message,
+    });
+    return { result: null, latency_ms: latency, service: "multimodal", status, error: e.message };
   }
 }
 
@@ -372,6 +497,7 @@ export function calculateMEWS(vitals: any): { score: number; level: string; aler
 
 export const aiHub = {
   queryMedGemma,
+  analyzeImages,
   predictML,
   analyzeVision,
   checkAllServicesHealth,

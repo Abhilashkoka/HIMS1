@@ -1,6 +1,8 @@
 import { authFetch } from "@/lib/authFetch";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { TestCatalogPicker, tryAutoMapCatalog, type CatalogMatch } from "@/components/TestCatalogPicker";
+import { SymptomPhotosPanel } from "@/components/SymptomPhotosPanel";
+import { IncludedSymptomPhotos } from "@/components/IncludedSymptomPhotos";
 
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
@@ -88,7 +90,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [asrText, setAsrText] = useState("");
   const [asrLoading, setAsrLoading] = useState(false);
-  const [activeSection, setActiveSection] = useState<"soap" | "rx" | "inv">("soap");
+  const [activeSection, setActiveSection] = useState<"soap" | "rx" | "inv" | "photos">("soap");
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [interimTranscript, setInterimTranscript] = useState("");
@@ -524,6 +526,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
     { id: "soap" as const, label: "SOAP Notes" },
     { id: "rx" as const, label: `Prescriptions (${prescriptions.length})` },
     { id: "inv" as const, label: `Investigations (${investigations.length})` },
+    { id: "photos" as const, label: "Symptom Photos" },
   ];
 
   return (
@@ -823,6 +826,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
 
       {activeSection === "soap" && (
         <div className="space-y-3">
+          <IncludedSymptomPhotos visitId={visitId} />
           <div className="bg-gray-50 border rounded p-3">
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-medium text-gray-500 uppercase">AI Dictation / Transcript</label>
@@ -1005,6 +1009,10 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
             </button>
           )}
         </div>
+      )}
+
+      {activeSection === "photos" && (
+        <SymptomPhotosPanel visitId={visitId} canEdit={canEdit} />
       )}
 
       {canEdit && (

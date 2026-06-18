@@ -69,14 +69,22 @@ app.use(
 // JSON parser would already have consumed the stream by the time the route
 // runs. Instead, the verify hook stashes a copy of the raw bytes on the
 // request, and the JSON parser still produces req.body for normal routes.
-app.use(
-  express.json({
-    limit: "1mb",
-    verify: (req, _res, buf) => {
-      (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
-    },
-  }),
-);
+// Symptom-photo uploads carry base64 image payloads that exceed the global
+// 1MB cap, so they opt out of this parser and use a dedicated higher-limit
+// JSON parser mounted on their own route (see routes/opd-symptom-photos.ts).
+const SYMPTOM_PHOTO_UPLOAD_RE = /^\/api\/opd\/visits\/\d+\/symptom-photos\/?$/;
+const globalJsonParser = express.json({
+  limit: "1mb",
+  verify: (req, _res, buf) => {
+    (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+  },
+});
+app.use((req, res, next) => {
+  if (req.method === "POST" && SYMPTOM_PHOTO_UPLOAD_RE.test(req.path)) {
+    return next();
+  }
+  return globalJsonParser(req, res, next);
+});
 // Same raw-body capture for form-encoded payloads. Required so the PayU
 // webhook receiver can verify SHA-512 reverse hashes — PayU posts
 // `application/x-www-form-urlencoded` by default, which Express would

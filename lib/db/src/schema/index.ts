@@ -33,6 +33,8 @@ export * from "./webhook-default-views";
 export * from "./crm";
 export * from "./payments";
 export * from "./module-toggles";
+export * from "./ai-model-settings";
+export * from "./consultation-symptom-photos";
 export * from "./vc-core";
 export * from "./vc-clinical";
 export * from "./vc-subscriptions";

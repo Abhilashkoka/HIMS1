@@ -39,6 +39,12 @@ class AIRequest(BaseModel):
     user_id: Optional[int] = None
     max_tokens: int = 512
     temperature: float = 0.3
+    # Routing resolved by the Node api-server's resolveModelForTask(). When
+    # absent we fall back to the service defaults (openai/gpt-4o).
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    base_url: Optional[str] = None  # only used by the operator's local provider
+    api_key: Optional[str] = None   # only used by the operator's local provider
 
 
 class AIResponse(BaseModel):
@@ -51,6 +57,21 @@ class AIResponse(BaseModel):
     processed_locally: bool = True
     external_calls_made: int = 0
     interaction_log_id: Optional[int] = None
+
+
+def _routing_kwargs(request: "AIRequest") -> dict:
+    """Build the provider/model kwargs forwarded to the LLM layer, dropping
+    Nones so the llm helpers apply their own defaults (openai/gpt-4o)."""
+    kw: dict = {}
+    if request.provider:
+        kw["provider"] = request.provider
+    if request.model:
+        kw["model"] = request.model
+    if request.base_url:
+        kw["base_url"] = request.base_url
+    if request.api_key:
+        kw["api_key"] = request.api_key
+    return kw
 
 
 def build_patient_summary(patient_ctx: dict) -> str:
@@ -348,12 +369,13 @@ async def ai_query(request: AIRequest, background_tasks: BackgroundTasks):
         request.preferred_language, request.custom_prompt
     )
 
+    route = _routing_kwargs(request)
     start = time.time()
     try:
         if use_json:
-            result = chat_completion_json(SYSTEM_PROMPT, user_prompt, request.temperature)
+            result = chat_completion_json(SYSTEM_PROMPT, user_prompt, request.temperature, **route)
         else:
-            raw = chat_completion(SYSTEM_PROMPT, user_prompt, request.temperature)
+            raw = chat_completion(SYSTEM_PROMPT, user_prompt, request.temperature, **route)
             result = {"text": raw, "disclaimer": "AI suggestion - review before acting"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI inference failed: {str(e)}")
@@ -380,15 +402,120 @@ async def ai_query(request: AIRequest, background_tasks: BackgroundTasks):
         context_summary=context_summary
     )
 
+    used_provider = request.provider or "openai"
     return AIResponse(
         success=True,
         task=request.task,
         module=request.module,
         result=result,
         latency_ms=latency_ms,
-        processed_locally=True,
-        external_calls_made=0,
+        model=request.model or "gpt-4o",
+        processed_locally=(used_provider == "local"),
+        external_calls_made=0 if used_provider == "local" else 1,
         interaction_log_id=log_id
+    )
+
+
+class MultimodalRequest(BaseModel):
+    module: str = "vision"
+    task: str = "symptom_photo_diagnosis"
+    images: list[Dict[str, Any]] = []
+    prompt: Optional[str] = None
+    clinical_context: Optional[Dict[str, Any]] = None
+    patient_context: Optional[Dict[str, Any]] = None
+    preferred_language: str = "en"
+    entity_type: Optional[str] = None
+    entity_id: Optional[int] = None
+    patient_id: Optional[int] = None
+    user_id: Optional[int] = None
+    temperature: float = 0.2
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+MULTIMODAL_SYSTEM_PROMPT = SYSTEM_PROMPT + """
+
+You are now also analysing clinical PHOTOS captured before a consultation
+(e.g. a skin lesion, wound, swelling, rash, or visible symptom). For each
+image describe the visible findings objectively, list possible differentials
+with a confidence note, flag any red-flag appearances that need urgent review,
+and recommend next steps. NEVER state a definitive diagnosis from a photo
+alone. Always defer to the examining clinician."""
+
+
+@router.post("/multimodal", response_model=AIResponse)
+async def ai_multimodal(request: MultimodalRequest, background_tasks: BackgroundTasks):
+    """Vision-capable analysis of pre-consultation symptom photos. Routing
+    (provider/model) is resolved by the Node api-server and forwarded here."""
+    if not request.images:
+        raise HTTPException(status_code=400, detail="At least one image is required")
+
+    lang_instruction = get_lang_instruction(request.preferred_language)
+    patient_summary = build_patient_summary(request.patient_context or {})
+    clinical_json = json.dumps(request.clinical_context, indent=2, default=str) if request.clinical_context else "{}"
+    instruction = request.prompt or "Analyse the attached clinical photo(s)."
+
+    user_prompt = f"""{lang_instruction}
+{patient_summary}
+CLINICAL CONTEXT:
+{clinical_json}
+
+TASK: {instruction}
+Return JSON:
+{{
+  "findings": [
+    {{"image_index": 0, "observation": "objective description of what is visible",
+      "possible_conditions": [{{"condition": "...", "confidence": "low|moderate|high", "reasoning": "..."}}],
+      "red_flags": ["..."]}}
+  ],
+  "overall_impression": "summary across all images",
+  "recommended_next_steps": ["..."],
+  "urgent_review_needed": false,
+  "disclaimer": "AI image analysis - a clinician must examine the patient and confirm"
+}}"""
+
+    route = _routing_kwargs(request)
+    start = time.time()
+    try:
+        result = chat_completion_json(
+            MULTIMODAL_SYSTEM_PROMPT, user_prompt, request.temperature,
+            images=request.images, **route,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI image analysis failed: {str(e)}")
+
+    latency_ms = int((time.time() - start) * 1000)
+
+    context_summary = f"module={request.module} task={request.task} images={len(request.images)}"
+    if request.patient_id:
+        context_summary += f" patient_id={request.patient_id}"
+
+    log_id = await log_interaction_to_db(
+        module=request.module,
+        task=request.task,
+        entity_type=request.entity_type,
+        entity_id=request.entity_id,
+        patient_id=request.patient_id,
+        user_id=request.user_id,
+        latency_ms=latency_ms,
+        safety_filtered=False,
+        filter_reason=None,
+        context_summary=context_summary,
+    )
+
+    used_provider = request.provider or "openai"
+    return AIResponse(
+        success=True,
+        task=request.task,
+        module=request.module,
+        result=result,
+        latency_ms=latency_ms,
+        model=request.model or "gpt-4o",
+        processed_locally=(used_provider == "local"),
+        external_calls_made=0 if used_provider == "local" else 1,
+        interaction_log_id=log_id,
     )
 
 

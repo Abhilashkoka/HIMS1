@@ -116,8 +116,32 @@ async def service_info():
 
 @app.on_event("startup")
 async def startup_event():
-    init_db()
+    # uvicorn runs the lifespan startup BEFORE it binds the listening socket,
+    # so any slow work here delays the port from opening. Under restart-time DB
+    # contention init_db() (CREATE EXTENSION + metadata create_all) can take
+    # several seconds, which trips the workflow supervisor's port-open detection
+    # ("didn't open a port"). init_db only provisions the embeddings table, which
+    # is not needed for health/routing/multimodal, so run it off the critical
+    # path in a background thread and let the socket bind immediately.
+    import threading
+
+    def _init_db_bg():
+        try:
+            init_db()
+        except Exception as exc:  # pragma: no cover - best-effort provisioning
+            print(f"[ai-service] init_db failed (will retry on demand): {exc}")
+
+    threading.Thread(target=_init_db_bg, name="init-db", daemon=True).start()
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=AI_SERVICE_PORT, reload=True)
+    # reload spawns a watcher parent + worker child; the workflow supervisor
+    # tracks the parent while the child binds the port, which can intermittently
+    # trip "didn't open a port" detection. Default to a single direct-binding
+    # process here (the Replit workflow restarts the service on changes anyway);
+    # opt back into autoreload locally with AI_SERVICE_RELOAD=1.
+    _reload = os.environ.get("AI_SERVICE_RELOAD", "").lower() in ("1", "true", "yes")
+    if _reload:
+        uvicorn.run("main:app", host="0.0.0.0", port=AI_SERVICE_PORT, reload=True)
+    else:
+        uvicorn.run(app, host="0.0.0.0", port=AI_SERVICE_PORT)
