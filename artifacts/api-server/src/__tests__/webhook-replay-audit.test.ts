@@ -39,6 +39,7 @@ type Delivery = {
   response_body: string | null;
   response_headers: Record<string, string> | null;
   request_body: string | null;
+  request_body_too_large: boolean | null;
   signed_at_ts: number | null;
   next_attempt_at: string;
   delivered_at: string | null;
@@ -107,7 +108,9 @@ vi.mock("@workspace/db", () => ({
           event_id: d.event_id, event_type: d.event_type, status: d.status,
           attempts: d.attempts, response_code: d.response_code, last_error: d.last_error,
           response_body: d.response_body, response_headers: d.response_headers,
-          request_body: d.request_body, signed_at_ts: d.signed_at_ts,
+          request_body: d.request_body,
+          request_body_too_large: d.request_body_too_large,
+          signed_at_ts: d.signed_at_ts,
           next_attempt_at: d.next_attempt_at, delivered_at: d.delivered_at,
           created_at: d.created_at, payload: d.payload,
           url: s.url, branch_id: s.branch_id, secret: s.secret,
@@ -271,9 +274,44 @@ function seedReplayableDelivery(opts: {
       id: `evt_${opts.id}`, type: "patient.created",
       created: "2026-01-01T00:00:00.000Z", data: payload,
     }),
+    request_body_too_large: false,
     signed_at_ts: 1_700_000_000,
     next_attempt_at: new Date().toISOString(),
     delivered_at: new Date().toISOString(),
+    created_at: new Date().toISOString(),
+  };
+  deliveries.push(d);
+  return d;
+}
+
+// Seed a delivery whose original request body can't be reproduced —
+// neither a stored body nor a signing timestamp is present, so
+// getDelivery returns replayable=false. `tooLarge` flips the
+// request_body_too_large column so we can exercise both error
+// strings (body never stored vs. body dropped because it was too
+// large to persist).
+function seedUnreplayableDelivery(opts: {
+  id: number; subId: number; orgId: number; branchId: number | null; url: string;
+  tooLarge: boolean;
+}): Delivery {
+  subs.push({
+    id: opts.subId, org_id: opts.orgId, branch_id: opts.branchId,
+    url: opts.url, secret: `whsec_test_${opts.subId}`,
+    event_types: ["patient.created"], active: true,
+  });
+  const payload = { patientId: opts.id, mark: `seed-${opts.id}` };
+  const d: Delivery = {
+    id: opts.id, subscription_id: opts.subId,
+    event_id: `evt_${opts.id}`, event_type: "patient.created",
+    payload,
+    status: "failed", attempts: 3,
+    response_code: null, last_error: "boom",
+    response_body: null, response_headers: null,
+    request_body: null,
+    request_body_too_large: opts.tooLarge,
+    signed_at_ts: null,
+    next_attempt_at: new Date().toISOString(),
+    delivered_at: null,
     created_at: new Date().toISOString(),
   };
   deliveries.push(d);
@@ -360,6 +398,56 @@ describe("webhook delivery audit — replay outcome rows", () => {
     expect(row.response_code).toBeNull();
     expect(row.error).not.toBeNull();
     expect(row.error).toContain("missing url");
+  });
+
+  it("body-not-stored short-circuit still records an audit row with NULL response_code", async () => {
+    // Per task #835: when the original request body was never stored
+    // (and there's no signing timestamp), replayDelivery can't
+    // reproduce the signed payload byte-for-byte and short-circuits
+    // with not_replayable. It must still leave an audit row so a
+    // teammate looking at the delivery drawer later can see that
+    // someone tried. NULL response_code (the partner was never
+    // contacted) + a non-null error string explaining the refusal.
+    const d = seedUnreplayableDelivery({
+      id: 260, subId: 26, orgId: 10, branchId: 5, url: baseUrl, tooLarge: false,
+    });
+
+    const result = await replayDelivery(10, d.id, null, 7);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("not_replayable");
+
+    const audits = await listDeliveryAudit(10, d.id, null);
+    expect(audits).not.toBeNull();
+    expect(audits!).toHaveLength(1);
+    const row = audits![0]!;
+    expect(row.action).toBe("manual_replay");
+    expect(row.actor_user_id).toBe(7);
+    expect(row.response_code).toBeNull();
+    expect(row.error).toBe("request body not stored");
+  });
+
+  it("body-too-large short-circuit records an audit row with the too-large error string", async () => {
+    // Same task #835 contract, but the body was dropped because it
+    // exceeded the persistable size cap rather than never having been
+    // stored — the error string distinguishes the two cases.
+    const d = seedUnreplayableDelivery({
+      id: 270, subId: 27, orgId: 10, branchId: 5, url: baseUrl, tooLarge: true,
+    });
+
+    const result = await replayDelivery(10, d.id, null, 7);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("not_replayable");
+
+    const audits = await listDeliveryAudit(10, d.id, null);
+    expect(audits).not.toBeNull();
+    expect(audits!).toHaveLength(1);
+    const row = audits![0]!;
+    expect(row.action).toBe("manual_replay");
+    expect(row.actor_user_id).toBe(7);
+    expect(row.response_code).toBeNull();
+    expect(row.error).toBe("request body too large to replay");
   });
 
   it("records NULL response_code + non-null error when fetch throws (no partner reachable)", async () => {

@@ -3574,20 +3574,20 @@ export async function replayDelivery(
   }
   const detail = await getDelivery(orgId, deliveryId, branchScope);
   if (!detail.ok) return { ok: false, reason: "not_found" };
-  if (!detail.replayable) return { ok: false, reason: "not_replayable" };
   const subscriptionId = Number(detail.row.subscription_id);
   const branchId = detail.row.branch_id == null ? null : Number(detail.row.branch_id);
   const previousStatus = String(detail.row.status ?? "");
   const previousAttempts = Number(detail.row.attempts ?? 0);
 
   // Single audit-write helper used by every replay outcome — partner
-  // success, partner failure, and local refusals (URL missing or
-  // egress validator rejection). Every call to replayDelivery must
-  // leave a row in webhook_delivery_audit so a teammate looking at
-  // the delivery drawer later can see that *someone* tried to
-  // replay it, even when we never spoke to the partner. Task #240
-  // documents the contract; task #254 added the safety-check
-  // branches.
+  // success, partner failure, and local refusals (body not stored /
+  // too large, URL missing, or egress validator rejection). Every
+  // call to replayDelivery must leave a row in webhook_delivery_audit
+  // so a teammate looking at the delivery drawer later can see that
+  // *someone* tried to replay it, even when we never spoke to the
+  // partner. Task #240 documents the contract; task #254 added the
+  // URL-missing / egress-blocked branches; task #835 added the
+  // unreplayable-body branch below.
   const writeAudit = (responseCode: number | null, error: string | null) =>
     db.execute(sql`
       INSERT INTO webhook_delivery_audit
@@ -3599,6 +3599,18 @@ export async function replayDelivery(
               ${previousAttempts}, ${actorUserId ?? null},
               ${responseCode}, ${error})
     `);
+
+  if (!detail.replayable) {
+    // The stored request body is missing or was too large to persist,
+    // so we can't reproduce the original signed payload byte-for-byte.
+    // Record the refusal before returning so the delivery drawer's
+    // history shows who tried, instead of going silent.
+    const error = detail.requestBodyTooLarge
+      ? "request body too large to replay"
+      : "request body not stored";
+    await writeAudit(null, error);
+    return { ok: false, reason: "not_replayable" };
+  }
 
   const url = String(detail.row.url ?? "");
   if (!url) {
