@@ -10,3 +10,4 @@
 - [Dev DB migrate pipeline blocked at 0012](dev-db-migrate-blocked.md) — `pnpm --filter @workspace/db run migrate` fails on a pre-existing 0012 inv_qr_scan_logs FK; new columns must be applied to the dev DB directly.
 - [payment_receipts.bill_id dev-DB drift](payment-receipts-billid-drift.md) — old dev DBs may have bill_id NOT NULL; bill-less advance/deposit receipt routes 500 until realigned to canonical nullable.
 - [Test mock module-const TDZ](test-mock-module-const-tdz.md) — capture arrays referenced unconditionally in a vi.mock db.execute must be vi.hoisted or bootstrap-time import crashes (TDZ).
+- [Webhook delivery GET 500s in dev](webhook-delivery-get-redaction-500.md) — GET deliveries/:id 500s on missing org_settings redaction column; test webhooks via service fns + direct DB, not the HTTP route.

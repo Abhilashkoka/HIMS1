@@ -712,7 +712,7 @@ function postRescueEvent(opts: {
 // Compact human-friendly byte formatter (1.2 MB, 340 KB, etc.). Uses
 // 1024-based units to match how operators usually reason about disk
 // usage; "0 B" for empty so the card never reads "—".
-function formatBytes(n: number | null | undefined): string {
+export function formatBytes(n: number | null | undefined): string {
   const v = Number(n);
   if (!Number.isFinite(v) || v <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -733,7 +733,7 @@ function formatBytes(n: number | null | undefined): string {
 // retention-stats has the `requestBodyMaxBytes` field — both fall
 // back gracefully so the message still reads sensibly on legacy rows
 // or when the stats endpoint hasn't loaded yet.
-function tooLargeReplayLabel(
+export function tooLargeReplayLabel(
   detail: { requestBodyBytes?: number | null } | undefined | null,
   capBytes: number | null | undefined,
 ): string {
@@ -753,7 +753,7 @@ function tooLargeReplayLabel(
 // Per-attempt-row variant: appended after the "Captured … the exact
 // headers HIMS sent on attempt N." sentence, so it starts with a
 // leading space and a verb tying it back to the unreplayability.
-function tooLargeReplayNote(
+export function tooLargeReplayNote(
   detail: { requestBodyBytes?: number | null; requestBodyTooLarge?: boolean } | undefined | null,
   capBytes: number | null | undefined,
 ): string {
