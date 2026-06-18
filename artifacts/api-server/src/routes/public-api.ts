@@ -6110,6 +6110,15 @@ router.get(
  * path stamp `cancelled_at`, so this column is reliably populated for
  * every cancelled row going forward.
  *
+ * Because the raw `cancelled_by` id is opaque to partners (who can't see
+ * our `auth_users` table), each row also carries `cancelled_by_name` and
+ * `cancelled_by_role`, resolved via a tenant-scoped LEFT JOIN on
+ * `auth_users` (matched on both id AND org_id so the join can never
+ * surface a name from another org's users). Both are NULL on rows that
+ * have never been cancelled. This mirrors the `cancelledByName` /
+ * `cancelledByRole` fields already exposed by the internal billing-engine
+ * detail endpoint and the `billing.cancelled` webhook payload.
+ *
  * The optional `category=` filter narrows the result set to a single
  * cancellation category so partner reports can fetch e.g. "all duplicate
  * cancellations last month" in one call. Invalid values return 400 with
@@ -6232,8 +6241,13 @@ router.get(
              b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
              b.payment_status, b.is_cancelled, b.cancellation_reason,
              b.cancellation_category, b.cancelled_by, b.cancelled_at,
+             cu.full_name AS cancelled_by_name,
+             cu.role      AS cancelled_by_role,
              b.created_at
       FROM patient_bills b
+      LEFT JOIN auth_users cu
+        ON cu.id = b.cancelled_by
+       AND cu.org_id = b.org_id
       WHERE b.id > ${cursor}
         ${cancelledFilter}
         ${categoryFilter}

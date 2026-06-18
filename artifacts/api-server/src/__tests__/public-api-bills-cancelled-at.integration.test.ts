@@ -23,6 +23,14 @@ import { createApiKey } from "../services/public-api/api-keys";
  *   3. Open (never-cancelled) rows still expose `cancelled_at: null`
  *      so partner CSV exporters can rely on the column always being
  *      present.
+ *
+ * Task #821: the raw `cancelled_by` id is opaque to partners, so the
+ * response also carries `cancelled_by_name` / `cancelled_by_role`
+ * resolved via a tenant-scoped LEFT JOIN on `auth_users`. Asserts:
+ *   4. A cancelled row surfaces the canceller's full_name + role.
+ *   5. Open rows expose `cancelled_by_name: null` / `cancelled_by_role: null`.
+ *   6. The join is org-scoped: a bill whose `cancelled_by` points at a
+ *      user in a DIFFERENT org resolves name/role to NULL (no leak).
  */
 
 const TAG = `__bcat__${process.pid}_${Date.now().toString(36)}`;
@@ -34,6 +42,8 @@ let request: any;
 let branchId = 0;
 let patientId = 0;
 let cancellerUserId = 0;
+let foreignOrgId = 0;
+let foreignUserId = 0;
 let apiKey = "";
 let apiKeyId = 0;
 const seededBillIds: number[] = [];
@@ -111,8 +121,9 @@ beforeAll(async () => {
   // cancelled the bill — proves the response surfaces a real user id
   // alongside the timestamp.
   const u = await exec(sql`
-    INSERT INTO auth_users (username, password_hash, email, full_name, role, is_active)
+    INSERT INTO auth_users (org_id, username, password_hash, email, full_name, role, is_active)
     VALUES (
+      ${ORG_ID},
       ${`${TAG}-u`.slice(0, 24)},
       'x',
       ${`${TAG}@example.test`},
@@ -123,6 +134,31 @@ beforeAll(async () => {
     RETURNING id
   `);
   cancellerUserId = Number((u.rows[0] as any).id);
+
+  // A second org with its own user. We'll seed a bill in ORG_ID whose
+  // `cancelled_by` points at THIS user to prove the name/role join is
+  // org-scoped (matches on id AND org_id) and can't leak across tenants.
+  const org = await exec(sql`
+    INSERT INTO auth_organizations (name, short_code, is_active)
+    VALUES (${`${TAG} org`}, ${`${TAG}-o`.slice(0, 20)}, true)
+    RETURNING id
+  `);
+  foreignOrgId = Number((org.rows[0] as any).id);
+
+  const fu = await exec(sql`
+    INSERT INTO auth_users (org_id, username, password_hash, email, full_name, role, is_active)
+    VALUES (
+      ${foreignOrgId},
+      ${`${TAG}-fu`.slice(0, 24)},
+      'x',
+      ${`${TAG}-foreign@example.test`},
+      'Foreign Org Canceller',
+      'billing_manager',
+      true
+    )
+    RETURNING id
+  `);
+  foreignUserId = Number((fu.rows[0] as any).id);
 
   const created = await createApiKey({
     orgId: ORG_ID,
@@ -140,6 +176,8 @@ afterAll(async () => {
   }
   if (apiKeyId) await exec(sql`DELETE FROM public_api_keys WHERE id = ${apiKeyId}`);
   if (cancellerUserId) await exec(sql`DELETE FROM auth_users WHERE id = ${cancellerUserId}`);
+  if (foreignUserId) await exec(sql`DELETE FROM auth_users WHERE id = ${foreignUserId}`);
+  if (foreignOrgId) await exec(sql`DELETE FROM auth_organizations WHERE id = ${foreignOrgId}`);
   if (patientId) await exec(sql`DELETE FROM patients WHERE id = ${patientId}`);
   if (branchId)  await exec(sql`DELETE FROM auth_branches WHERE id = ${branchId}`);
 });
@@ -174,12 +212,18 @@ describe("Task #241: GET /api/v1/bills surfaces cancelled_at", () => {
       is_cancelled: boolean;
       cancelled_at: string | null;
       cancelled_by: number | null;
+      cancelled_by_name: string | null;
+      cancelled_by_role: string | null;
       bill_date: string | null;
     }>;
 
     const hit = rows.find((row) => row.id === cancelledTodayId);
     expect(hit).toBeDefined();
     expect(hit!.is_cancelled).toBe(true);
+    // Task #821: the opaque cancelled_by id is resolved to a human name
+    // and role via the org-scoped auth_users join.
+    expect(hit!.cancelled_by_name).toBe("Test Canceller");
+    expect(hit!.cancelled_by_role).toBe("billing_manager");
     // The timestamp comes back as an ISO string and parses cleanly.
     expect(hit!.cancelled_at).toBeTruthy();
     expect(Number.isNaN(new Date(hit!.cancelled_at as string).getTime())).toBe(false);
@@ -231,11 +275,50 @@ describe("Task #241: GET /api/v1/bills surfaces cancelled_at", () => {
       id: number;
       cancelled_at: string | null;
       cancelled_by: number | null;
+      cancelled_by_name: string | null;
+      cancelled_by_role: string | null;
       is_cancelled: boolean;
     }>).find((row) => row.id === openId);
     expect(open).toBeDefined();
     expect(open!.is_cancelled).toBe(false);
     expect(open!.cancelled_at).toBeNull();
     expect(open!.cancelled_by).toBeNull();
+    expect(open!.cancelled_by_name).toBeNull();
+    expect(open!.cancelled_by_role).toBeNull();
+  });
+
+  it("does not leak the canceller's name/role when cancelled_by points at a user in another org", async () => {
+    // The bill lives in ORG_ID but its cancelled_by references a user
+    // belonging to a DIFFERENT org. The name/role join matches on both
+    // id AND org_id, so it must resolve to NULL rather than surfacing
+    // the foreign org's user details. The raw id is still returned.
+    const nowIso = new Date().toISOString();
+    const crossOrgId = await insertBill({
+      billDate: nowIso,
+      cancelledAt: nowIso,
+      cancelledBy: foreignUserId,
+      cancellationReason: "cancelled by a user from another org",
+      cancellationCategory: "duplicate",
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const r = await request()
+      .get("/api/v1/bills")
+      .query({ from: today, to: today, cancelled: "true", limit: 200 })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+
+    const hit = (r.body.data as Array<{
+      id: number;
+      cancelled_by: number | null;
+      cancelled_by_name: string | null;
+      cancelled_by_role: string | null;
+    }>).find((row) => row.id === crossOrgId);
+    expect(hit).toBeDefined();
+    // The raw id is preserved...
+    expect(hit!.cancelled_by).toBe(foreignUserId);
+    // ...but the foreign org's name/role is NOT leaked.
+    expect(hit!.cancelled_by_name).toBeNull();
+    expect(hit!.cancelled_by_role).toBeNull();
   });
 });
