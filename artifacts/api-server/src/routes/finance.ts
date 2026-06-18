@@ -3980,10 +3980,26 @@ async function loadPaymentJournalDetail(paymentId: number, orgId: number) {
         );
         invMap = new Map(inv.rows.map((r: any) => [r.id, r]));
       }
+      // Task #846: enrich each settlement with its source journal entry_number
+      // so the void-preview dialog can show the human-readable JE number
+      // (not just the internal id) before the operator confirms a reversal.
+      const settleJeIds = Array.from(
+        new Set(raw.map((s: any) => (s.journal_entry_id != null ? Number(s.journal_entry_id) : null)).filter((v: any): v is number => Number.isFinite(v))),
+      );
+      let jeNumMap = new Map<number, string>();
+      if (settleJeIds.length > 0) {
+        const je = await pool.query(
+          `SELECT id, entry_number FROM fin_journal_entries
+            WHERE id = ANY($1::int[]) AND org_id = $2`,
+          [settleJeIds, orgId],
+        );
+        jeNumMap = new Map(je.rows.map((r: any) => [Number(r.id), r.entry_number]));
+      }
       settlements = raw.map((s: any) => ({
         invoice_id: Number(s.invoice_id),
         amount: Number(s.amount || 0),
         journal_entry_id: s.journal_entry_id ?? null,
+        journal_entry_number: s.journal_entry_id != null ? (jeNumMap.get(Number(s.journal_entry_id)) ?? null) : null,
         settled_at: s.settled_at ?? null,
         settled_by: s.settled_by ?? null,
         invoice: invMap.get(Number(s.invoice_id)) || null,

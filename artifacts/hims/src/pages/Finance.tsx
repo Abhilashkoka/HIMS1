@@ -3074,6 +3074,138 @@ function OverrideDigestSettingsTab() {
   );
 }
 
+// Task #846: preview dialog listing every settlement that "Void & reverse all
+// settlements" will reverse, with the running totals (cash to recover, supplier
+// outstanding to restore) shown before the operator types a reason and confirms.
+function VoidReversePreviewDialog({
+  detail,
+  reason,
+  onReasonChange,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  detail: any;
+  reason: string;
+  onReasonChange: (v: string) => void;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const settlements: any[] = detail.advance_settlements_detail || [];
+  // Supplier outstanding to restore = sum of every settlement that gets reversed
+  // (settling had reduced the supplier's outstanding by exactly this much).
+  const outstandingToRestore = settlements.reduce((s, x) => s + Number(x.amount || 0), 0);
+  // Cash to recover = the net cash originally paid out on the advance, which the
+  // reversal of the original advance journal puts back into bank/cash.
+  const cashToRecover = Number(
+    detail.net_amount ?? (Number(detail.gross_amount || 0) - Number(detail.tds_amount || 0)),
+  );
+  const reasonValid = reason.trim().length >= 5;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-auto"
+      onClick={onCancel}
+      data-testid="void-reverse-overlay"
+    >
+      <div
+        className="bg-white rounded-lg shadow-xl w-full max-w-2xl mt-12 p-5 space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex justify-between items-start">
+          <div>
+            <h3 className="text-sm font-semibold text-red-700">
+              Void &amp; reverse {settlements.length} settlement{settlements.length === 1 ? "" : "s"}
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Advance <span className="font-mono">{detail.payment_number}</span> · {detail.supplier_name}
+            </p>
+          </div>
+          <button onClick={onCancel} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+        </div>
+
+        <p className="text-xs text-gray-600">
+          Review the settlements below. Confirming reverses each settlement journal (newest
+          first), restores every linked invoice's outstanding balance, then reverses the
+          original advance journal — all in one transaction. This cannot be undone.
+        </p>
+
+        <div className="border rounded-lg overflow-auto max-h-72">
+          <table className="w-full text-sm" data-testid="void-reverse-settlements">
+            <thead className="bg-gray-50">
+              <tr className="text-xs text-gray-500 border-b">
+                <th className="px-3 py-2 text-left">When</th>
+                <th className="px-3 py-2 text-left">Invoice</th>
+                <th className="px-3 py-2 text-right">Amount</th>
+                <th className="px-3 py-2 text-left">Source Journal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {settlements.map((s: any, i: number) => (
+                <tr key={i} className="border-b" data-testid={`void-reverse-row-${i}`}>
+                  <td className="px-3 py-2 text-xs">{s.settled_at ? formatDateTime(s.settled_at) : "—"}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    {s.invoice?.invoice_number || s.invoice?.system_reference || `#${s.invoice_id}`}
+                  </td>
+                  <td className="px-3 py-2 text-right">{formatINR(s.amount)}</td>
+                  <td className="px-3 py-2 font-mono text-xs text-gray-600">
+                    {s.journal_entry_number || (s.journal_entry_id ? `JE #${s.journal_entry_id}` : "—")}
+                  </td>
+                </tr>
+              ))}
+              {settlements.length === 0 && (
+                <tr><td colSpan={4} className="px-3 py-4 text-center text-gray-400 text-xs">No settlements to reverse.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+            <p className="text-xs text-emerald-700">Cash to recover</p>
+            <p className="text-lg font-semibold text-emerald-800" data-testid="void-reverse-cash">{formatINR(cashToRecover)}</p>
+          </div>
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
+            <p className="text-xs text-amber-700">Supplier outstanding to restore</p>
+            <p className="text-lg font-semibold text-amber-800" data-testid="void-reverse-outstanding">{formatINR(outstandingToRestore)}</p>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Reason for voiding (min 5 characters)</label>
+          <textarea
+            value={reason}
+            onChange={(e) => onReasonChange(e.target.value)}
+            rows={2}
+            className="w-full border rounded px-2 py-1.5 text-sm"
+            placeholder="e.g. Settled against the wrong invoices — reversing to redo"
+            data-testid="input-void-reverse-reason"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onCancel}
+            disabled={busy}
+            className="px-3 py-1.5 text-sm border rounded text-gray-700 disabled:opacity-40"
+            data-testid="button-void-reverse-cancel"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={busy || !reasonValid}
+            className="px-3 py-1.5 text-sm bg-red-700 text-white rounded disabled:opacity-40"
+            data-testid="button-void-reverse-confirm"
+          >
+            {busy ? "Reversing…" : "Confirm void & reverse"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function VendorPaymentsTab() {
   const { data: payments, reload } = useFetch<any[]>("/api/finance/vendor-payments");
   const [viewId, setViewId] = useState<number | null>(null);
@@ -3130,16 +3262,22 @@ function VendorPaymentsTab() {
     reload(); reloadDetail();
   };
 
-  // Task #780: void an advance AND auto-reverse every settlement journal it
-  // produced, in one transaction. Only offered for advances that already have
-  // settlements — for plain advances the regular void button is sufficient.
-  const voidWithReversals = async (id: number, settlementCount: number, settledAmount: number) => {
-    const ok = window.confirm(
-      `This will reverse ALL ${settlementCount} settlement entr${settlementCount === 1 ? "y" : "ies"} (totalling ${formatINR(settledAmount)}), restore each linked invoice's outstanding balance, and then reverse the original advance journal — all in a single transaction.\n\nThis cannot be undone. Continue?`,
-    );
-    if (!ok) return;
-    const reason = window.prompt("Reason for voiding this advance and reversing all settlements? (min 5 chars)");
-    if (!reason || reason.trim().length < 5) return;
+  // Task #780 / #846: void an advance AND auto-reverse every settlement journal
+  // it produced, in one transaction. Only offered for advances that already
+  // have settlements. Task #846 replaces the old confirm/prompt pair with a
+  // styled preview dialog that lists every settlement that will be reversed
+  // (date, invoice, amount, source journal number) plus the running totals,
+  // so the operator can spot-check before committing.
+  const [voidReverseReason, setVoidReverseReason] = useState("");
+  const [showVoidReverse, setShowVoidReverse] = useState(false);
+  const openVoidReverse = () => {
+    setVoidReverseReason("");
+    setErrorMsg(null);
+    setShowVoidReverse(true);
+  };
+  const confirmVoidWithReversals = async (id: number) => {
+    const reason = voidReverseReason.trim();
+    if (reason.length < 5) return;
     setBusy(true); setErrorMsg(null);
     const r = await authFetch(`${API}/api/finance/vendor-payments/${id}/void-with-reversals`, {
       method: "POST",
@@ -3152,6 +3290,7 @@ function VendorPaymentsTab() {
       catch { setErrorMsg("Void & reverse failed"); }
       return;
     }
+    setShowVoidReverse(false);
     reload(); reloadDetail();
   };
 
@@ -3471,19 +3610,27 @@ function VendorPaymentsTab() {
             {detail.status === 'approved' && detail.is_advance && (detail.advance_settlements_detail || []).length > 0 && (
               <button
                 disabled={busy}
-                onClick={() => voidWithReversals(
-                  detail.id,
-                  (detail.advance_settlements_detail || []).length,
-                  Number(detail.gross_amount || 0) - Number(detail.advance_outstanding ?? detail.gross_amount ?? 0),
-                )}
+                onClick={openVoidReverse}
                 className="px-3 py-1.5 text-sm bg-red-700 text-white rounded disabled:opacity-40"
-                title="Reverse every settlement journal in reverse chronological order, then reverse the original advance — all in one transaction."
+                title="Preview every settlement that will be reversed before confirming the void."
+                data-testid="button-void-reverse"
               >
-                Void & reverse all settlements
+                Void &amp; reverse all settlements
               </button>
             )}
           </div>
         </div>
+      )}
+
+      {showVoidReverse && detail && (
+        <VoidReversePreviewDialog
+          detail={detail}
+          reason={voidReverseReason}
+          onReasonChange={setVoidReverseReason}
+          busy={busy}
+          onCancel={() => setShowVoidReverse(false)}
+          onConfirm={() => confirmVoidWithReversals(detail.id)}
+        />
       )}
       <div className="bg-white border rounded-lg overflow-auto">
         <table className="w-full text-sm text-left">
