@@ -4034,10 +4034,14 @@ function BudgetTab() {
 function BankReconTab() {
   const { data: history } = useFetch<any[]>("/api/finance/bank-recon/history");
   const { data: accounts } = useFetch<any[]>("/api/finance/accounts");
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
   const [bankId, setBankId] = useState<number | "">("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Task #851: row pending an unmatch confirmation. Clicking "Unmatch" stages
+  // the row here so a dialog can show the statement date / amount / payment
+  // number before the irreversible undo. `null` means no dialog is open.
+  const [unmatchTarget, setUnmatchTarget] = useState<any | null>(null);
   // Task #773: feedback after a CSV upload — `null` until the user
   // imports a statement, then carries the auto-match summary so the
   // upload box can show "X imported, Y auto-matched, Z need review".
@@ -4276,7 +4280,9 @@ function BankReconTab() {
     setBusyId(null);
   };
 
-  const unmatch = async (statementId: number) => {
+  // Task #851: performs the actual undo. Kept separate from the confirm flow so
+  // the fresh-match fast path can call it directly without opening the dialog.
+  const performUnmatch = async (statementId: number) => {
     setErrorMsg(null);
     setBusyId(`u-${statementId}`);
     try {
@@ -4295,6 +4301,23 @@ function BankReconTab() {
       setErrorMsg(e?.message || "Network error undoing match");
     }
     setBusyId(null);
+  };
+
+  // Task #851: entry point for the "Unmatch" buttons. A confirmed (or aged)
+  // match opens a confirmation dialog so an accidental click can't quietly
+  // break the books. The one-click flow is preserved only for a fresh mistake:
+  // a match made in the last 5 minutes by the current user is undone instantly.
+  const requestUnmatch = (row: any) => {
+    setErrorMsg(null);
+    const matchedAt = row?.matched_at ? new Date(row.matched_at).getTime() : NaN;
+    const isFresh = Number.isFinite(matchedAt) && Date.now() - matchedAt < 5 * 60 * 1000;
+    const isOwnMatch =
+      row?.matched_by != null && user?.id != null && Number(row.matched_by) === Number(user.id);
+    if (isFresh && isOwnMatch) {
+      performUnmatch(row.statement_id);
+      return;
+    }
+    setUnmatchTarget(row);
   };
 
   return (
@@ -4583,7 +4606,7 @@ function BankReconTab() {
                       <td className="px-3 py-2">
                         <button
                           disabled={busyId === `u-${m.statement_id}`}
-                          onClick={() => unmatch(m.statement_id)}
+                          onClick={() => requestUnmatch(m)}
                           className="px-2 py-1 text-xs border border-red-300 text-red-700 rounded hover:bg-red-50 disabled:opacity-50"
                         >Unmatch</button>
                       </td>
@@ -4630,7 +4653,7 @@ function BankReconTab() {
                       <td className="px-3 py-2">
                         <button
                           disabled={busyId === `u-${m.statement_id}`}
-                          onClick={() => unmatch(m.statement_id)}
+                          onClick={() => requestUnmatch(m)}
                           className="px-2 py-1 text-xs border border-red-300 text-red-700 rounded hover:bg-red-50 disabled:opacity-50"
                         >Unmatch</button>
                       </td>
@@ -4771,6 +4794,71 @@ function BankReconTab() {
             </div>
           </div>
         </>
+      )}
+
+      {unmatchTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-auto"
+          onClick={() => setUnmatchTarget(null)}
+          data-testid="unmatch-confirm-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unmatch-confirm-title"
+        >
+          <div
+            className="bg-white rounded-lg shadow-xl w-full max-w-md mt-16 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 id="unmatch-confirm-title" className="text-sm font-semibold text-red-700">Undo this confirmed match?</h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                This unlinks the bank statement line from its journal so it returns
+                to the unmatched queue. You can re-match it afterwards.
+              </p>
+            </div>
+
+            <dl className="border rounded-lg divide-y text-sm" data-testid="unmatch-confirm-details">
+              <div className="flex justify-between px-3 py-2">
+                <dt className="text-gray-500">Statement date</dt>
+                <dd className="font-medium">{unmatchTarget.statement_date ? formatDate(unmatchTarget.statement_date) : "—"}</dd>
+              </div>
+              <div className="flex justify-between px-3 py-2">
+                <dt className="text-gray-500">Amount</dt>
+                <dd className="font-medium">
+                  {formatINR(Number(unmatchTarget.statement_debit_amount || 0) > 0 ? unmatchTarget.statement_debit_amount : unmatchTarget.statement_credit_amount)}
+                </dd>
+              </div>
+              <div className="flex justify-between px-3 py-2">
+                <dt className="text-gray-500">Matched payment</dt>
+                <dd className="font-mono text-xs">{unmatchTarget.payment_number || unmatchTarget.entry_number || "—"}</dd>
+              </div>
+              {unmatchTarget.supplier_name && (
+                <div className="flex justify-between px-3 py-2">
+                  <dt className="text-gray-500">Supplier</dt>
+                  <dd className="font-medium">{unmatchTarget.supplier_name}</dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setUnmatchTarget(null)}
+                className="px-3 py-1.5 text-sm border rounded"
+                data-testid="unmatch-confirm-cancel"
+              >Cancel</button>
+              <button
+                disabled={busyId === `u-${unmatchTarget.statement_id}`}
+                onClick={() => {
+                  const id = unmatchTarget.statement_id;
+                  setUnmatchTarget(null);
+                  performUnmatch(id);
+                }}
+                className="px-3 py-1.5 text-sm bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
+                data-testid="unmatch-confirm-submit"
+              >Unmatch</button>
+            </div>
+          </div>
+        </div>
       )}
 
       <div className="bg-white border rounded-lg overflow-auto">
