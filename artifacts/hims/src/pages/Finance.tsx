@@ -1175,6 +1175,14 @@ function PurchaseInvoicesTab() {
     : [];
   const [advanceBusyId, setAdvanceBusyId] = useState<number | null>(null);
   const [advanceMsg, setAdvanceMsg] = useState<string | null>(null);
+  // Task #856: optional inline amount editor. The banner row can be expanded to
+  // reveal an editable field so an accountant can apply *less* than the default
+  // min(advance_outstanding, invoice_outstanding) — e.g. to hold part of the
+  // advance back. `expandedAdvanceId` tracks which row is open; `advanceAmounts`
+  // holds the in-progress text per advance id (kept as a string so the field can
+  // be cleared/typed freely before we coerce to a number on Apply).
+  const [expandedAdvanceId, setExpandedAdvanceId] = useState<number | null>(null);
+  const [advanceAmounts, setAdvanceAmounts] = useState<Record<number, string>>({});
 
   // Task #771: inline drill-through for the linked posted journal entry. Lets
   // finance staff inspect the Dr Inventory / Dr ITC / Cr AP breakdown straight
@@ -1221,11 +1229,26 @@ function PurchaseInvoicesTab() {
     setJeLoading(false);
   };
 
-  const applyAdvance = async (advance: any) => {
+  const applyAdvance = async (advance: any, amountOverride?: number) => {
     if (!selectedInv) return;
     const remainingAdvance = Number(advance.advance_outstanding || 0);
     const invoiceOutstanding = Number(selectedInv.amount_outstanding || 0);
-    const amount = Math.min(remainingAdvance, invoiceOutstanding);
+    const cap = Math.min(remainingAdvance, invoiceOutstanding);
+    // When an override is supplied (inline editor), clamp it to the same cap the
+    // server enforces and reject non-positive / NaN input. Otherwise apply the
+    // full default amount.
+    let amount = cap;
+    if (amountOverride !== undefined) {
+      if (!Number.isFinite(amountOverride) || amountOverride <= 0.01) {
+        setAdvanceMsg("Enter an amount greater than zero to apply.");
+        return;
+      }
+      if (amountOverride > cap + 0.001) {
+        setAdvanceMsg(`Amount cannot exceed ${formatINR(cap)} (advance / invoice cap).`);
+        return;
+      }
+      amount = Math.min(amountOverride, cap);
+    }
     if (amount <= 0.01) {
       setAdvanceMsg("Nothing to settle: invoice has no outstanding balance.");
       return;
@@ -1245,6 +1268,14 @@ function PurchaseInvoicesTab() {
         return;
       }
       setAdvanceMsg(`Applied ${formatINR(amount)} from ${advance.payment_number} to this invoice.`);
+      // Collapse the inline editor and clear its draft so a re-expanded row
+      // re-defaults to the (now updated) cap rather than the stale typed value.
+      setExpandedAdvanceId(null);
+      setAdvanceAmounts((prev) => {
+        const next = { ...prev };
+        delete next[advance.id];
+        return next;
+      });
       // Refresh both the invoice list (outstanding balance) and the advance list
       // (remaining balance) so the banner updates in place.
       reload();
@@ -1482,22 +1513,78 @@ function PurchaseInvoicesTab() {
                   const invoiceOut = Number(selectedInv?.amount_outstanding || 0);
                   const applyAmt = Math.min(remaining, invoiceOut);
                   const disabled = advanceBusyId !== null || invoiceOut <= 0.01;
+                  const expanded = expandedAdvanceId === a.id;
+                  // Draft value for the inline editor: falls back to the full
+                  // default cap when the user hasn't typed anything yet.
+                  const draft = advanceAmounts[a.id] ?? String(applyAmt);
+                  const draftNum = Number(draft);
+                  const draftInvalid =
+                    draft.trim() === "" ||
+                    !Number.isFinite(draftNum) ||
+                    draftNum <= 0.01 ||
+                    draftNum > applyAmt + 0.001;
                   return (
-                    <li key={a.id} className="flex items-center justify-between gap-3 bg-white border border-indigo-100 rounded px-2 py-1.5">
-                      <div className="text-xs">
-                        <span className="font-mono text-indigo-700">{a.payment_number}</span>
-                        <span className="text-gray-500"> · paid {formatDate(a.payment_date)}</span>
-                        <span className="text-gray-700"> · remaining {formatINR(remaining)}</span>
+                    <li key={a.id} className="bg-white border border-indigo-100 rounded px-2 py-1.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="text-xs">
+                          <span className="font-mono text-indigo-700">{a.payment_number}</span>
+                          <span className="text-gray-500"> · paid {formatDate(a.payment_date)}</span>
+                          <span className="text-gray-700"> · remaining {formatINR(remaining)}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => {
+                              setExpandedAdvanceId(expanded ? null : a.id);
+                              setAdvanceMsg(null);
+                            }}
+                            disabled={invoiceOut <= 0.01}
+                            title={invoiceOut <= 0.01 ? "Invoice has no outstanding balance" : "Apply a custom amount"}
+                            className="text-xs px-2 py-1 rounded border border-indigo-300 text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
+                            data-testid={`toggle-advance-amount-${a.id}`}
+                            aria-expanded={expanded}
+                          >
+                            {expanded ? "Cancel" : "Edit amount"}
+                          </button>
+                          <button
+                            onClick={() => applyAdvance(a)}
+                            disabled={disabled}
+                            title={invoiceOut <= 0.01 ? "Invoice has no outstanding balance" : `Settle ${formatINR(applyAmt)} of this advance against the current invoice`}
+                            className="text-xs px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
+                            data-testid={`apply-advance-${a.id}`}
+                          >
+                            {advanceBusyId === a.id && !expanded ? "Applying…" : `Apply ${formatINR(applyAmt)}`}
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        onClick={() => applyAdvance(a)}
-                        disabled={disabled}
-                        title={invoiceOut <= 0.01 ? "Invoice has no outstanding balance" : `Settle ${formatINR(applyAmt)} of this advance against the current invoice`}
-                        className="text-xs px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
-                        data-testid={`apply-advance-${a.id}`}
-                      >
-                        {advanceBusyId === a.id ? "Applying…" : `Apply ${formatINR(applyAmt)}`}
-                      </button>
+                      {expanded && (
+                        <div className="flex items-center gap-2 pt-1 border-t border-indigo-50">
+                          <label className="text-xs text-gray-600 whitespace-nowrap" htmlFor={`advance-amount-${a.id}`}>
+                            Amount to apply
+                          </label>
+                          <input
+                            id={`advance-amount-${a.id}`}
+                            type="number"
+                            min={0}
+                            max={applyAmt}
+                            step="0.01"
+                            value={draft}
+                            onChange={(e) =>
+                              setAdvanceAmounts((prev) => ({ ...prev, [a.id]: e.target.value }))
+                            }
+                            className="w-28 text-xs border border-indigo-200 rounded px-2 py-1"
+                            data-testid={`advance-amount-input-${a.id}`}
+                          />
+                          <span className="text-xs text-gray-400 whitespace-nowrap">max {formatINR(applyAmt)}</span>
+                          <button
+                            onClick={() => applyAdvance(a, draftNum)}
+                            disabled={advanceBusyId !== null || draftInvalid}
+                            className="text-xs px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 ml-auto"
+                            data-testid={`apply-advance-custom-${a.id}`}
+                          >
+                            {advanceBusyId === a.id ? "Applying…" : "Apply this amount"}
+                          </button>
+                        </div>
+                      )}
                     </li>
                   );
                 })}
