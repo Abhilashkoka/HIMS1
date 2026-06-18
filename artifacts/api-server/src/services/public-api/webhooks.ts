@@ -972,8 +972,79 @@ export async function bootstrapWebhooks(): Promise<void> {
     END $$;
   `);
 
+  // Singleton summary of the last signed_at_ts backfill run (see
+  // backfillWebhookSignedAtTs). The backfill reconstructs the t=
+  // signing component for legacy webhook_deliveries rows on every API
+  // boot and used to only log the count to stdout, so admins had no
+  // UI-visible way to tell whether old deliveries became replayable
+  // after a deploy. This latest-wins row records when the backfill
+  // last ran, how many rows it reconstructed on that run, how long it
+  // took, plus cumulative totals across all runs so the admin
+  // Webhooks page can surface a "Replay backfill" status card. The
+  // backfill is a process-wide, all-orgs operation, so this state is
+  // global (not org-scoped) — a single id=1 row.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_signed_at_backfill_state (
+      id                   SMALLINT PRIMARY KEY DEFAULT 1,
+      last_run_at          TIMESTAMPTZ,
+      last_run_rows        BIGINT NOT NULL DEFAULT 0,
+      last_run_duration_ms BIGINT NOT NULL DEFAULT 0,
+      cumulative_rows      BIGINT NOT NULL DEFAULT 0,
+      run_count            BIGINT NOT NULL DEFAULT 0,
+      CONSTRAINT webhook_signed_at_backfill_state_singleton CHECK (id = 1)
+    );
+  `);
+
   bootstrapped = true;
   console.log("[Webhooks] subscriptions + deliveries tables ready");
+}
+
+// Latest summary of the signed_at_ts backfill (see
+// backfillWebhookSignedAtTs). Read by the admin Webhooks page's
+// "Replay backfill" status card so non-engineers can tell whether the
+// last server start re-enabled legacy deliveries for replay without
+// diving into stdout. Global (not org-scoped) because the backfill is
+// a process-wide, all-orgs operation. Returns zeroed defaults when the
+// backfill has never run on this database yet.
+export async function getSignedAtBackfillStatus(): Promise<{
+  lastRunAt: string | null;
+  lastRunRows: number;
+  lastRunDurationMs: number;
+  cumulativeRows: number;
+  runCount: number;
+}> {
+  await bootstrapWebhooks();
+  const res = await db.execute(sql`
+    SELECT last_run_at, last_run_rows, last_run_duration_ms,
+           cumulative_rows, run_count
+    FROM webhook_signed_at_backfill_state
+    WHERE id = 1
+  `);
+  const row = (res as unknown as {
+    rows: {
+      last_run_at: string | Date | null;
+      last_run_rows: string | number;
+      last_run_duration_ms: string | number;
+      cumulative_rows: string | number;
+      run_count: string | number;
+    }[];
+  }).rows[0];
+  if (!row) {
+    return {
+      lastRunAt: null,
+      lastRunRows: 0,
+      lastRunDurationMs: 0,
+      cumulativeRows: 0,
+      runCount: 0,
+    };
+  }
+  return {
+    lastRunAt: row.last_run_at ? new Date(row.last_run_at).toISOString() : null,
+    lastRunRows: Number(row.last_run_rows ?? 0),
+    lastRunDurationMs: Number(row.last_run_duration_ms ?? 0),
+    cumulativeRows: Number(row.cumulative_rows ?? 0),
+    runCount: Number(row.run_count ?? 0),
+  };
 }
 
 export async function createSubscription(opts: {

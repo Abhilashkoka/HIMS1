@@ -12650,6 +12650,65 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #827 — last signed_at_ts backfill run. The backfill stamps a
+  // reconstructed t= signing component onto legacy webhook_deliveries
+  // rows on every API boot (and on demand via the button below),
+  // re-enabling them for byte-for-byte replay. This surfaces the
+  // persisted summary so admins can answer a partner's "are old
+  // deliveries replayable now?" without reading the server logs.
+  const signedAtBackfillQuery = useQuery<{
+    lastRunAt: string | null;
+    lastRunRows: number;
+    lastRunDurationMs: number;
+    cumulativeRows: number;
+    runCount: number;
+  }>({
+    queryKey: ["public-api-webhook-signed-at-backfill-status"],
+    queryFn: () =>
+      jsonFetch("/public-api/webhooks/admin/signed-at-backfill-status"),
+    refetchInterval: 60_000,
+  });
+
+  const signedAtBackfillRunMutation = useMutation<
+    {
+      rows: number;
+      durationMs: number;
+      status: {
+        lastRunAt: string | null;
+        lastRunRows: number;
+        lastRunDurationMs: number;
+        cumulativeRows: number;
+        runCount: number;
+      };
+    },
+    Error
+  >({
+    mutationFn: () =>
+      jsonFetch("/public-api/webhooks/admin/signed-at-backfill-run", {
+        method: "POST",
+      }),
+    onSuccess: (data) => {
+      qc.setQueryData(
+        ["public-api-webhook-signed-at-backfill-status"],
+        data.status,
+      );
+      toast({
+        title: "Replay backfill complete",
+        description:
+          data.rows > 0
+            ? `Reconstructed signing timestamps for ${data.rows.toLocaleString()} delivery row(s).`
+            : "No legacy delivery rows needed reconstructing.",
+      });
+    },
+    onError: (err) => {
+      toast({
+        title: "Replay backfill failed",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   // Task #271 — top noisiest subscriptions panel. Only fired when the
   // org-wide bytesHeld figure has tripped the configured warning
   // threshold so quiet orgs don't pay the aggregation cost on every
@@ -15346,6 +15405,138 @@ export default function WebhookSubscriptions() {
         (PURGER_ALERT_HISTORY_RETENTION_DAYS, default 30d).
       */}
       {isOrgAdmin ? <PurgerAlertHistoryPanel /> : null}
+
+      {/*
+        Task #827 — "Replay backfill" status card. On every API boot
+        (and on demand via the button here) the signed_at_ts backfill
+        reconstructs the t= signing component for legacy
+        webhook_deliveries rows so they can be replayed byte-for-byte.
+        It used to only log the count to stdout, so a partner asking
+        "are old deliveries replayable now?" forced an engineer into
+        the server logs. This card surfaces the last run's timestamp +
+        rows reconstructed (and lifetime totals) so non-engineers can
+        close that loop themselves.
+      */}
+      <Card data-testid="card-webhook-signed-at-backfill">
+        <CardHeader>
+          <div className="space-y-1.5 min-w-0">
+            <CardTitle className="flex items-center gap-2">
+              <RotateCw className="h-5 w-5" /> Replay backfill
+            </CardTitle>
+            <CardDescription>
+              Webhook deliveries created before the signing-timestamp
+              column existed can't be replayed byte-for-byte until their{" "}
+              <code>t=</code> signing component is reconstructed. This
+              runs automatically on every server start; the figures
+              below show the most recent run.
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {signedAtBackfillQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground">
+              Loading backfill status...
+            </p>
+          ) : signedAtBackfillQuery.isError ? (
+            <p
+              className="text-sm text-destructive"
+              data-testid="text-signed-at-backfill-error"
+            >
+              Failed to load backfill status.
+            </p>
+          ) : signedAtBackfillQuery.data ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Rows reconstructed
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-signed-at-backfill-last-rows"
+                  >
+                    {signedAtBackfillQuery.data.lastRunRows.toLocaleString()}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    on the latest run
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Last run
+                  </div>
+                  {signedAtBackfillQuery.data.lastRunAt ? (
+                    <div
+                      className="text-sm font-medium"
+                      title={new Date(
+                        signedAtBackfillQuery.data.lastRunAt,
+                      ).toLocaleString()}
+                      data-testid="text-signed-at-backfill-last-run"
+                    >
+                      {new Date(
+                        signedAtBackfillQuery.data.lastRunAt,
+                      ).toLocaleString()}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {" "}
+                        ({signedAtBackfillQuery.data.lastRunDurationMs.toLocaleString()}
+                        ms)
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="text-sm text-muted-foreground"
+                      data-testid="text-signed-at-backfill-last-run"
+                    >
+                      Never run
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Total reconstructed
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-signed-at-backfill-cumulative"
+                  >
+                    {signedAtBackfillQuery.data.cumulativeRows.toLocaleString()}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    across {signedAtBackfillQuery.data.runCount.toLocaleString()}{" "}
+                    run(s)
+                  </div>
+                </div>
+              </div>
+              {isOrgAdmin ? (
+                <div className="flex items-center gap-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => signedAtBackfillRunMutation.mutate()}
+                    disabled={signedAtBackfillRunMutation.isPending}
+                    data-testid="button-signed-at-backfill-run"
+                  >
+                    <RotateCw
+                      className={`h-4 w-4 mr-2 ${
+                        signedAtBackfillRunMutation.isPending
+                          ? "animate-spin"
+                          : ""
+                      }`}
+                    />
+                    {signedAtBackfillRunMutation.isPending
+                      ? "Running..."
+                      : "Run backfill now"}
+                  </Button>
+                  <span className="text-xs text-muted-foreground">
+                    Re-run if you've imported legacy delivery rows since the
+                    last server start.
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       <Card data-testid="card-webhook-retention">
         <CardHeader>

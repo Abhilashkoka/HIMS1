@@ -34,7 +34,10 @@ import { bootstrapWebhooks } from "./public-api/webhooks";
  * guard means already-stamped rows (whether natively signed or
  * previously backfilled) are skipped on subsequent runs.
  */
-export async function backfillWebhookSignedAtTs(): Promise<void> {
+export async function backfillWebhookSignedAtTs(): Promise<{
+  rows: number;
+  durationMs: number;
+}> {
   await bootstrapWebhooks();
 
   const startedAt = Date.now();
@@ -56,4 +59,26 @@ export async function backfillWebhookSignedAtTs(): Promise<void> {
       `[Webhook signed_at_ts Backfill] Reconstructed signing timestamps for ${updated} legacy webhook_deliveries row(s) in ${durationMs}ms.`,
     );
   }
+
+  // Record the run in the singleton state row so the admin Webhooks
+  // page can surface a "Replay backfill" status card without anyone
+  // having to grep the server logs. We persist every run (even a
+  // no-op one that touched 0 rows) so the "last run" timestamp stays
+  // accurate after a deploy that found nothing left to reconstruct.
+  // cumulative_rows / run_count accumulate across runs so admins can
+  // see the lifetime effect of the migration, not just the latest
+  // boot.
+  await db.execute(sql`
+    INSERT INTO webhook_signed_at_backfill_state
+      (id, last_run_at, last_run_rows, last_run_duration_ms, cumulative_rows, run_count)
+    VALUES (1, NOW(), ${updated}, ${durationMs}, ${updated}, 1)
+    ON CONFLICT (id) DO UPDATE SET
+      last_run_at          = EXCLUDED.last_run_at,
+      last_run_rows        = EXCLUDED.last_run_rows,
+      last_run_duration_ms = EXCLUDED.last_run_duration_ms,
+      cumulative_rows      = webhook_signed_at_backfill_state.cumulative_rows + EXCLUDED.last_run_rows,
+      run_count            = webhook_signed_at_backfill_state.run_count + 1
+  `);
+
+  return { rows: updated, durationMs };
 }

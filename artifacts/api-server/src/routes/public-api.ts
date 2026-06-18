@@ -51,6 +51,7 @@ import {
   getOrgRedactionKeySet,
   ALLOWED_DELIVERY_DATE_FIELDS,
   getDeliveryBodyRetentionStats,
+  getSignedAtBackfillStatus,
   getTopBytesHeldSubscriptions,
   getDeliveryBodyPurgeHistory,
   getDeliveryBodyPurgeBatchSetting,
@@ -3526,6 +3527,41 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Task #827 — surface the last signed_at_ts backfill run (rows
+// reconstructed + when it last ran) so admins can answer a partner's
+// "are old deliveries replayable now?" without grepping the server
+// logs. The backfill stamps legacy webhook_deliveries rows with a
+// reconstructed t= signing component on every API boot; this read
+// exposes the persisted singleton summary. Read-only and global (the
+// backfill is process-wide, not org-scoped), so safe for branch_admin
+// too — same gate as the retention card it sits beside.
+router.get(
+  "/public-api/webhooks/admin/signed-at-backfill-status",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(await getSignedAtBackfillStatus());
+  }
+);
+
+// Task #827 — let admins re-trigger the backfill on demand (e.g. after
+// importing legacy delivery rows since the server last booted) instead
+// of waiting for the next restart. Mutating + process-wide, so gated to
+// org/super admin only. Returns the refreshed status so the card can
+// update without a second round-trip.
+router.post(
+  "/public-api/webhooks/admin/signed-at-backfill-run",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    const { backfillWebhookSignedAtTs } = await import(
+      "../services/webhook-signed-at-backfill"
+    );
+    const result = await backfillWebhookSignedAtTs();
+    res.json({ ...result, status: await getSignedAtBackfillStatus() });
   }
 );
 

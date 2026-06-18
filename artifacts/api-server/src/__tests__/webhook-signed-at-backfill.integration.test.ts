@@ -309,3 +309,52 @@ describe("Task #225: replay surface flags backfilled rows distinctly", () => {
     expect(detail.signedAtTs).toBe(1710000000);
   });
 });
+
+describe("Task #827: signed_at_ts backfill run summary is persisted", () => {
+  it("records the latest run and accumulates cumulative totals across runs", async () => {
+    const { backfillWebhookSignedAtTs, getSignedAtBackfillStatus } =
+      await import("../services/webhook-signed-at-backfill").then(async (m) => ({
+        backfillWebhookSignedAtTs: m.backfillWebhookSignedAtTs,
+        getSignedAtBackfillStatus: (
+          await import("../services/public-api/webhooks")
+        ).getSignedAtBackfillStatus,
+      }));
+
+    // Seed two fresh legacy rows that the next run will reconstruct.
+    await insertDelivery({
+      reqBody: '{"id":"evt_s1","type":"patient.created","data":{}}',
+      signedAtTs: null,
+      deliveredAt: "2026-01-01T10:00:00.000Z",
+      createdAt: "2026-01-01T09:59:00.000Z",
+    });
+    await insertDelivery({
+      reqBody: '{"id":"evt_s2","type":"patient.created","data":{}}',
+      signedAtTs: null,
+      deliveredAt: "2026-01-01T10:01:00.000Z",
+      createdAt: "2026-01-01T09:59:00.000Z",
+    });
+
+    const before = await getSignedAtBackfillStatus();
+
+    const run = await backfillWebhookSignedAtTs();
+    // The run reconstructed at least the two rows we just seeded.
+    expect(run.rows).toBeGreaterThanOrEqual(2);
+    expect(run.durationMs).toBeGreaterThanOrEqual(0);
+
+    const after = await getSignedAtBackfillStatus();
+    expect(after.lastRunAt).not.toBeNull();
+    expect(after.lastRunRows).toBe(run.rows);
+    expect(after.runCount).toBe(before.runCount + 1);
+    expect(after.cumulativeRows).toBe(before.cumulativeRows + run.rows);
+
+    // A second run finds nothing left to stamp but still advances the
+    // run count and refreshes the "last run" timestamp (latest-wins).
+    const run2 = await backfillWebhookSignedAtTs();
+    expect(run2.rows).toBe(0);
+    const after2 = await getSignedAtBackfillStatus();
+    expect(after2.lastRunRows).toBe(0);
+    expect(after2.runCount).toBe(after.runCount + 1);
+    // Cumulative is unchanged by a no-op run.
+    expect(after2.cumulativeRows).toBe(after.cumulativeRows);
+  });
+});
