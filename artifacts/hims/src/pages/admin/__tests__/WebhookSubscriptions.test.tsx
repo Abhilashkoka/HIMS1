@@ -1324,6 +1324,32 @@ vi.mock("@/lib/authFetch", () => ({
         },
       });
     }
+    // The signed-at backfill trend card (signedAtBackfillQuery) reads
+    // `data.lastRunRows`/`cumulativeRows`/etc. unconditionally and calls
+    // `.toLocaleString()` on them. The card is only gated on `data` being
+    // truthy, so the catch-all `{}` makes those numeric reads crash on
+    // every render. Return a minimal-but-valid status shape.
+    if (url.includes("/public-api/webhooks/admin/signed-at-backfill-status")) {
+      return json({
+        lastRunAt: null,
+        lastRunRows: 0,
+        lastRunDurationMs: 0,
+        cumulativeRows: 0,
+        runCount: 0,
+      });
+    }
+    // The WebhookRedactionKeysCard reads `data.keys.join(...)` and
+    // `data.defaults` once `data` is truthy. The catch-all `{}` leaves
+    // `keys`/`defaults` undefined, crashing the `.join` on every render.
+    // Return a minimal-but-valid shape.
+    if (url.includes("/admin/webhook-redaction-keys")) {
+      return json({
+        keys: [],
+        defaults: [],
+        maxKeys: 50,
+        maxKeyLength: 100,
+      });
+    }
     return json({});
   }),
 }));

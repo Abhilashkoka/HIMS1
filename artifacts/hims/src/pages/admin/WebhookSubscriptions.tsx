@@ -14429,6 +14429,7 @@ export default function WebhookSubscriptions() {
     max: number;
     updatedAt: string | null;
     updatedBy: number | null;
+    updatedByName: string | null;
   }>({
     queryKey: ["public-api-webhook-purge-batch-setting"],
     queryFn: () => jsonFetch("/public-api/webhooks/purge-batch-setting"),
@@ -14461,6 +14462,7 @@ export default function WebhookSubscriptions() {
       max: number;
       updatedAt: string | null;
       updatedBy: number | null;
+      updatedByName: string | null;
     },
     Error,
     { override: number | null }
@@ -18497,6 +18499,23 @@ export default function WebhookSubscriptions() {
                         : " (admin override)"}
                     </div>
                   </div>
+                  {setting?.override != null && setting?.updatedAt ? (
+                    <div
+                      className="text-xs text-muted-foreground"
+                      data-testid="text-purge-batch-updated-meta"
+                    >
+                      Set to{" "}
+                      <strong className="text-foreground">
+                        {setting.override.toLocaleString()}
+                      </strong>
+                      {setting.updatedByName
+                        ? <> by <span className="text-foreground">{setting.updatedByName}</span></>
+                        : null}{" "}
+                      <span title={new Date(setting.updatedAt).toLocaleString()}>
+                        {formatHistoryRelative(setting.updatedAt)}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex items-center gap-2 flex-wrap">
                     <Label
                       htmlFor="input-purge-batch-override"

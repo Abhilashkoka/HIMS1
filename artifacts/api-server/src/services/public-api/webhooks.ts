@@ -925,6 +925,24 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_purge_settings
       ADD COLUMN IF NOT EXISTS body_bytes_warn_override BIGINT;
 
+    -- Per-change audit trail for the admin-editable purger overrides
+    -- (currently the per-tick batch cap). One row per setDelivery*
+    -- override write where the value actually changed, mirroring the
+    -- webhook_subscription_audit pattern: previous/new value + the
+    -- actor so an admin can see "who last changed the cap and when"
+    -- even after the singleton row's updated_by has been overwritten
+    -- by a later edit.
+    CREATE TABLE IF NOT EXISTS webhook_purge_settings_audit (
+      id             BIGSERIAL PRIMARY KEY,
+      setting_key    TEXT NOT NULL,
+      previous_value INTEGER,
+      new_value      INTEGER,
+      actor_user_id  INTEGER,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS webhook_purge_settings_audit_key_idx
+      ON webhook_purge_settings_audit (setting_key, created_at DESC);
+
     -- Task #681 — short-lived staging table for the row-delete "Undo"
     -- toast on the Active Subscriptions table. Mirrors
     -- webhook_saved_view_undo_staging (Task #614): one row per
@@ -4017,20 +4035,42 @@ export interface DeliveryBodyPurgeBatchSetting {
   updatedAt: string | null;
   /** Auth user id of the last admin to write the override, or null. */
   updatedBy: number | null;
+  /** Display name of the last admin to write the override, or null. */
+  updatedByName: string | null;
 }
 
 export async function getDeliveryBodyPurgeBatchSetting(): Promise<DeliveryBodyPurgeBatchSetting> {
   await bootstrapWebhooks();
+  // The live override value lives on the singleton, but "who last
+  // changed it and when" must come from the per-change audit trail —
+  // the singleton's updated_at/updated_by are SHARED with the
+  // bytes-warn override path (setBytesHeldWarnOverride writes the same
+  // row), so reading attribution off the singleton would mis-report a
+  // bytes-warn edit as the last batch-cap change. We instead source
+  // it from the latest webhook_purge_settings_audit row scoped to the
+  // batch-cap key, which only moves when the cap itself changes.
   const r = await db.execute(sql`
-    SELECT delivery_body_batch_override, updated_at, updated_by
-      FROM webhook_purge_settings
-      WHERE id = 1
+    SELECT s.delivery_body_batch_override,
+           a.created_at AS updated_at,
+           a.actor_user_id AS updated_by,
+           COALESCE(u.full_name, u.username) AS updated_by_name
+      FROM webhook_purge_settings s
+      LEFT JOIN LATERAL (
+        SELECT created_at, actor_user_id
+          FROM webhook_purge_settings_audit
+          WHERE setting_key = 'delivery_body_batch_override'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+      ) a ON TRUE
+      LEFT JOIN auth_users u ON u.id = a.actor_user_id
+      WHERE s.id = 1
   `);
   const row = (r as unknown as {
     rows: {
       delivery_body_batch_override: number | string | null;
       updated_at: string | Date | null;
       updated_by: number | string | null;
+      updated_by_name: string | null;
     }[];
   }).rows[0];
   let override: number | null = null;
@@ -4054,6 +4094,12 @@ export async function getDeliveryBodyPurgeBatchSetting(): Promise<DeliveryBodyPu
   const updatedBy = row?.updated_by != null && Number.isFinite(Number(row.updated_by))
     ? Number(row.updated_by)
     : null;
+  // updatedAt/updatedBy/updatedByName now come from the batch-cap
+  // audit row (see the query above), so they already reflect the last
+  // change to THIS setting — no need to gate on the override being set.
+  // (The editor still only renders the attribution line when an
+  // override is present, but the data here is accurate either way.)
+  const updatedByName = row?.updated_by_name?.trim() || null;
   return {
     effective,
     override,
@@ -4063,6 +4109,7 @@ export async function getDeliveryBodyPurgeBatchSetting(): Promise<DeliveryBodyPu
     max: MAX_DELIVERY_BODY_PURGE_BATCH,
     updatedAt,
     updatedBy,
+    updatedByName,
   };
 }
 
@@ -4105,6 +4152,19 @@ export async function setDeliveryBodyPurgeBatchOverride(opts: {
   const actor = opts.actorUserId != null && Number.isFinite(Number(opts.actorUserId))
     ? Number(opts.actorUserId)
     : null;
+  // Read the value we're about to overwrite so the audit row records
+  // both sides of the change (and so we can skip a no-op write).
+  const prevRes = await db.execute(sql`
+    SELECT delivery_body_batch_override
+      FROM webhook_purge_settings
+      WHERE id = 1
+  `);
+  const prevRaw = (prevRes as unknown as {
+    rows: { delivery_body_batch_override: number | string | null }[];
+  }).rows[0]?.delivery_body_batch_override;
+  const previousOverride = prevRaw != null && Number.isFinite(Number(prevRaw))
+    ? Number(prevRaw)
+    : null;
   await db.execute(sql`
     INSERT INTO webhook_purge_settings (id, delivery_body_batch_override, updated_at, updated_by)
     VALUES (1, ${nextOverride}, NOW(), ${actor})
@@ -4113,6 +4173,16 @@ export async function setDeliveryBodyPurgeBatchOverride(opts: {
           updated_at = EXCLUDED.updated_at,
           updated_by = EXCLUDED.updated_by
   `);
+  // Append an audit row when the cap actually changed (mirrors the
+  // webhook_subscription_audit trail) so "who last changed the cap and
+  // when" survives a later edit overwriting the singleton's updated_by.
+  if (previousOverride !== nextOverride) {
+    await db.execute(sql`
+      INSERT INTO webhook_purge_settings_audit
+        (setting_key, previous_value, new_value, actor_user_id)
+      VALUES ('delivery_body_batch_override', ${previousOverride}, ${nextOverride}, ${actor})
+    `);
+  }
   // Invalidate the cache so the next purger tick (and the GET that
   // probably follows the PUT) immediately sees the new value.
   purgeBatchOverrideCache = null;

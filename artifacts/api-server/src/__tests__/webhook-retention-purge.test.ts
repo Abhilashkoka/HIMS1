@@ -57,6 +57,27 @@ let purgeSettings: {
   updated_at: null,
   updated_by: null,
 };
+// Per-change audit trail rows written by setDeliveryBodyPurgeBatchOverride
+// when the cap actually changes. Lets tests assert the "who changed
+// what" trail is recorded.
+let purgeSettingsAudit: Array<{
+  setting_key: string;
+  previous_value: number | null;
+  new_value: number | null;
+  actor_user_id: number | null;
+}> = [];
+// Mirrors the latest batch-cap audit row's attribution. The GET path
+// now sources updated_at/updated_by/updated_by_name from the audit
+// trail (not the shared singleton), so the mock tracks the last
+// batch-cap change here and serves it on the getter's joined SELECT.
+let latestBatchCapAudit: {
+  actorUserId: number | null;
+  createdAt: Date;
+} | null = null;
+// Maps an actor user id to the display name the auth_users join would
+// resolve (COALESCE(full_name, username)). Tests register names here
+// so the getter can assert the attributed admin name.
+const purgeAuditUserNames = new Map<number, string>();
 // Toggle that simulates the main UPDATE failing on the next purge
 // tick. The mock catches it and records a failed history row, which
 // is exactly the path the production code now takes.
@@ -287,6 +308,25 @@ vi.mock("@workspace/db", () => {
         return { rows: [] };
       }
 
+      // Per-change audit trail for the purger overrides. Must be
+      // checked BEFORE the generic settings branch below, since the
+      // table name contains "webhook_purge_settings" as a substring.
+      if (text.includes("insert into webhook_purge_settings_audit")) {
+        // setting_key is a SQL literal in the INSERT, so the bound
+        // params are [previous_value, new_value, actor_user_id].
+        const auditActor = params[2] == null ? null : Number(params[2]);
+        purgeSettingsAudit.push({
+          setting_key: "delivery_body_batch_override",
+          previous_value: params[0] == null ? null : Number(params[0]),
+          new_value: params[1] == null ? null : Number(params[1]),
+          actor_user_id: auditActor,
+        });
+        // The getter's attribution now reads from the latest audit row
+        // for this key (not the shared singleton), so record it here.
+        latestBatchCapAudit = { actorUserId: auditActor, createdAt: new Date() };
+        return { rows: [] };
+      }
+
       // Task #255 — singleton webhook_purge_settings row.
       // INSERT … ON CONFLICT writes the override; SELECT reads it
       // back. We branch on text content so both the cached resolver
@@ -315,6 +355,24 @@ vi.mock("@workspace/db", () => {
         return { rows: [] };
       }
       if (text.includes("from webhook_purge_settings")) {
+        // The batch-cap getter joins the audit table (LATERAL) so its
+        // attribution comes from the latest batch-cap change, NOT the
+        // shared singleton. Detect that path by the audit table name in
+        // the SQL and serve audit-sourced updated_at/updated_by/name.
+        if (text.includes("webhook_purge_settings_audit")) {
+          const actor = latestBatchCapAudit?.actorUserId ?? null;
+          return {
+            rows: [{
+              delivery_body_batch_override: purgeSettings.delivery_body_batch_override,
+              updated_at: latestBatchCapAudit?.createdAt ?? null,
+              updated_by: actor,
+              updated_by_name:
+                actor != null ? (purgeAuditUserNames.get(actor) ?? null) : null,
+            }],
+          };
+        }
+        // Cached resolver / setter-prev read: only the raw singleton
+        // columns matter here (override values), so serve those.
         return {
           rows: [{
             delivery_body_batch_override: purgeSettings.delivery_body_batch_override,
@@ -418,6 +476,9 @@ beforeEach(() => {
   nextRunId = 1;
   adminAlertCalls.length = 0;
   failNextPurge = false;
+  purgeSettingsAudit = [];
+  latestBatchCapAudit = null;
+  purgeAuditUserNames.clear();
   purgeSettings = {
     delivery_body_batch_override: null,
     body_bytes_warn_override: null,
@@ -933,6 +994,61 @@ describe("delivery body purge batch override", () => {
     await setDeliveryBodyPurgeBatchOverride({ override: 2500, actorUserId: 1 });
     const history = await getDeliveryBodyPurgeHistory();
     expect(history.batchCap).toBe(2500);
+  });
+
+  it("writes an audit row recording the before/after value and actor", async () => {
+    await setDeliveryBodyPurgeBatchOverride({ override: 8000, actorUserId: 42 });
+    expect(purgeSettingsAudit).toEqual([
+      {
+        setting_key: "delivery_body_batch_override",
+        previous_value: null,
+        new_value: 8000,
+        actor_user_id: 42,
+      },
+    ]);
+    // A second change records both sides of the diff.
+    await setDeliveryBodyPurgeBatchOverride({ override: 3000, actorUserId: 7 });
+    expect(purgeSettingsAudit[1]).toEqual({
+      setting_key: "delivery_body_batch_override",
+      previous_value: 8000,
+      new_value: 3000,
+      actor_user_id: 7,
+    });
+  });
+
+  it("does not write an audit row when the value is unchanged", async () => {
+    await setDeliveryBodyPurgeBatchOverride({ override: 8000, actorUserId: 42 });
+    expect(purgeSettingsAudit).toHaveLength(1);
+    await setDeliveryBodyPurgeBatchOverride({ override: 8000, actorUserId: 99 });
+    expect(purgeSettingsAudit).toHaveLength(1);
+  });
+
+  it("attributes the last batch-cap change to the admin who made it", async () => {
+    purgeAuditUserNames.set(42, "Dr. Alice Admin");
+    await setDeliveryBodyPurgeBatchOverride({ override: 8000, actorUserId: 42 });
+    const setting = await getDeliveryBodyPurgeBatchSetting();
+    expect(setting.override).toBe(8000);
+    expect(setting.updatedBy).toBe(42);
+    expect(setting.updatedByName).toBe("Dr. Alice Admin");
+    expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("keeps the batch-cap attribution even after an unrelated bytes-warn edit", async () => {
+    // The singleton's updated_by/updated_at are SHARED with the
+    // bytes-warn override path, so this is the regression the audit
+    // table exists to prevent: changing the bytes-warn knob must NOT
+    // re-attribute the batch cap to the bytes-warn editor.
+    purgeAuditUserNames.set(42, "Dr. Alice Admin");
+    await setDeliveryBodyPurgeBatchOverride({ override: 8000, actorUserId: 42 });
+    // A different admin tweaks the unrelated bytes-warn threshold,
+    // overwriting the shared singleton's updated_by/updated_at.
+    await setBytesHeldWarnOverride({ override: 5_000_000, actorUserId: 99 });
+    const setting = await getDeliveryBodyPurgeBatchSetting();
+    // Attribution must still point at the batch-cap editor (42), not
+    // the bytes-warn editor (99).
+    expect(setting.override).toBe(8000);
+    expect(setting.updatedBy).toBe(42);
+    expect(setting.updatedByName).toBe("Dr. Alice Admin");
   });
 });
 
