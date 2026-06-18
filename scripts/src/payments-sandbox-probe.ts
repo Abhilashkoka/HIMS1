@@ -453,12 +453,51 @@ async function main(): Promise<void> {
     `refunds[id=${refundId}].status=succeeded`,
   );
   const refundRow = refunded.refunds.find((r) => r.id === refundId);
+  const refundedAmount = Number(refundRow?.amount ?? 0);
   process.stdout.write(
     `✓ Refunded: gatewayRefundId=${refundRow?.gatewayRefundId ?? "(none)"} amount=${refundRow?.amount}\n`,
   );
 
+  await recordProbe(args, {
+    capturedAmount,
+    refundedAmount,
+    intentId: created.intentId,
+  });
+
   await listRecentEvents(args);
   header(`✓ Probe complete for ${args.gateway}. Safe to consider live mode for this gateway.`);
+}
+
+/**
+ * Persist the successful probe outcome so the PUT guard will allow flipping
+ * this gateway to live mode. Non-fatal: a recording failure shouldn't mask the
+ * fact that the happy-path itself succeeded, but we warn loudly so the operator
+ * knows the live-mode switch will still be blocked until a probe is recorded.
+ */
+async function recordProbe(
+  args: Args,
+  outcome: { capturedAmount: number; refundedAmount: number; intentId: number },
+): Promise<void> {
+  step(`8. Record sandbox probe outcome`);
+  const r = await callApi(args, {
+    method: "POST",
+    path: `/api/payments/gateways/${args.gateway}/sandbox-probe`,
+    body: {
+      capturedAmount: Math.round(outcome.capturedAmount),
+      refundedAmount: Math.round(outcome.refundedAmount),
+      intentId: outcome.intentId,
+      notes: "Recorded automatically by payments-sandbox-probe script.",
+    },
+  });
+  if (r.status === 201) {
+    process.stdout.write(`✓ Probe recorded — ${args.gateway} can now be switched to live mode.\n`);
+    return;
+  }
+  process.stdout.write(
+    `[warn] Could not record the probe (HTTP ${r.status}): ${r.text.slice(0, 300)}\n` +
+      `       The sandbox happy-path PASSED, but live mode stays blocked until a probe is recorded.\n` +
+      `       Record one from the admin Payment Gateways page (Record sandbox probe), or re-run this script.\n`,
+  );
 }
 
 main().catch((e: unknown) => {

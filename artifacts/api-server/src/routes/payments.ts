@@ -47,6 +47,17 @@ import {
 } from "../services/payments/service";
 import { getReconcilerState } from "../services/payment-reconciler";
 import {
+  recordSandboxProbe,
+  getLatestSandboxProbe,
+  listSandboxProbes,
+  classifyProbe,
+  getProbeStatus,
+  probeFreshnessThresholdDays,
+  isProbeRequiredGateway,
+  type SandboxProbeRow,
+  type ProbeStatus,
+} from "../services/payments/sandbox-probe";
+import {
   isValidSecretRef,
   maskKeyId,
   MissingSecretError,
@@ -223,8 +234,72 @@ router.get("/payments/gateways", requireAuth, requireRbac("admin", null, null, "
       });
     }
   }
-  res.json({ gateways: all, supportedNow: supported, scope: { branchId: branchScope } });
+  // Attach the latest sandbox probe + freshness classification per gateway so
+  // the admin UI can surface "fresh / stale / missing" inline (Task #862). We
+  // only bother for gateways that are actually probe-gated (PayU/PhonePe).
+  const thresholdDays = probeFreshnessThresholdDays();
+  const withProbes = await Promise.all(
+    all.map(async (g) => {
+      if (!isProbeRequiredGateway(g.gateway)) {
+        return { ...g, sandboxProbe: null as ProbeStatusDto | null };
+      }
+      const last = await getLatestSandboxProbe({ orgId, branchId: branchScope, gateway: g.gateway });
+      return { ...g, sandboxProbe: toProbeStatusDto(classifyProbe(last, thresholdDays)) };
+    }),
+  );
+  res.json({
+    gateways: withProbes,
+    supportedNow: supported,
+    scope: { branchId: branchScope },
+    probeThresholdDays: thresholdDays,
+  });
 });
+
+/**
+ * Browser-safe DTO for a probe classification. Mirrors `ProbeStatus` from the
+ * service but flattens the last-probe row into the fields the UI renders.
+ */
+interface ProbeStatusDto {
+  status: "fresh" | "stale" | "missing";
+  thresholdDays: number;
+  ageDays: number | null;
+  lastProbeAt: string | null;
+  operatorId: number | null;
+  operatorName: string | null;
+  capturedAmount: number | null;
+  refundedAmount: number | null;
+  currency: string | null;
+}
+
+function toProbeStatusDto(p: ProbeStatus): ProbeStatusDto {
+  return {
+    status: p.status,
+    thresholdDays: p.thresholdDays,
+    ageDays: p.ageDays,
+    lastProbeAt: p.last?.createdAt ?? null,
+    operatorId: p.last?.operatorId ?? null,
+    operatorName: p.last?.operatorName ?? null,
+    capturedAmount: p.last?.capturedAmount ?? null,
+    refundedAmount: p.last?.refundedAmount ?? null,
+    currency: p.last?.currency ?? null,
+  };
+}
+
+function publicProbe(row: SandboxProbeRow) {
+  return {
+    id: row.id,
+    gateway: row.gateway,
+    branchId: row.branchId,
+    operatorId: row.operatorId,
+    operatorName: row.operatorName,
+    currency: row.currency,
+    capturedAmount: row.capturedAmount,
+    refundedAmount: row.refundedAmount,
+    intentId: row.intentId,
+    notes: row.notes,
+    createdAt: row.createdAt,
+  };
+}
 
 /**
  * Cross-branch summary. Returns one row per (branch × gateway) showing the
@@ -378,6 +453,37 @@ router.put("/payments/gateways/:gateway", requireAuth, requireRbac("admin", null
   const effectiveKeyIdMasked = keyIdMasked || existing[0]?.keyIdMasked || "";
   const effectiveSecretRef = secretRef || existing[0]?.secretRef || "";
   const effectiveWebhookSecretRef = webhookSecretRef || existing[0]?.webhookSecretRef || "";
+
+  // Guard: block flipping into live mode without a recent successful sandbox
+  // probe (Task #862). We only enforce on the *transition* into live (the
+  // stored mode was not already "live") so an admin can still edit other
+  // fields on an already-live row even if the probe later goes stale. Scoped
+  // to gateways the runbook + probe script actually exercise over the wire
+  // (PayU/PhonePe) — Razorpay/Stripe have no probe path and are not gated.
+  if (mode === "live" && existing[0]?.mode !== "live" && isProbeRequiredGateway(gateway)) {
+    const probe = await getProbeStatus({ orgId, branchId, gateway });
+    if (probe.status !== "fresh") {
+      const thresholdDays = probe.thresholdDays;
+      const detail =
+        probe.status === "missing"
+          ? `No successful sandbox probe has ever been recorded for ${gateway} in this scope.`
+          : `The most recent successful sandbox probe is ${probe.ageDays} day(s) old, ` +
+            `older than the ${thresholdDays}-day freshness window.`;
+      res.status(422).json({
+        error:
+          `Cannot switch ${gateway} to live mode: ${detail} ` +
+          `Run the sandbox probe (docs/runbooks/payments-sandbox-probe.md) — verify keys, ` +
+          `create an order, complete the payment, confirm the capture webhook, and issue a ` +
+          `partial refund — then record the result before going live.`,
+        code: "SANDBOX_PROBE_REQUIRED",
+        probeStatus: probe.status,
+        thresholdDays,
+        lastProbeAt: probe.last?.createdAt ?? null,
+        runbook: "docs/runbooks/payments-sandbox-probe.md",
+      });
+      return;
+    }
+  }
 
   // Guard: cannot enable a gateway whose secrets aren't actually present in
   // the env. This is the "fail-closed" promise — we never let the admin flip
@@ -558,6 +664,139 @@ router.post("/payments/gateways/:gateway/verify", requireAuth, requireRbac("admi
     .returning();
 
   res.json({ ok: result.ok, details: result.details, settings: updated ? publicSettings(updated) : null });
+});
+
+// ---------------------------------------------------------------------------
+// Admin: sandbox probe outcomes (Task #862)
+//
+// A successful sandbox probe — verify keys → create order → complete payment →
+// capture webhook → partial refund → refund webhook (see
+// docs/runbooks/payments-sandbox-probe.md) — must be recorded before a gateway
+// can be flipped from test to live. These endpoints let the runbook script and
+// the admin UI record an outcome and read back the latest probe + history.
+// ---------------------------------------------------------------------------
+
+/**
+ * Record a successful sandbox probe for a gateway in a given scope. Called by
+ * the runbook script after it confirms the capture + refund webhooks, and by
+ * the admin UI's "Record sandbox probe" affordance. Captured/refunded amounts
+ * are integer minor units. Requires an existing (test-mode) settings row so we
+ * can attribute the probe to a concrete configuration.
+ */
+router.post("/payments/gateways/:gateway/sandbox-probe", requireAuth, requireRbac("admin", null, null, "edit"), async (req, res): Promise<void> => {
+  const gateway = String(req.params.gateway);
+  if (!isKnownGateway(gateway)) { res.status(400).json({ error: "Unknown gateway" }); return; }
+  if (!isProbeRequiredGateway(gateway)) {
+    res.status(400).json({
+      error: `Gateway "${gateway}" does not use a sandbox probe — only ${[...["payu", "phonepe"]].join(", ")} are probe-gated.`,
+    });
+    return;
+  }
+  const orgId = getOrgId(req);
+  const userId = (req as any).user?.userId ?? null;
+  const operatorName =
+    (req as any).user?.fullName ?? (req as any).user?.username ?? null;
+
+  let branchId: number | null;
+  try {
+    branchId = parseBranchScopeQuery(req.body?.branchId);
+    await assertBranchInOrg(orgId, branchId);
+  } catch (e: unknown) {
+    const status = (e as { status?: number })?.status ?? 400;
+    res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+    return;
+  }
+
+  const [settings] = await db
+    .select()
+    .from(paymentsGatewaySettingsTable)
+    .where(
+      and(
+        eq(paymentsGatewaySettingsTable.orgId, orgId),
+        eq(paymentsGatewaySettingsTable.gateway, gateway),
+        branchId == null
+          ? sql`${paymentsGatewaySettingsTable.branchId} IS NULL`
+          : eq(paymentsGatewaySettingsTable.branchId, branchId),
+      ),
+    );
+  if (!settings) {
+    res.status(404).json({ error: "Settings row not found — save the configuration first, then run the probe." });
+    return;
+  }
+
+  const capturedAmount = Number(req.body?.capturedAmount);
+  const refundedAmount = Number(req.body?.refundedAmount);
+  if (!Number.isInteger(capturedAmount) || capturedAmount < 0) {
+    res.status(400).json({ error: "capturedAmount must be a non-negative integer in minor units." });
+    return;
+  }
+  if (!Number.isInteger(refundedAmount) || refundedAmount < 0) {
+    res.status(400).json({ error: "refundedAmount must be a non-negative integer in minor units." });
+    return;
+  }
+  const intentId =
+    req.body?.intentId != null && Number.isInteger(Number(req.body.intentId))
+      ? Number(req.body.intentId)
+      : null;
+  const currency = typeof req.body?.currency === "string" ? req.body.currency : settings.defaultForCurrencies?.[0] ?? "INR";
+  const notes = typeof req.body?.notes === "string" ? req.body.notes.slice(0, 2000) : null;
+
+  const probe = await recordSandboxProbe({
+    settingsId: settings.id,
+    orgId,
+    branchId,
+    gateway,
+    operatorId: userId,
+    operatorName,
+    currency,
+    capturedAmount,
+    refundedAmount,
+    intentId,
+    notes,
+  });
+
+  await logAuditTrail(req, {
+    entityType: "payments_sandbox_probe",
+    entityId: probe.id,
+    action: "create",
+    metadata: { gateway, branchId, capturedAmount, refundedAmount, intentId },
+  });
+
+  const status = classifyProbe(probe);
+  res.status(201).json({ probe: publicProbe(probe), status: toProbeStatusDto(status) });
+});
+
+/**
+ * Latest sandbox probe + recent history + freshness classification for a
+ * gateway scope. Drives the inline "fresh / stale / missing" badge on the
+ * admin Payment Gateways page.
+ */
+router.get("/payments/gateways/:gateway/sandbox-probe", requireAuth, requireRbac("admin", null, null, "view"), async (req, res): Promise<void> => {
+  const gateway = String(req.params.gateway);
+  if (!isKnownGateway(gateway)) { res.status(400).json({ error: "Unknown gateway" }); return; }
+  const orgId = getOrgId(req);
+  let branchId: number | null;
+  try {
+    branchId = parseBranchScopeQuery(req.query.branchId);
+    await assertBranchInOrg(orgId, branchId);
+  } catch (e: unknown) {
+    const status = (e as { status?: number })?.status ?? 400;
+    res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+    return;
+  }
+
+  const scope = { orgId, branchId, gateway };
+  const history = await listSandboxProbes(scope, 20);
+  const status = classifyProbe(history[0] ?? null);
+  res.json({
+    gateway,
+    branchId,
+    required: isProbeRequiredGateway(gateway),
+    thresholdDays: probeFreshnessThresholdDays(),
+    status: toProbeStatusDto(status),
+    history: history.map(publicProbe),
+    runbook: "docs/runbooks/payments-sandbox-probe.md",
+  });
 });
 
 // ---------------------------------------------------------------------------

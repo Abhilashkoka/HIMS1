@@ -330,3 +330,40 @@ them out** when refactoring.
   one more time against the live endpoint. The live URLs
   (`https://secure.payu.in`, `https://api.phonepe.com/apis/hermes`) are
   baked into the adapters; you don't need to change anything else.
+
+---
+
+## 6. Enforcement: live mode is gated on a fresh probe
+
+As of Task #862, the test → live flip is **enforced**, not just
+documented. For the probe-gated gateways (**PayU** and **PhonePe**),
+`PUT /api/payments/gateways/:gateway` rejects a switch to `mode: "live"`
+with **HTTP 422** (`code: "SANDBOX_PROBE_REQUIRED"`) unless a
+*successful sandbox probe* has been recorded for that gateway scope
+(org + branch) within the freshness window.
+
+- **What counts as a recorded probe:** a row in
+  `payments_sandbox_probes` capturing the operator, timestamp, captured
+  amount, and refunded amount, scoped to the gateway settings row.
+- **How it gets recorded:**
+  - The `payments-sandbox-probe` script records one automatically after
+    the refund webhook lands (step 8 in its output). If recording fails
+    it warns but does not fail the run — live mode simply stays blocked.
+  - Admins can record a manual attestation from the **Payment Gateways**
+    page via the **Record sandbox probe** button.
+  - Programmatically:
+    `POST /api/payments/gateways/:gateway/sandbox-probe`
+    `{ branchId, capturedAmount, refundedAmount, intentId?, notes? }`
+    (amounts in integer **minor units** — paise/cents).
+- **Freshness window:** 30 days by default, configurable via the
+  `PAYMENTS_SANDBOX_PROBE_MAX_AGE_DAYS` env var. A probe older than the
+  window is reported as `stale` and no longer satisfies the guard.
+- **Inspecting status:**
+  `GET /api/payments/gateways/:gateway/sandbox-probe?branchId=<id>`
+  returns the latest probe, recent history, and a `fresh` / `stale` /
+  `missing` classification. The Payment Gateways page surfaces the same
+  status inline as a badge (date + operator).
+- **Scope notes:** the guard only fires on the *transition into* live
+  (an already-live row can still be edited even if its probe later goes
+  stale) and only for PayU/PhonePe. Razorpay and Stripe have no sandbox
+  probe path and are not gated.

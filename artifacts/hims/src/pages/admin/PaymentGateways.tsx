@@ -25,6 +25,8 @@ import {
   XCircle,
   Wallet,
   Smartphone,
+  FlaskConical,
+  BookOpen,
 } from "lucide-react";
 import { AdminSubNav } from "./components/AdminSubNav";
 
@@ -52,12 +54,26 @@ interface GatewayRow {
   notes: string | null;
   updatedAt: string | null;
   implemented: boolean;
+  sandboxProbe: ProbeStatusDto | null;
+}
+
+interface ProbeStatusDto {
+  status: "fresh" | "stale" | "missing";
+  thresholdDays: number;
+  ageDays: number | null;
+  lastProbeAt: string | null;
+  operatorId: number | null;
+  operatorName: string | null;
+  capturedAmount: number | null;
+  refundedAmount: number | null;
+  currency: string | null;
 }
 
 interface ListResponse {
   gateways: GatewayRow[];
   supportedNow: string[];
   scope: { branchId: number | null };
+  probeThresholdDays: number;
 }
 
 interface SummaryRow {
@@ -512,6 +528,64 @@ function GatewayCard({
     },
   });
 
+  const probeRequired = row.gateway === "payu" || row.gateway === "phonepe";
+
+  const recordProbeMutation = useMutation({
+    mutationFn: async () => {
+      const r = await authFetch(`${API}/payments/gateways/${row.gateway}/sandbox-probe`, {
+        method: "POST",
+        body: JSON.stringify({
+          branchId,
+          // Minimal happy-path amounts in minor units: a captured payment with
+          // a partial refund. The runbook script records real probe amounts;
+          // this UI affordance records the operator-attested manual probe.
+          capturedAmount: 10000,
+          refundedAmount: 100,
+          notes: "Recorded from admin Payment Gateways page (manual sandbox probe attestation).",
+        }),
+      });
+      const json = await r.json();
+      if (!r.ok) throw json;
+      return json;
+    },
+    onSuccess: () => {
+      toast({
+        title: "Sandbox probe recorded",
+        description: `${meta.label} can now be switched to live mode for the next ${row.sandboxProbe?.thresholdDays ?? 30} days.`,
+      });
+      invalidateAll();
+    },
+    onError: (e: any) => {
+      toast({ variant: "destructive", title: "Could not record probe", description: e?.error ?? "Unknown error" });
+    },
+  });
+
+  const probeBadge = (() => {
+    if (!probeRequired) return null;
+    const p = row.sandboxProbe;
+    if (!p || p.status === "missing") {
+      return (
+        <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200" data-testid={`badge-probe-${row.gateway}`}>
+          <FlaskConical className="h-3 w-3 mr-1" /> No sandbox probe
+        </Badge>
+      );
+    }
+    const when = p.lastProbeAt ? new Date(p.lastProbeAt).toLocaleDateString() : "";
+    const who = p.operatorName ? ` by ${p.operatorName}` : "";
+    if (p.status === "fresh") {
+      return (
+        <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200" data-testid={`badge-probe-${row.gateway}`}>
+          <FlaskConical className="h-3 w-3 mr-1" /> Probe fresh · {when}{who}
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200" data-testid={`badge-probe-${row.gateway}`}>
+        <AlertTriangle className="h-3 w-3 mr-1" /> Probe stale ({p.ageDays}d) · {when}{who}
+      </Badge>
+    );
+  })();
+
   const verifiedBadge = (() => {
     if (!row.lastVerifiedAt) return <Badge variant="outline">Never verified</Badge>;
     if (row.lastVerifiedStatus === "ok") {
@@ -580,6 +654,7 @@ function GatewayCard({
             {implementedBadge}
             {enabledBadge}
             {verifiedBadge}
+            {probeBadge}
           </div>
         </div>
       </CardHeader>
@@ -704,6 +779,32 @@ function GatewayCard({
             <Label>{draft.enabled ? "Enabled" : "Disabled"}</Label>
           </div>
           <div className="flex items-center gap-2">
+            {probeRequired && (
+              <a
+                href="https://github.com/your-org/hims/blob/main/docs/runbooks/payments-sandbox-probe.md"
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                data-testid={`link-runbook-${row.gateway}`}
+              >
+                <BookOpen className="h-3 w-3" /> Sandbox probe runbook
+              </a>
+            )}
+            {probeRequired && (
+              <Button
+                variant="outline"
+                onClick={() => recordProbeMutation.mutate()}
+                disabled={recordProbeMutation.isPending || !row.id}
+                data-testid={`button-record-probe-${row.gateway}`}
+              >
+                {recordProbeMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                ) : (
+                  <FlaskConical className="h-4 w-4 mr-1" />
+                )}
+                Record sandbox probe
+              </Button>
+            )}
             <Button
               variant="outline"
               onClick={() => verifyMutation.mutate()}
