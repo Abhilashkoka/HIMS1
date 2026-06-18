@@ -797,6 +797,7 @@ afterAll(async () => {
     sql`DELETE FROM ipd_admissions WHERE id IN (${admA_admittedId}, ${admA_dischargedId},
       ${admA_dischNoClaimId}, ${admB_admittedId}, ${admB_dischargedId}, ${admB_dischNoClaimId})`,
     sql`DELETE FROM corporate_accounts WHERE id IN (${corpAId}, ${corpBId})`,
+    sql`DELETE FROM tpa_aging_report_snapshots WHERE tpa_id IN (${tpaAId}, ${tpaBId})`,
     sql`DELETE FROM tpa_master WHERE id IN (${tpaAId}, ${tpaBId})`,
     sql`DELETE FROM protocol_adherence_log WHERE id IN (${protocolAdherenceAId}, ${protocolAdherenceBId})`,
     sql`DELETE FROM protocol_adherence_log WHERE visit_id IN (${opdVisitAId}, ${opdVisitBId})`,
@@ -2059,6 +2060,37 @@ describe("branch isolation: TPA reports (/tpa-reports/financial/outstanding-agin
   it("?branch=B drilldown from branch A returns no rows", async () => {
     const r = await get(`/api/tpa-reports/financial/outstanding-aging/${tpaBId}/claims?branch=${branchBId}`, aToken).expect(200);
     expect((r.body?.data ?? []).length).toBe(0);
+  });
+});
+
+describe("accounts receivable: TPA aging snapshot (POST /ar/aging/snapshot) — Task #806", () => {
+  it("unauthenticated POST is rejected (401)", async () => {
+    const r = await request().post(`/api/ar/aging/snapshot`).send({});
+    expect(r.status).toBe(401);
+  });
+
+  it("a branch-scoped (non-admin) user can POST without crashing and rows are written", async () => {
+    // Regression guard: the handler previously referenced an undefined
+    // `csScope` inside its SQL, so every call threw a ReferenceError (500).
+    // A branch user must be able to run the snapshot and get a 200 back.
+    const r = await post(`/api/ar/aging/snapshot`, bToken, {}).expect(200);
+    expect(r.body.message).toBe("Snapshot saved");
+    expect(typeof r.body.count).toBe("number");
+
+    // The snapshot endpoint persists one row per active TPA. Assert the two
+    // TPAs created in this suite both have a row for today's snapshot.
+    const rows = await db.execute(sql`
+      SELECT tpa_id FROM tpa_aging_report_snapshots
+      WHERE tpa_id IN (${tpaAId}, ${tpaBId}) AND snapshot_date = CURRENT_DATE
+    `);
+    const tpaIds = rows.rows.map((x: any) => Number(x.tpa_id));
+    expect(tpaIds).toEqual(expect.arrayContaining([tpaAId, tpaBId]));
+  });
+
+  it("an org_admin can also POST and capture the org-wide rollup", async () => {
+    const r = await post(`/api/ar/aging/snapshot`, orgToken, {}).expect(200);
+    expect(r.body.message).toBe("Snapshot saved");
+    expect(r.body.count).toBeGreaterThanOrEqual(2);
   });
 });
 
