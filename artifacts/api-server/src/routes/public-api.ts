@@ -22,6 +22,7 @@
 import express, { Router, type IRouter, type Request, type Response } from "express";
 import { promises as fs } from "fs";
 import path from "path";
+import { createHash } from "crypto";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -198,6 +199,7 @@ import {
   getMappingUsageStats,
   previewPhraseMatches,
   listMatchedBillsForMapping,
+  getCancellationCategoriesVersionInfo,
 } from "../services/public-api/cancellation-categories";
 import {
   bootstrapWardCareLevelMappings,
@@ -6056,14 +6058,62 @@ router.get(
  * so partner integrations can render dropdowns / validate input upfront
  * instead of having to deliberately fail a request to discover it.
  *
+ * Task #820 — the list changes whenever an org admin adds/edits/deletes a
+ * row in the cancellation-mappings admin UI, so the response advertises a
+ * cheap freshness signal. We emit a strong `ETag` (plus an equivalent
+ * `version` field in the body) derived from the org's mappings
+ * (`MAX(updated_at)` + row count) and a built-in vocabulary version (so a
+ * deploy that changes `BUILTIN_CANCELLATION_CATEGORIES` also rotates it).
+ * Partners that cache the vocabulary can revalidate cheaply by sending
+ * `If-None-Match`; an unchanged list returns `304 Not Modified` with no
+ * body. `Cache-Control: no-cache` tells well-behaved caches to always
+ * revalidate against the origin rather than serve a stale copy blind.
+ *
  * API-key-scoped (`bills:read`) and tenant-scoped to the caller's org.
  */
+// Bump when the *shape* of the version string changes so old cached
+// ETags can never collide with new ones. The built-in slice of the
+// version is a hash of BUILTIN_CANCELLATION_CATEGORIES, so editing that
+// list automatically rotates every org's ETag on the next request.
+const CANCELLATION_CATEGORIES_VERSION_PREFIX = "v1";
+const BUILTIN_CANCELLATION_CATEGORIES_VERSION = createHash("sha256")
+  .update(BUILTIN_CANCELLATION_CATEGORIES.join("\u0000"))
+  .digest("hex")
+  .slice(0, 8);
 router.get(
   "/v1/bills/cancellation-categories",
   requireApiKey,
   requireScope("bills:read"),
   async (req, res) => {
     const k = req.apiKey!;
+
+    // Compute the freshness signal first so we can answer a conditional
+    // request (If-None-Match) with a 304 before doing the heavier
+    // DISTINCT-category read below.
+    const { maxUpdatedAt, count } =
+      await getCancellationCategoriesVersionInfo(k.orgId);
+    const version =
+      `${CANCELLATION_CATEGORIES_VERSION_PREFIX}` +
+      `-${BUILTIN_CANCELLATION_CATEGORIES_VERSION}` +
+      `-${maxUpdatedAt ?? 0}-${count}`;
+    const etag = `"${version}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+
+    // Honour If-None-Match. A client may send a comma-separated list or
+    // the wildcard "*"; match if any token equals our current ETag (we
+    // only ever issue strong tags, so a verbatim comparison is correct).
+    const inm = req.headers["if-none-match"];
+    if (inm) {
+      const tokens = (Array.isArray(inm) ? inm.join(",") : inm)
+        .split(",")
+        .map((t) => t.trim());
+      if (tokens.includes("*") || tokens.includes(etag)) {
+        res.status(304).end();
+        return;
+      }
+    }
+
     const customRows = (await db.execute(sql`
       SELECT DISTINCT category
       FROM cancellation_category_mappings
@@ -6084,6 +6134,7 @@ router.get(
       categories: [...builtin, ...customOnly],
       builtin,
       custom: customOnly,
+      version,
     });
   }
 );

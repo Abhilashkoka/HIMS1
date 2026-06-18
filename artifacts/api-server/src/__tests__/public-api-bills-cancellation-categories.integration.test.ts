@@ -141,4 +141,83 @@ describe("Task #222: GET /api/v1/bills/cancellation-categories", () => {
       .set("X-Api-Key", wrong.fullKey);
     expect(r.status).toBe(403);
   });
+
+  // Task #820 — freshness signal so partners can cache-then-revalidate
+  // instead of re-pulling the full payload on every page load.
+  it("(5) advertises an ETag + version and 304s an unchanged If-None-Match", async () => {
+    const r1 = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA);
+    expect(r1.status).toBe(200);
+    // Strong ETag header is present and mirrors the body `version`.
+    const etag = r1.headers["etag"];
+    expect(typeof etag).toBe("string");
+    expect(etag).toBe(`"${r1.body.version}"`);
+    expect(typeof r1.body.version).toBe("string");
+    expect(r1.body.version.length).toBeGreaterThan(0);
+    expect(r1.headers["cache-control"]).toBe("no-cache");
+
+    // Re-requesting with the same ETag returns 304 with no body.
+    const r2 = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA)
+      .set("If-None-Match", etag);
+    expect(r2.status).toBe(304);
+    expect(r2.body).toEqual({});
+    // The 304 still re-advertises the current ETag.
+    expect(r2.headers["etag"]).toBe(etag);
+  });
+
+  it("(6) rotates the version when the org's vocabulary changes", async () => {
+    const before = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA);
+    expect(before.status).toBe(200);
+    const oldEtag = before.headers["etag"];
+
+    const { createMapping, deleteMapping, listMappings } = await import(
+      "../services/public-api/cancellation-categories"
+    );
+    const created = await createMapping({
+      orgId: ORG_A, phrase: `${TAG}-freshness`, category: "wrong_dept",
+    });
+
+    // After a mutation, the stale ETag must NOT 304 — the partner gets a
+    // fresh 200 with a new ETag/version.
+    const afterAdd = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA)
+      .set("If-None-Match", oldEtag);
+    expect(afterAdd.status).toBe(200);
+    expect(afterAdd.headers["etag"]).not.toBe(oldEtag);
+    expect(afterAdd.body.version).not.toBe(before.body.version);
+
+    // Deleting a row also rotates the version (count drops even though the
+    // remaining rows' timestamps are untouched).
+    const addEtag = afterAdd.headers["etag"];
+    await deleteMapping(ORG_A, created.id);
+    const afterDelete = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA)
+      .set("If-None-Match", addEtag);
+    expect(afterDelete.status).toBe(200);
+    expect(afterDelete.headers["etag"]).not.toBe(addEtag);
+    // Clean up any other rows this suite added is unnecessary; listMappings
+    // is only used here to keep the helper import meaningful.
+    void listMappings;
+  });
+
+  it("(7) tenant isolation: org A's ETag never 304s for org B", async () => {
+    const a = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyA);
+    expect(a.status).toBe(200);
+    // Org B has a different vocabulary, so org A's ETag must not match.
+    const b = await request()
+      .get("/api/v1/bills/cancellation-categories")
+      .set("X-Api-Key", apiKeyB)
+      .set("If-None-Match", a.headers["etag"]);
+    expect(b.status).toBe(200);
+    expect(b.headers["etag"]).not.toBe(a.headers["etag"]);
+  });
 });

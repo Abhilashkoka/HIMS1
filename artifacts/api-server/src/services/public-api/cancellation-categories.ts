@@ -279,6 +279,47 @@ async function loadCacheIfMissing(orgId: number): Promise<void> {
   await loadCache(orgId);
 }
 
+/**
+ * Task #820 — cheap freshness signal for the partner-facing
+ * `GET /api/v1/bills/cancellation-categories` discovery endpoint.
+ *
+ * Partners cache that vocabulary in long-lived dropdowns and need a way
+ * to tell, without re-pulling the whole payload, whether an org admin has
+ * since added / edited / deleted a mapping. We summarise the org's
+ * mappings table into a compact `{ maxUpdatedAt, count }` pair:
+ *
+ *   - `maxUpdatedAt` (epoch millis) moves forward on every insert/update
+ *     (both stamp `updated_at = NOW()`).
+ *   - `count` moves on every insert/delete, covering the one case
+ *     `maxUpdatedAt` can't see on its own: deleting a row leaves the
+ *     remaining rows' timestamps untouched, but the count drops.
+ *
+ * The route combines this with a built-in vocabulary version (so a deploy
+ * that changes `BUILTIN_CANCELLATION_CATEGORIES` also rotates the ETag)
+ * to form the ETag / `version` field. Kept here next to the mutation
+ * helpers so the invalidation story lives in one place.
+ */
+export async function getCancellationCategoriesVersionInfo(
+  orgId: number,
+): Promise<{ maxUpdatedAt: number | null; count: number }> {
+  await bootstrapCancellationCategoryMappings();
+  const rows = (await db.execute(sql`
+    SELECT
+      COUNT(*)::int                                   AS count,
+      EXTRACT(EPOCH FROM MAX(updated_at)) * 1000      AS max_updated_at_ms
+    FROM cancellation_category_mappings
+    WHERE org_id = ${orgId}
+  `)) as unknown as {
+    rows: { count: number; max_updated_at_ms: string | number | null }[];
+  };
+  const row = rows.rows[0];
+  const count = row ? Number(row.count) : 0;
+  const rawMax = row?.max_updated_at_ms ?? null;
+  const maxUpdatedAt =
+    rawMax === null ? null : Math.round(Number(rawMax));
+  return { maxUpdatedAt, count };
+}
+
 export async function listMappings(
   orgId: number,
 ): Promise<CancellationCategoryMapping[]> {

@@ -218,7 +218,8 @@ No query params, no body.
     "re_billed",
     "walked_out",
     "wrong_dept"
-  ]
+  ],
+  "version": "v1-3f2a1b9c-1718700000000-3"
 }
 ```
 
@@ -230,12 +231,57 @@ No query params, no body.
   `/v1/bills`: built-ins first (in canonical order), then custom
   categories (alphabetically). Duplicates are removed in case an
   admin happened to re-define a built-in name.
+- `version` — an opaque freshness token for the org's vocabulary. It
+  changes whenever an admin adds, edits, or deletes a custom category
+  (or a future release changes the built-in set). The same value is
+  returned in the `ETag` response header. Treat it as opaque — do not
+  parse it; just compare for equality.
 
 Pass any value from `categories` straight back as `category=` on
-`/v1/bills`. Treat the list as forward-compatible — new built-in
-categories may be added in future releases, and admins can add or
-remove custom categories at any time, so re-fetch this endpoint when
-populating a long-lived UI rather than caching the result indefinitely.
+`/v1/bills`. The list is forward-compatible — new built-in categories
+may be added in future releases, and admins can add or remove custom
+categories at any time. **A partner who caches this list in a
+long-lived UI should not re-pull the full payload on every page load.**
+
+#### Cache-then-revalidate (cheap freshness checks)
+
+The endpoint advertises a freshness signal so you can keep a cached copy
+and cheaply confirm it is still current:
+
+- Every `200` response carries a strong **`ETag`** header (and the
+  identical `version` field in the body), plus `Cache-Control:
+  no-cache` to tell intermediary caches to always revalidate.
+- On later requests, send the stored value back in an
+  **`If-None-Match`** header. If nothing changed, the server replies
+  **`304 Not Modified`** with **no body** — a cheap "your cache is
+  still good" answer. If the vocabulary changed, you get a fresh `200`
+  with the new list and a new `ETag`.
+
+Recommended pattern:
+
+1. First fetch: store both the `categories` list and the `ETag` (or
+   `version`).
+2. Revalidate (e.g. when opening the dropdown, or on a low-frequency
+   timer): re-request with `If-None-Match: <stored ETag>`.
+   - `304` → keep using the cached list.
+   - `200` → replace the cached list and stored `ETag`.
+
+```http
+GET /api/v1/bills/cancellation-categories HTTP/1.1
+Host: <your-hims-host>
+X-Api-Key: <key with bills:read>
+If-None-Match: "v1-3f2a1b9c-1718700000000-3"
+```
+
+```http
+HTTP/1.1 304 Not Modified
+ETag: "v1-3f2a1b9c-1718700000000-3"
+Cache-Control: no-cache
+```
+
+This lets you avoid drifting out of date (and sending `category=`
+values the org will reject with `400`) without paying for the full
+payload on every check.
 
 **Errors.**
 
