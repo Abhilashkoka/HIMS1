@@ -8,3 +8,4 @@
 - [Emit helper eventId override drift](emit-helper-eventid-override.md) — emitBillingCancelled's async inner closure can ignore opts.eventId; verify the actual fire() call honors overrides, not just the param/doc.
 - [bwip-js import resolution](bwip-js-exports-resolution.md) — bare `import "bwip-js"` fails TS2307 under bundler resolution; use the `bwip-js/node` subpath (same runtime file).
 - [Dev DB migrate pipeline blocked at 0012](dev-db-migrate-blocked.md) — `pnpm --filter @workspace/db run migrate` fails on a pre-existing 0012 inv_qr_scan_logs FK; new columns must be applied to the dev DB directly.
+- [payment_receipts.bill_id dev-DB drift](payment-receipts-billid-drift.md) — old dev DBs may have bill_id NOT NULL; bill-less advance/deposit receipt routes 500 until realigned to canonical nullable.
