@@ -776,6 +776,29 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
         console.error("[Payments] ipd_advance bed-blocking hook failed:", e);
       }
     }
+    if (intent.linkedEntityType === "ipd_topup" && intent.linkedEntityId != null) {
+      try {
+        const { recordTopupOnPayment } = await import("../ipd/bed-blocking");
+        const meta = (intent.metadata ?? {}) as Record<string, unknown>;
+        const admissionId =
+          typeof meta.admissionId === "number"
+            ? meta.admissionId
+            : intent.linkedEntityId;
+        await recordTopupOnPayment({
+          admissionId,
+          patientId: intent.patientId ?? 0,
+          amountMajor: intent.amount / 100,
+          paymentMode: "online",
+          paymentReference: `intent:${intentId}`,
+          orgId: intent.orgId,
+          branchId: intent.branchId,
+          cashierId: intent.createdBy,
+        });
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] ipd_topup deposit hook failed:", e);
+      }
+    }
     if (intent.linkedEntityType === "vc_appointment" && intent.linkedEntityId != null) {
       try {
         const { markAppointmentPaid } = await import("../vc/appointments");

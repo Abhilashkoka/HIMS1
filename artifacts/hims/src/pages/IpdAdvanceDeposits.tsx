@@ -439,6 +439,8 @@ function DepositDashboardTab() {
   const [showTopup, setShowTopup] = useState<DashboardEntry | null>(null);
   const [topupForm, setTopupForm] = useState({ amount: "", paymentMode: "cash", paymentReference: "", notes: "" });
   const [searchTerm, setSearchTerm] = useState("");
+  const [inlineIntent, setInlineIntent] = useState<CreateIntentResponse | null>(null);
+  const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
 
   const { data: dashboard, isLoading } = useQuery({
     queryKey: ["deposit-dashboard"],
@@ -454,6 +456,41 @@ function DepositDashboardTab() {
       setTopupForm({ amount: "", paymentMode: "cash", paymentReference: "", notes: "" });
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // Online (gateway) top-ups mirror the bed-blocking advance flow: we first
+  // look for an active in-flight intent for the same admission + amount so a
+  // cancel-and-retry reuses it instead of orphaning a second Stripe/Razorpay
+  // order, then fall back to creating a fresh intent. The deposit itself is
+  // recorded server-side by the `ipd_topup` payment hook once the gateway
+  // confirms — onResolved here only refreshes the dashboard.
+  const onlineTopupMutation = useMutation({
+    mutationFn: async ({ admissionId, patientId, amount }: { admissionId: number; patientId: number; amount: number }) => {
+      const amountMinor = Math.round(amount * 100);
+
+      const existing = await findActiveIntent({
+        linkedEntityType: "ipd_topup",
+        linkedEntityId: admissionId,
+        amount: amountMinor,
+      });
+      if (existing) return existing;
+
+      const intent = await createPaymentIntent({
+        amount: amountMinor,
+        currency: "INR",
+        patientId,
+        description: `Deposit top-up for ${showTopup?.patient_name}`,
+        patient: { id: patientId, name: showTopup?.patient_name },
+        linkedEntity: { type: "ipd_topup", id: admissionId },
+        metadata: { admissionId, isTopup: true },
+      });
+      return intent;
+    },
+    onSuccess: (intent) => {
+      setInlineIntent(intent);
+    },
+    onError: (err: Error) =>
+      toast({ title: "Could not start online payment", description: err.message, variant: "destructive" }),
   });
 
   const filtered = dashboard?.filter((d: DashboardEntry) => {
@@ -527,6 +564,8 @@ function DepositDashboardTab() {
                 </div>
                 <Button size="sm" className="w-full" variant="outline" onClick={() => {
                   setShowTopup(d);
+                  setInlineIntent(null);
+                  setCheckoutPhase("idle");
                   setTopupForm({ amount: "", paymentMode: "cash", paymentReference: "", notes: "" });
                 }}>
                   <ArrowUpCircle className="h-3 w-3 mr-1" /> Collect Top-up
@@ -537,7 +576,7 @@ function DepositDashboardTab() {
         </div>
       )}
 
-      <Dialog open={!!showTopup} onOpenChange={(v) => !v && setShowTopup(null)}>
+      <Dialog open={!!showTopup} onOpenChange={(v) => { if (!v) { setShowTopup(null); setInlineIntent(null); setCheckoutPhase("idle"); } }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Top-Up Deposit</DialogTitle></DialogHeader>
           {showTopup && (
@@ -558,23 +597,82 @@ function DepositDashboardTab() {
                   <SelectContent>{paymentModes.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
-              {topupForm.paymentMode !== "cash" && (
+              {topupForm.paymentMode !== "cash" && topupForm.paymentMode !== "online" && (
                 <div className="space-y-1.5">
                   <Label>Reference</Label>
                   <Input value={topupForm.paymentReference} onChange={(e) => setTopupForm({ ...topupForm, paymentReference: e.target.value })} />
                 </div>
               )}
-              <div className="space-y-1.5">
-                <Label>Notes</Label>
-                <Input value={topupForm.notes} onChange={(e) => setTopupForm({ ...topupForm, notes: e.target.value })} />
-              </div>
-              <Button className="w-full" disabled={!topupForm.amount || topupMutation.isPending} onClick={() => topupMutation.mutate({
-                patientId: showTopup.patient_id, admissionId: showTopup.admission_id,
-                amount: topupForm.amount, paymentMode: topupForm.paymentMode,
-                paymentReference: topupForm.paymentReference || undefined, notes: topupForm.notes || undefined,
-              })}>
-                {topupMutation.isPending ? "Processing..." : `Add Top-Up ${topupForm.amount ? formatCurrency(topupForm.amount) : ""}`}
-              </Button>
+              {topupForm.paymentMode !== "online" && (
+                <div className="space-y-1.5">
+                  <Label>Notes</Label>
+                  <Input value={topupForm.notes} onChange={(e) => setTopupForm({ ...topupForm, notes: e.target.value })} />
+                </div>
+              )}
+              {topupForm.paymentMode === "online" ? (
+                <>
+                  <div className="rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900 flex items-start gap-2">
+                    <Globe className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Depending on the configured gateway you'll either
+                      be redirected to a hosted page (PayU, PhonePe) or
+                      complete the payment in-page (Razorpay, Stripe).
+                      The top-up is recorded once the gateway confirms.
+                    </span>
+                  </div>
+                  <PatientGatewayCheckout
+                    intent={inlineIntent}
+                    onResolved={() => {
+                      toast({ title: "Payment confirmed", description: "The top-up will be recorded shortly." });
+                      queryClient.invalidateQueries({ queryKey: ["deposit-dashboard"] });
+                      setShowTopup(null);
+                      setInlineIntent(null);
+                      setTopupForm({ amount: "", paymentMode: "cash", paymentReference: "", notes: "" });
+                    }}
+                    onDismiss={() => {
+                      setInlineIntent(null);
+                      toast({ title: "Checkout dismissed", description: "No charge has been made." });
+                    }}
+                    onRedirected={(gw) => toast({ title: `Redirecting to ${gw}…` })}
+                    onPhaseChange={setCheckoutPhase}
+                    razorpayName="Deposit top-up"
+                    razorpayDescription={`Patient ${showTopup.patient_name} • Bed ${showTopup.bed_number}`}
+                    razorpayPrefill={{ name: showTopup.patient_name }}
+                    stripeLabel={inlineIntent ? `Paying ${formatCurrency((inlineIntent.amount ?? 0) / 100)} top-up for ${showTopup.patient_name}.` : undefined}
+                    formatAmount={(v) => formatCurrency(v)}
+                  />
+                  <Button
+                    className="w-full"
+                    disabled={
+                      onlineTopupMutation.isPending ||
+                      !Number(topupForm.amount) ||
+                      checkoutPhase === "polling" ||
+                      (inlineIntent?.gateway === "razorpay" && checkoutPhase !== "idle")
+                    }
+                    onClick={() =>
+                      onlineTopupMutation.mutate({
+                        admissionId: showTopup.admission_id,
+                        patientId: showTopup.patient_id,
+                        amount: Number(topupForm.amount),
+                      })
+                    }
+                  >
+                    {onlineTopupMutation.isPending
+                      ? "Starting checkout…"
+                      : checkoutPhase === "polling"
+                        ? "Confirming with the gateway…"
+                        : `Pay ${topupForm.amount ? formatCurrency(topupForm.amount) : ""} online`}
+                  </Button>
+                </>
+              ) : (
+                <Button className="w-full" disabled={!topupForm.amount || topupMutation.isPending} onClick={() => topupMutation.mutate({
+                  patientId: showTopup.patient_id, admissionId: showTopup.admission_id,
+                  amount: topupForm.amount, paymentMode: topupForm.paymentMode,
+                  paymentReference: topupForm.paymentReference || undefined, notes: topupForm.notes || undefined,
+                })}>
+                  {topupMutation.isPending ? "Processing..." : `Add Top-Up ${topupForm.amount ? formatCurrency(topupForm.amount) : ""}`}
+                </Button>
+              )}
             </div>
           )}
         </DialogContent>

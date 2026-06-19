@@ -3,6 +3,7 @@ import {
   db,
   bedBlockingRequestsTable,
   ipdAdvanceDepositsTable,
+  ipdDepositLedgerTable,
   bedsTable,
   paymentReceiptsTable,
 } from "@workspace/db";
@@ -197,5 +198,151 @@ export async function blockBedOnPayment(
     deposit: { ...deposit, receiptId: receipt.id },
     receiptId: receipt.id,
     receiptNumber,
+  };
+}
+
+export interface RecordTopupOnPaymentInput {
+  admissionId: number;
+  patientId: number;
+  amountMajor: number;
+  paymentMode: string;
+  paymentReference?: string | null;
+  orgId: number;
+  branchId?: number | null;
+  cashierId?: number | null;
+}
+
+export interface RecordTopupOnPaymentResult {
+  deposit: {
+    id: number;
+    depositNumber: string | null;
+    depositType: string | null;
+    patientId: number | null;
+    admissionId: number | null;
+    amount: string | null;
+    paymentMode: string | null;
+    paymentReference: string | null;
+    createdAt: Date | null;
+    receiptId: number | null;
+  };
+  receiptId: number;
+  receiptNumber: string;
+  newBalance: number;
+}
+
+/**
+ * Record an online deposit top-up once the gateway confirms the payment.
+ * This is the webhook-driven counterpart to the synchronous
+ * `POST /ipd/deposits/topup` route — it mirrors that handler's
+ * deposit + receipt + ledger writes so an "online" top-up is recorded
+ * exactly once, from the server, after the gateway captures the payment.
+ *
+ * Wired into `processSuccessfulPayment` for the `ipd_topup` linked-entity
+ * type (see payments/service.ts), the same way `blockBedOnPayment` is
+ * wired for `ipd_advance`.
+ */
+export async function recordTopupOnPayment(
+  input: RecordTopupOnPaymentInput,
+): Promise<RecordTopupOnPaymentResult> {
+  if (!input.admissionId || !input.patientId) {
+    throw new Error(
+      "recordTopupOnPayment: admissionId and patientId are required",
+    );
+  }
+
+  const depositNumber = await generateDepositNumber(
+    input.branchId ?? undefined,
+  );
+  const [deposit] = await db
+    .insert(ipdAdvanceDepositsTable)
+    .values({
+      depositNumber,
+      patientId: input.patientId,
+      admissionId: input.admissionId,
+      depositType: "topup",
+      amount: String(input.amountMajor),
+      paymentMode: input.paymentMode,
+      paymentReference: input.paymentReference || null,
+      createdBy: input.cashierId || null,
+    })
+    .returning();
+
+  const receiptNumber = await generateReceiptNumber(
+    input.branchId ?? undefined,
+  );
+  const [receipt] = await db
+    .insert(paymentReceiptsTable)
+    .values({
+      receiptNumber,
+      billId: null,
+      patientId: input.patientId,
+      paymentMode: input.paymentMode,
+      amount: String(input.amountMajor),
+      paymentReference: input.paymentReference || null,
+      isAdvancePayment: true,
+      advanceDepositId: deposit.id,
+      cashierId: input.cashierId || null,
+      branchId: input.branchId || null,
+      notes: `Top-up deposit ${depositNumber} for admission #${input.admissionId}`,
+    })
+    .returning();
+
+  await db
+    .update(ipdAdvanceDepositsTable)
+    .set({ receiptId: receipt.id })
+    .where(eq(ipdAdvanceDepositsTable.id, deposit.id));
+
+  const balanceResult = await db.execute(sql`
+    SELECT COALESCE(SUM(
+      CASE WHEN entry_type IN ('deposit', 'topup') THEN amount
+           WHEN entry_type IN ('adjustment', 'refund', 'write_off') THEN -amount
+           ELSE 0 END
+    ), 0) as balance
+    FROM ipd_deposit_ledger WHERE admission_id = ${input.admissionId}
+  `);
+  const currentBalance =
+    Number(
+      (balanceResult.rows[0] as unknown as { balance: string | number })
+        .balance,
+    ) || 0;
+  const newBalance = currentBalance + input.amountMajor;
+
+  await db.insert(ipdDepositLedgerTable).values({
+    admissionId: input.admissionId,
+    patientId: input.patientId,
+    depositId: deposit.id,
+    entryType: "topup",
+    amount: String(input.amountMajor),
+    runningBalance: String(newBalance),
+    description: `Top-up deposit via ${input.paymentMode} (Receipt: ${receiptNumber})`,
+    referenceType: "deposit",
+    referenceId: deposit.id,
+    createdBy: input.cashierId || null,
+  });
+
+  emitAdvanceDepositReceived({
+    orgId: input.orgId,
+    deposit: {
+      id: deposit.id,
+      deposit_number: deposit.depositNumber,
+      deposit_type: deposit.depositType,
+      patient_id: deposit.patientId,
+      admission_id: deposit.admissionId,
+      bed_blocking_id: deposit.bedBlockingId,
+      amount: deposit.amount,
+      payment_mode: deposit.paymentMode,
+      payment_reference: deposit.paymentReference,
+      created_at: deposit.createdAt,
+    },
+    receipt: { id: receipt.id, receipt_number: receiptNumber },
+    branchId: input.branchId ?? null,
+    depositBalanceAfter: newBalance,
+  });
+
+  return {
+    deposit: { ...deposit, receiptId: receipt.id },
+    receiptId: receipt.id,
+    receiptNumber,
+    newBalance,
   };
 }
