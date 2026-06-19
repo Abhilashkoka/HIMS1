@@ -785,6 +785,13 @@ export default function CancellationMappings() {
       });
       return;
     }
+    // A prior "Map this" click may have stashed a row number in
+    // pendingScrollRowRef to scroll back after a create-mutation-driven
+    // re-run. If the admin instead manually re-runs the preview (edits the
+    // textarea and clicks "Preview all"), that stale ref would trigger a
+    // spurious scroll-back. Clear it so scroll-back only fires after a
+    // create-mutation-triggered re-run.
+    pendingScrollRowRef.current = null;
     bulkPreview.mutate(reasons);
   }
 
