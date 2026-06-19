@@ -30,7 +30,7 @@
 import { and, inArray, lt } from "drizzle-orm";
 import { db, paymentIntentsTable } from "@workspace/db";
 import { logger } from "../lib/logger";
-import { reconcileIntent } from "./payments/service";
+import { expireStaleIntents, reconcileIntent } from "./payments/service";
 
 /**
  * Statuses we'll attempt to reconcile. Mirrors NON_RECONCILABLE_STATUSES
@@ -108,6 +108,20 @@ async function tick(): Promise<void> {
   if (inFlight) return;
   inFlight = true;
   try {
+    // First, retire intents whose gateway order has lapsed (past their
+    // stamped expiresAt). This runs before the reconcile scan so expired
+    // rows drop out of the stuck set below — no point pinging the gateway
+    // about an order it has already forgotten — and the idempotent-reuse
+    // query stops handing dead orders back to the client.
+    try {
+      const { expired } = await expireStaleIntents();
+      if (expired > 0) {
+        logger.info({ expired }, "[PaymentReconciler] expired stale intents");
+      }
+    } catch (err) {
+      logger.warn({ err }, "[PaymentReconciler] expireStaleIntents threw");
+    }
+
     const cutoff = new Date(Date.now() - STUCK_AFTER_MS);
     // Filter on `updatedAt` so a recent webhook that moved
     // processing → requires_action (or vice versa) restarts the

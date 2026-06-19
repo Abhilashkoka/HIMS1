@@ -9,7 +9,7 @@
  * `lib/db/src/schema/payments.ts` for the rationale.
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import {
   db,
   paymentIntentsTable,
@@ -252,6 +252,86 @@ function stampIntentIdIntoReturnUrls(
 }
 
 /**
+ * How long (in minutes) a freshly-created gateway order stays usable before
+ * we consider it stale. Once past this window the order has almost certainly
+ * expired on the gateway side, so relaunching its checkout would fail with an
+ * "expired order" error. We stamp `expiresAt = now + ttl` onto the intent when
+ * the gateway order is created, and a background sweep
+ * ({@link expireStaleIntents}) flips any still-non-terminal intent past its
+ * `expiresAt` to status `expired` so the idempotent-reuse query never hands a
+ * dead order back to the client.
+ *
+ * Defaults are anchored to each gateway's published order TTL (shortest wins):
+ *   - razorpay: orders/payment sessions lapse ~15 min after creation.
+ *   - phonepe:  hosted pages time out ~20 min.
+ *   - payu:     UPI collect / hosted checkout ~30 min.
+ *   - stripe:   PaymentIntents live much longer, but 30 min keeps the reuse
+ *               window sane (a patient returning a day later should get a
+ *               fresh intent, not a 24h-old one).
+ *
+ * A single global override `PAYMENT_INTENT_EXPIRY_MINUTES` (positive integer)
+ * takes precedence over the per-gateway map when set, so operators can tune
+ * the window without a code change.
+ */
+const GATEWAY_ORDER_TTL_MINUTES: Record<string, number> = {
+  razorpay: 15,
+  phonepe: 20,
+  payu: 30,
+  stripe: 30,
+};
+const DEFAULT_INTENT_TTL_MINUTES = 30;
+
+/** Statuses that represent a pre-completion, reusable-then-expirable intent. */
+const EXPIRABLE_STATUSES = ["created", "requires_action"] as const;
+
+/**
+ * Resolve the TTL (minutes) for a gateway, honouring the global env override.
+ */
+export function resolveIntentTtlMinutes(gateway: string): number {
+  const raw = process.env.PAYMENT_INTENT_EXPIRY_MINUTES;
+  if (raw != null && raw.trim() !== "") {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return Math.trunc(n);
+  }
+  return GATEWAY_ORDER_TTL_MINUTES[gateway] ?? DEFAULT_INTENT_TTL_MINUTES;
+}
+
+/** Compute the absolute expiry timestamp for an intent on a given gateway. */
+function resolveIntentExpiry(gateway: string, from: Date = new Date()): Date {
+  return new Date(from.getTime() + resolveIntentTtlMinutes(gateway) * 60 * 1000);
+}
+
+/**
+ * Mark pre-completion intents whose `expiresAt` has elapsed as `expired`.
+ *
+ * Run periodically by the payment reconciler. Only touches rows still in a
+ * reusable pre-payment state (`created` / `requires_action`) with a non-NULL
+ * `expiresAt` in the past — `lt(expiresAt, now)` is NULL-false for rows that
+ * never got a stamp, so legacy rows are left alone. `processing` is
+ * deliberately excluded: the gateway accepted the auth and capture is
+ * pending, so it should settle via webhook/reconcile rather than be expired.
+ *
+ * Idempotent: re-running after everything is expired updates zero rows.
+ */
+export async function expireStaleIntents(opts?: { now?: Date }): Promise<{ expired: number }> {
+  const now = opts?.now ?? new Date();
+  const rows = await db
+    .update(paymentIntentsTable)
+    .set({
+      status: "expired",
+      failureReason: "Gateway order expired before completion (auto-expired).",
+    })
+    .where(
+      and(
+        inArray(paymentIntentsTable.status, EXPIRABLE_STATUSES as unknown as string[]),
+        lt(paymentIntentsTable.expiresAt, now),
+      ),
+    )
+    .returning({ id: paymentIntentsTable.id });
+  return { expired: rows.length };
+}
+
+/**
  * Create a payment intent + register the order with the gateway. The local
  * row is inserted FIRST (status='created') so we always have an audit
  * landing pad even if the gateway call fails — in that case we mark the row
@@ -338,6 +418,10 @@ export async function createIntent(input: CreateIntentInput): Promise<CreateInte
         gatewayOrderId: order.gatewayOrderId,
         status: "requires_action",
         metadata: persistedMeta,
+        // Stamp the gateway-order TTL so the reconciler's expiry sweep
+        // (expireStaleIntents) can retire this intent once the gateway-side
+        // order has lapsed, and the reuse query stops handing it back.
+        expiresAt: resolveIntentExpiry(resolved.settings.gateway),
       })
       .where(eq(paymentIntentsTable.id, intent.id))
       .returning();

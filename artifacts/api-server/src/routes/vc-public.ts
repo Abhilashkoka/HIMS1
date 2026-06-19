@@ -1123,6 +1123,10 @@ router.post(
             "requires_action",
             "processing",
           ]),
+          // Skip intents whose gateway order has lapsed, even before the
+          // background sweep flips them to `expired`. NULL expiresAt rows
+          // (legacy / processing) remain eligible for reuse.
+          sql`(${paymentIntentsTable.expiresAt} IS NULL OR ${paymentIntentsTable.expiresAt} > now())`,
         ),
       )
       .orderBy(desc(paymentIntentsTable.id))

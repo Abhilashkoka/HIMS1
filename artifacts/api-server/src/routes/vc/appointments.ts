@@ -22,7 +22,7 @@ import {
 } from "../../services/vc/appointments";
 import { resolveRequestBranchScope } from "../../lib/branch-scope";
 import { db, vcNotificationsLogTable, patientsTable, paymentIntentsTable } from "@workspace/db";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import { enqueueVcReminder15Min } from "../../services/jobs";
 import { createIntent, PaymentsNotConfiguredError } from "../../services/payments/service";
 
@@ -284,6 +284,10 @@ router.post(
           eq(paymentIntentsTable.linkedEntityType, "vc_appointment"),
           eq(paymentIntentsTable.linkedEntityId, appt.id),
           inArray(paymentIntentsTable.status, ["created", "requires_action", "processing"]),
+          // Skip intents whose gateway order has lapsed, even before the
+          // background sweep flips them to `expired`. NULL expiresAt rows
+          // (legacy / processing) remain eligible for reuse.
+          sql`(${paymentIntentsTable.expiresAt} IS NULL OR ${paymentIntentsTable.expiresAt} > now())`,
         ),
       )
       .orderBy(desc(paymentIntentsTable.id))

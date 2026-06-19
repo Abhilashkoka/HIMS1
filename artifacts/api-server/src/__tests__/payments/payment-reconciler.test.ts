@@ -45,9 +45,11 @@ vi.mock("@workspace/db", async () => {
 });
 
 const reconcileIntentMock = vi.fn();
+const expireStaleIntentsMock = vi.fn();
 vi.mock("../../services/payments/service", () => ({
   reconcileIntent: (args: { intentId: number; orgId?: number }) =>
     reconcileIntentMock(args),
+  expireStaleIntents: () => expireStaleIntentsMock(),
 }));
 
 vi.mock("../../lib/logger", () => ({
@@ -62,6 +64,8 @@ import {
 
 beforeEach(() => {
   reconcileIntentMock.mockReset();
+  expireStaleIntentsMock.mockReset();
+  expireStaleIntentsMock.mockResolvedValue({ expired: 0 });
   mockRows = [];
   lastAppliedLimit = 0;
 });
@@ -105,6 +109,32 @@ describe("payment-reconciler — SQL filter", () => {
 
     await runReconcilerOnce();
     expect(reconcileIntentMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("payment-reconciler — stale-intent expiry", () => {
+  it("runs the expiry sweep every tick, before the reconcile scan", async () => {
+    mockRows = [];
+    expireStaleIntentsMock.mockResolvedValue({ expired: 3 });
+
+    await runReconcilerOnce();
+
+    expect(expireStaleIntentsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reconciles remaining stuck intents even when the sweep throws", async () => {
+    const now = Date.now();
+    mockRows = [
+      { id: 500, status: "requires_action", gateway: "payu", updatedAt: new Date(now - 30 * 60_000) },
+    ];
+    expireStaleIntentsMock.mockRejectedValue(new Error("update failed"));
+    reconcileIntentMock.mockResolvedValue({ outcome: "succeeded" });
+
+    await runReconcilerOnce();
+
+    expect(expireStaleIntentsMock).toHaveBeenCalledTimes(1);
+    expect(reconcileIntentMock).toHaveBeenCalledTimes(1);
+    expect((reconcileIntentMock.mock.calls[0]![0] as { intentId: number }).intentId).toBe(500);
   });
 });
 

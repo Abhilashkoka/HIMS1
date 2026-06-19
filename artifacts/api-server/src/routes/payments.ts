@@ -1242,6 +1242,10 @@ router.get("/payments/intents/active", requireAuth, requireRbac("billing", null,
     eq(paymentIntentsTable.linkedEntityType, linkedEntityType),
     eq(paymentIntentsTable.linkedEntityId, linkedEntityId),
     inArray(paymentIntentsTable.status, NON_TERMINAL),
+    // Never reuse an intent whose gateway order has lapsed, even if the
+    // background expiry sweep hasn't flipped it to `expired` yet. Rows with
+    // a NULL expiresAt (legacy / processing) are still eligible.
+    sql`(${paymentIntentsTable.expiresAt} IS NULL OR ${paymentIntentsTable.expiresAt} > now())`,
   ];
   if (branchClause) conds.push(branchClause);
   if (amountFilter != null) {
