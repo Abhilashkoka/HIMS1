@@ -925,6 +925,17 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_purge_settings
       ADD COLUMN IF NOT EXISTS body_bytes_warn_override BIGINT;
 
+    -- Task #889 — admin-editable override for the delivery-body
+    -- retention window (in days). Previously the only knob was the
+    -- WEBHOOK_DELIVERY_BODY_RETENTION_DAYS env var, which required a
+    -- redeploy to tweak. Stored on the same singleton settings row as
+    -- the batch cap and bytes-warn override so a single GET / PATCH
+    -- can surface every retention knob the page exposes. Nullable so
+    -- an unset override falls through to the env var (or the
+    -- compiled-in 30-day default).
+    ALTER TABLE webhook_purge_settings
+      ADD COLUMN IF NOT EXISTS retention_days_override INTEGER;
+
     -- Per-change audit trail for the admin-editable purger overrides
     -- (currently the per-tick batch cap). One row per setDelivery*
     -- override write where the value actually changed, mirroring the
@@ -3938,6 +3949,28 @@ function readRetentionDays(): number {
   return Math.floor(n);
 }
 
+// Task #889 — env reader that distinguishes "unset/invalid" (null)
+// from a real value so the retention-days setting GET can surface the
+// override → env → default fallback chain to the editor. The legacy
+// readRetentionDays() above keeps returning the compiled default for
+// the startup-log path that just wants a concrete number.
+function readRetentionDaysEnv(): number | null {
+  const raw = process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
+  if (raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.floor(n);
+}
+
+// Task #889 — safe bounds the admin UI editor enforces and the
+// resolver clamps to. Lower bound of 1 day keeps a misclick from
+// setting the window to 0 (which the env reader treats as invalid and
+// would silently fall back to the default); upper bound of 365 days
+// caps the retained tail at a year so an override can't accidentally
+// disable purging by parking the window absurdly far out.
+export const MIN_RETENTION_DAYS_OVERRIDE = 1;
+export const MAX_RETENTION_DAYS_OVERRIDE = 365;
+
 function readPurgeBatchEnv(): number | null {
   const raw = process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
   if (raw === undefined || raw === "") return null;
@@ -4421,6 +4454,210 @@ export async function setBytesHeldWarnOverride(opts: {
   return await getBytesHeldWarnThresholdSetting();
 }
 
+// Task #889 — admin-editable override for the delivery-body retention
+// window (in days). Mirrors the bytes-warn override (Task #270): the
+// resolver prefers an admin override stored on the singleton
+// webhook_purge_settings row, falling back to the
+// WEBHOOK_DELIVERY_BODY_RETENTION_DAYS env var and finally the
+// compiled-in 30-day default. A short cache keeps the hot purger path
+// from hammering the DB while still letting an admin tweak take effect
+// within ~30s (well inside the default 1h purge interval) with no
+// redeploy.
+const RETENTION_DAYS_OVERRIDE_CACHE_TTL_MS = 30_000;
+let retentionDaysOverrideCache: { value: number | null; loadedAt: number } | null = null;
+
+/**
+ * Test-only: clear the cached override so a unit test can flip the
+ * stored value and observe the next read pick it up immediately. The
+ * production path relies on the 30s TTL above.
+ */
+export function _resetRetentionDaysOverrideCacheForTests(): void {
+  retentionDaysOverrideCache = null;
+}
+
+async function readRetentionDaysOverride(): Promise<number | null> {
+  const now = Date.now();
+  if (
+    retentionDaysOverrideCache !== null
+    && now - retentionDaysOverrideCache.loadedAt < RETENTION_DAYS_OVERRIDE_CACHE_TTL_MS
+  ) {
+    return retentionDaysOverrideCache.value;
+  }
+  try {
+    const r = await db.execute(sql`
+      SELECT retention_days_override
+        FROM webhook_purge_settings
+        WHERE id = 1
+    `);
+    const row = (r as unknown as {
+      rows: { retention_days_override: number | string | null }[];
+    }).rows[0];
+    const raw = row?.retention_days_override;
+    let value: number | null = null;
+    if (raw !== null && raw !== undefined) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        // Defensive clamp: even though the PATCH validates, a
+        // hand-edited row could fall outside [MIN, MAX]. Keep the
+        // resolved window honest.
+        value = Math.min(
+          Math.max(Math.floor(n), MIN_RETENTION_DAYS_OVERRIDE),
+          MAX_RETENTION_DAYS_OVERRIDE,
+        );
+      }
+    }
+    retentionDaysOverrideCache = { value, loadedAt: now };
+    return value;
+  } catch (e) {
+    // Best-effort: if the lookup fails (table not yet bootstrapped on
+    // a fresh deployment, transient connection blip) we fall back to
+    // the env var / compiled default rather than crashing the purger.
+    console.error("[Webhooks] failed to read retention-days override:", e);
+    return null;
+  }
+}
+
+/**
+ * Resolve the effective retention window (in days) the purger and the
+ * retention-stats payload should use. Precedence: admin override (if
+ * set) → env var → the compiled-in 30-day default.
+ */
+export async function resolveRetentionDays(): Promise<number> {
+  const override = await readRetentionDaysOverride();
+  if (override !== null) return override;
+  return readRetentionDaysEnv() ?? DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS;
+}
+
+export interface RetentionDaysSetting {
+  /** The window (in days) the purger will use on its next tick. */
+  effective: number;
+  /** Admin override stored in the DB, or null when unset. */
+  override: number | null;
+  /** Resolved env var value, or null when unset/invalid. */
+  envValue: number | null;
+  /** Compiled-in default (used when neither override nor env are set). */
+  defaultValue: number;
+  /** Min/max bounds the editor and resolver enforce on overrides. */
+  min: number;
+  max: number;
+  /** When the override was last written (ISO), or null if never. */
+  updatedAt: string | null;
+  /** Auth user id of the last admin to write the override, or null. */
+  updatedBy: number | null;
+}
+
+export async function getRetentionDaysSetting(): Promise<RetentionDaysSetting> {
+  await bootstrapWebhooks();
+  const r = await db.execute(sql`
+    SELECT retention_days_override, updated_at, updated_by
+      FROM webhook_purge_settings
+      WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: {
+      retention_days_override: number | string | null;
+      updated_at: string | Date | null;
+      updated_by: number | string | null;
+    }[];
+  }).rows[0];
+  let override: number | null = null;
+  if (row?.retention_days_override != null) {
+    const n = Number(row.retention_days_override);
+    if (Number.isFinite(n) && n > 0) {
+      override = Math.min(
+        Math.max(Math.floor(n), MIN_RETENTION_DAYS_OVERRIDE),
+        MAX_RETENTION_DAYS_OVERRIDE,
+      );
+    }
+  }
+  const envValue = readRetentionDaysEnv();
+  // Note: the updated_at/updated_by columns are shared with the
+  // purge-batch and bytes-warn overrides on the same singleton row —
+  // they reflect whichever knob was written most recently, not
+  // specifically this override. The editor surfaces them as a "last
+  // touched" hint rather than "last touched THIS field"; good enough
+  // for an audit breadcrumb without adding per-field timestamps.
+  const effective = override
+    ?? envValue
+    ?? DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS;
+  let updatedAt: string | null = null;
+  if (row?.updated_at) {
+    updatedAt = row.updated_at instanceof Date
+      ? row.updated_at.toISOString()
+      : new Date(row.updated_at).toISOString();
+  }
+  const updatedBy = row?.updated_by != null && Number.isFinite(Number(row.updated_by))
+    ? Number(row.updated_by)
+    : null;
+  return {
+    effective,
+    override,
+    envValue,
+    defaultValue: DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS,
+    min: MIN_RETENTION_DAYS_OVERRIDE,
+    max: MAX_RETENTION_DAYS_OVERRIDE,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+export class InvalidRetentionDaysOverrideError extends Error {
+  readonly code = "invalid_retention_days_override" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidRetentionDaysOverrideError";
+  }
+}
+
+/**
+ * Update (or clear, when `override` is null) the admin-editable
+ * delivery-body retention window (in days). Validates the requested
+ * value against the declared [MIN, MAX] window so a bad PATCH can't
+ * park the purger at 0 days (which would immediately purge everything)
+ * or push the window absurdly far out. Bumps the cache so the next
+ * purger tick (and the GET that probably follows the PATCH) picks up
+ * the new value immediately instead of waiting up to 30 s.
+ */
+export async function setRetentionDaysOverride(opts: {
+  override: number | null;
+  actorUserId?: number | null;
+}): Promise<RetentionDaysSetting> {
+  await bootstrapWebhooks();
+  let nextOverride: number | null = null;
+  if (opts.override !== null && opts.override !== undefined) {
+    const n = Number(opts.override);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) {
+      throw new InvalidRetentionDaysOverrideError(
+        "override must be an integer (days) or null",
+      );
+    }
+    if (n < MIN_RETENTION_DAYS_OVERRIDE || n > MAX_RETENTION_DAYS_OVERRIDE) {
+      throw new InvalidRetentionDaysOverrideError(
+        `override must be between ${MIN_RETENTION_DAYS_OVERRIDE} and ${MAX_RETENTION_DAYS_OVERRIDE} days`,
+      );
+    }
+    nextOverride = n;
+  }
+  const actor = opts.actorUserId != null && Number.isFinite(Number(opts.actorUserId))
+    ? Number(opts.actorUserId)
+    : null;
+  // INSERT … ON CONFLICT keeps this idempotent and lets the singleton
+  // row be created on first PATCH if bootstrap was racing. We touch
+  // updated_at/updated_by even when only this column changed so the
+  // editor's "last touched" hint reflects the most recent admin action
+  // on the row (consistent with the bytes-warn / batch-cap paths).
+  await db.execute(sql`
+    INSERT INTO webhook_purge_settings (id, retention_days_override, updated_at, updated_by)
+    VALUES (1, ${nextOverride}, NOW(), ${actor})
+    ON CONFLICT (id) DO UPDATE
+      SET retention_days_override = EXCLUDED.retention_days_override,
+          updated_at = EXCLUDED.updated_at,
+          updated_by = EXCLUDED.updated_by
+  `);
+  retentionDaysOverrideCache = null;
+  return await getRetentionDaysSetting();
+}
+
 const BYTES_HELD_ALERT_CODE = "webhooks.delivery_body_bytes_over_threshold";
 
 /**
@@ -4462,7 +4699,10 @@ async function reconcileBytesHeldAlert(): Promise<void> {
     }[] }).rows[0];
     const bytesHeld =
       Number(row?.bytes_body_held ?? 0) + Number(row?.bytes_headers_held ?? 0);
-    const retentionDays = readRetentionDays();
+    // Task #889: resolve through the admin override → env → default
+    // chain so the alert's "currently Nd" hint reflects an admin
+    // override, not just the env var.
+    const retentionDays = await resolveRetentionDays();
     if (bytesHeld > threshold) {
       await upsertAdminAlert({
         code: BYTES_HELD_ALERT_CODE,
@@ -4513,7 +4753,11 @@ export async function purgeOldDeliveryBodies(opts: {
   attemptsDeleted: number;
 }> {
   await bootstrapWebhooks();
-  const retentionDays = opts.retentionDays ?? readRetentionDays();
+  // Task #889: prefer the admin-editable override stored in
+  // webhook_purge_settings, fall back to the env var, then to the
+  // compiled 30-day default. The resolver caches the override so this
+  // is a cheap call on the hot tick path.
+  const retentionDays = opts.retentionDays ?? await resolveRetentionDays();
   // Task #255: prefer the admin-editable override stored in
   // webhook_purge_settings, fall back to the env var, then to the
   // compiled default. The resolver caches the override so this is a
@@ -4922,6 +5166,12 @@ export function isDeliveryBodyPurgerDisarmed(): boolean {
  */
 export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   retentionDays: number;
+  // Task #889: the admin-editable retention override, or null when
+  // unset (the window then comes from the env var / 30-day default).
+  // Surfaced so the retention card's inline editor can show the
+  // current override vs the env/default fallback without a second
+  // round-trip to the setting GET.
+  retentionDaysOverride: number | null;
   lastPurgeAt: string | null;
   lastPurgeCleared: number;
   lastPurgeBytesCleared: number;
@@ -4985,7 +5235,12 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   purgerDisarmed: boolean;
 }> {
   await bootstrapWebhooks();
-  const retentionDays = readRetentionDays();
+  // Task #889: resolve through the admin override → env → default
+  // chain (async, cached) so the card reflects an override within the
+  // resolver's 30s TTL. Also read the raw override separately so the
+  // payload can show "override set vs falling back" in the editor.
+  const retentionDays = await resolveRetentionDays();
+  const retentionDaysOverride = await readRetentionDaysOverride();
   const purgeIntervalMs = readPurgeIntervalMs();
   const purgerDisarmed = isDeliveryBodyPurgerDisarmed();
   // bytesHeld is computed on demand: SUM(octet_length(response_body))
@@ -5130,6 +5385,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
 
   return {
     retentionDays,
+    retentionDaysOverride,
     lastPurgeAt,
     lastPurgeCleared,
     lastPurgeBytesCleared,

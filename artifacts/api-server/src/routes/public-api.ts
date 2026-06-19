@@ -61,6 +61,9 @@ import {
   getBytesHeldWarnThresholdSetting,
   setBytesHeldWarnOverride,
   InvalidBytesHeldWarnOverrideError,
+  getRetentionDaysSetting,
+  setRetentionDaysOverride,
+  InvalidRetentionDaysOverrideError,
   countDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
@@ -3979,6 +3982,82 @@ router.put(
   requireAuth,
   requireRole("org_admin", "super_admin"),
   handleBytesWarnThresholdWrite,
+);
+
+// Task #889 — admin-editable retention window (in days) for the
+// delivery-body purger. Previously the only knob was the
+// WEBHOOK_DELIVERY_BODY_RETENTION_DAYS env var, which required a
+// redeploy to tweak. The retention card on the Webhooks page shows
+// the effective window and an inline editor; admins should be able to
+// tighten/loosen it from the same screen without an ops ticket. GET
+// surfaces the resolved value plus the override / env / 30-day default
+// precedence so the editor can show what the window reverts to when
+// the override is cleared. Org/super admin only — same gate as the
+// rest of the page.
+router.get(
+  "/public-api/webhooks/retention-days-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json(await getRetentionDaysSetting());
+  }
+);
+
+// PATCH/PUT body shape: `{ override: number | null }`. `null` clears
+// the override so the env var (or 30-day default) takes over again.
+// Numeric values are validated against [MIN, MAX] days server-side so
+// a hand-crafted request can't park the purger at 0 days (which would
+// immediately purge everything) or push the window absurdly far out.
+// We accept both PATCH (RESTful "partial update") and PUT (matches the
+// purge-batch-setting endpoint) so the frontend can use whichever
+// feels more natural.
+const handleRetentionDaysWrite = async (
+  req: Request,
+  res: Response,
+): Promise<Response> => {
+  const raw = (req.body ?? {}) as { override?: unknown };
+  let override: number | null;
+  if (raw.override === null || raw.override === undefined) {
+    override = null;
+  } else if (typeof raw.override === "number" || typeof raw.override === "string") {
+    // Don't silently floor decimals — the service-side validator
+    // enforces integers, so a "45.5" PATCH should bounce back as a
+    // 400 rather than be accepted as 45. Coerce strings to numbers
+    // but otherwise leave the value as-is and let the service-side
+    // validator do the bounds + integer check (so rejection
+    // messaging stays in one place).
+    const n = Number(raw.override);
+    if (!Number.isFinite(n)) {
+      return res.status(400).json({ error: "override must be an integer (days) or null" });
+    }
+    override = n;
+  } else {
+    return res.status(400).json({ error: "override must be an integer (days) or null" });
+  }
+  try {
+    const next = await setRetentionDaysOverride({
+      override,
+      actorUserId: userIdOf(req),
+    });
+    return res.json(next);
+  } catch (e) {
+    if (e instanceof InvalidRetentionDaysOverrideError) {
+      return res.status(400).json({ error: e.message });
+    }
+    throw e;
+  }
+};
+router.patch(
+  "/public-api/webhooks/retention-days-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  handleRetentionDaysWrite,
+);
+router.put(
+  "/public-api/webhooks/retention-days-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  handleRetentionDaysWrite,
 );
 
 // Shared-view-events prune tick history (Task #365). Mirrors the

@@ -49,11 +49,16 @@ let purgeSettings: {
   // to the env var (or 0 / disabled)" — keeps the existing tests
   // behaviorally identical.
   body_bytes_warn_override: number | null;
+  // Task #889 — singleton row also carries the admin override for the
+  // delivery-body retention window (days). null means "fall through to
+  // the env var (or the 30-day default)".
+  retention_days_override: number | null;
   updated_at: Date | null;
   updated_by: number | null;
 } = {
   delivery_body_batch_override: null,
   body_bytes_warn_override: null,
+  retention_days_override: null,
   updated_at: null,
   updated_by: null,
 };
@@ -342,13 +347,22 @@ vi.mock("@workspace/db", () => {
         // disambiguate by the column name in the SQL text so we
         // don't clobber the unrelated knob on every PATCH.
         const isBytesWarn = text.includes("body_bytes_warn_override");
+        // Task #889 — the retention override (Task #889) writes the
+        // same singleton row through INSERT … ON CONFLICT but targets
+        // its own column. Disambiguate by column name in the SQL text
+        // so a retention PATCH doesn't clobber the batch / bytes-warn
+        // knobs (and vice versa).
+        const isRetention = text.includes("retention_days_override");
         purgeSettings = {
-          delivery_body_batch_override: isBytesWarn
+          delivery_body_batch_override: (isBytesWarn || isRetention)
             ? purgeSettings.delivery_body_batch_override
             : (override == null ? null : Number(override)),
           body_bytes_warn_override: isBytesWarn
             ? (override == null ? null : Number(override))
             : purgeSettings.body_bytes_warn_override,
+          retention_days_override: isRetention
+            ? (override == null ? null : Number(override))
+            : purgeSettings.retention_days_override,
           updated_at: new Date(),
           updated_by: updatedBy == null ? null : Number(updatedBy),
         };
@@ -372,11 +386,15 @@ vi.mock("@workspace/db", () => {
           };
         }
         // Cached resolver / setter-prev read: only the raw singleton
-        // columns matter here (override values), so serve those.
+        // columns matter here (override values), so serve those. The
+        // retention resolver (Task #889) selects just
+        // retention_days_override; the retention getter also selects
+        // updated_at/updated_by — both are covered by this row.
         return {
           rows: [{
             delivery_body_batch_override: purgeSettings.delivery_body_batch_override,
             body_bytes_warn_override: purgeSettings.body_bytes_warn_override,
+            retention_days_override: purgeSettings.retention_days_override,
             updated_at: purgeSettings.updated_at,
             updated_by: purgeSettings.updated_by,
           }],
@@ -440,6 +458,13 @@ import {
   _resetBytesHeldWarnOverrideCacheForTests,
   MIN_BODY_BYTES_WARN_OVERRIDE,
   MAX_BODY_BYTES_WARN_OVERRIDE,
+  resolveRetentionDays,
+  getRetentionDaysSetting,
+  setRetentionDaysOverride,
+  InvalidRetentionDaysOverrideError,
+  _resetRetentionDaysOverrideCacheForTests,
+  MIN_RETENTION_DAYS_OVERRIDE,
+  MAX_RETENTION_DAYS_OVERRIDE,
 } from "../services/public-api/webhooks";
 
 function seed(daysAgo: number, hasBody = true): Delivery {
@@ -482,13 +507,16 @@ beforeEach(() => {
   purgeSettings = {
     delivery_body_batch_override: null,
     body_bytes_warn_override: null,
+    retention_days_override: null,
     updated_at: null,
     updated_by: null,
   };
   _resetDeliveryBodyPurgeBatchCacheForTests();
   _resetBytesHeldWarnOverrideCacheForTests();
+  _resetRetentionDaysOverrideCacheForTests();
   delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
   delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
+  delete process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -1137,6 +1165,139 @@ describe("delivery body bytes-held warn threshold override", () => {
     const warn = await getBytesHeldWarnThresholdSetting();
     expect(batch.override).toBe(4321);
     expect(warn.override).toBe(9_999_999);
+  });
+});
+
+// Task #889 — admin-editable retention window (in days). Mirrors the
+// bytes-warn override coverage above: precedence (override → env →
+// 30-day default), bounds validation, clear-to-fallback, the resolver
+// + purger honouring the override, the stats payload surfacing it, and
+// the singleton row not clobbering the sibling knobs.
+describe("delivery body retention-days override", () => {
+  it("falls back to the 30-day default when no override and no env var are set", async () => {
+    const setting = await getRetentionDaysSetting();
+    expect(setting.override).toBeNull();
+    expect(setting.envValue).toBeNull();
+    expect(setting.effective).toBe(30);
+    expect(setting.defaultValue).toBe(30);
+    expect(setting.min).toBe(MIN_RETENTION_DAYS_OVERRIDE);
+    expect(setting.max).toBe(MAX_RETENTION_DAYS_OVERRIDE);
+  });
+
+  it("prefers the env var when no admin override is set", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "14";
+    const setting = await getRetentionDaysSetting();
+    expect(setting.envValue).toBe(14);
+    expect(setting.override).toBeNull();
+    expect(setting.effective).toBe(14);
+  });
+
+  it("treats an invalid env var as unset (null envValue, 30-day effective)", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "not-a-number";
+    const setting = await getRetentionDaysSetting();
+    expect(setting.envValue).toBeNull();
+    expect(setting.override).toBeNull();
+    expect(setting.effective).toBe(30);
+  });
+
+  it("prefers the admin override over the env var", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "14";
+    const setting = await setRetentionDaysOverride({
+      override: 90,
+      actorUserId: 7,
+    });
+    expect(setting.override).toBe(90);
+    expect(setting.envValue).toBe(14);
+    expect(setting.effective).toBe(90);
+    expect(setting.updatedBy).toBe(7);
+    expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("clears the override when null is passed in", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "14";
+    await setRetentionDaysOverride({ override: 120, actorUserId: 1 });
+    let setting = await getRetentionDaysSetting();
+    expect(setting.override).toBe(120);
+    setting = await setRetentionDaysOverride({ override: null, actorUserId: 1 });
+    expect(setting.override).toBeNull();
+    // Cleared override should reveal the env var again.
+    expect(setting.effective).toBe(14);
+  });
+
+  it("rejects values outside the [MIN, MAX] window and non-integers", async () => {
+    await expect(
+      setRetentionDaysOverride({ override: MIN_RETENTION_DAYS_OVERRIDE - 1 }),
+    ).rejects.toBeInstanceOf(InvalidRetentionDaysOverrideError);
+    await expect(
+      setRetentionDaysOverride({ override: MAX_RETENTION_DAYS_OVERRIDE + 1 }),
+    ).rejects.toBeInstanceOf(InvalidRetentionDaysOverrideError);
+    await expect(
+      setRetentionDaysOverride({ override: 45.5 }),
+    ).rejects.toBeInstanceOf(InvalidRetentionDaysOverrideError);
+  });
+
+  it("resolveRetentionDays honours override → env → default precedence", async () => {
+    // Default when nothing is set.
+    expect(await resolveRetentionDays()).toBe(30);
+    // Env var wins next.
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "7";
+    _resetRetentionDaysOverrideCacheForTests();
+    expect(await resolveRetentionDays()).toBe(7);
+    // Admin override beats the env var.
+    await setRetentionDaysOverride({ override: 99, actorUserId: 1 });
+    expect(await resolveRetentionDays()).toBe(99);
+  });
+
+  it("the purger uses the admin override window when no explicit retentionDays is passed", async () => {
+    // Override window of 10 days: a 12-day-old row is purged, a
+    // 5-day-old row survives — proving the purger read the override,
+    // not the 30-day default.
+    const old = seed(12);
+    const recent = seed(5);
+    await setRetentionDaysOverride({ override: 10, actorUserId: 1 });
+    const res = await purgeOldDeliveryBodies();
+    expect(res.retentionDays).toBe(10);
+    expect(res.cleared).toBe(1);
+    expect(old.response_body).toBeNull();
+    expect(recent.response_body).toBe("ok");
+  });
+
+  it("an explicit retentionDays argument still overrides the resolver", async () => {
+    // Even with an admin override stored, an explicit call argument
+    // wins (used by ad-hoc admin "purge now" actions).
+    seed(20);
+    await setRetentionDaysOverride({ override: 90, actorUserId: 1 });
+    const res = await purgeOldDeliveryBodies({ retentionDays: 15 });
+    expect(res.retentionDays).toBe(15);
+    expect(res.cleared).toBe(1);
+  });
+
+  it("surfaces the resolved window + override on the retention-stats payload", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"] = "14";
+    let stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.retentionDays).toBe(14);
+    expect(stats.retentionDaysOverride).toBeNull();
+    await setRetentionDaysOverride({ override: 60, actorUserId: 1 });
+    stats = await getDeliveryBodyRetentionStats(1);
+    // The override should win on the very next stats fetch — that's
+    // the whole point of dropping the redeploy requirement.
+    expect(stats.retentionDays).toBe(60);
+    expect(stats.retentionDaysOverride).toBe(60);
+  });
+
+  it("does not clobber the unrelated batch-cap / bytes-warn overrides on the same row", async () => {
+    // All three knobs share the singleton webhook_purge_settings row
+    // but write independent columns — a retention PATCH must not reset
+    // the siblings (and vice versa).
+    await setDeliveryBodyPurgeBatchOverride({ override: 4321, actorUserId: 1 });
+    await setBytesHeldWarnOverride({ override: 9_999_999, actorUserId: 1 });
+    await setRetentionDaysOverride({ override: 45, actorUserId: 1 });
+    const batch = await getDeliveryBodyPurgeBatchSetting();
+    const warn = await getBytesHeldWarnThresholdSetting();
+    const retention = await getRetentionDaysSetting();
+    expect(batch.override).toBe(4321);
+    expect(warn.override).toBe(9_999_999);
+    expect(retention.override).toBe(45);
   });
 });
 

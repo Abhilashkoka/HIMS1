@@ -14872,6 +14872,98 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #889 — admin-editable delivery-body retention window (days).
+  // Mirrors the bytes-warn override hooks above: a GET surfaces the
+  // resolved value + override/env/default precedence, a PATCH writes
+  // (or clears) the override, and saving invalidates the retention
+  // stats so the card re-evaluates within the resolver's 30s TTL.
+  const retentionDaysSettingQuery = useQuery<{
+    effective: number;
+    override: number | null;
+    envValue: number | null;
+    defaultValue: number;
+    min: number;
+    max: number;
+    updatedAt: string | null;
+    updatedBy: number | null;
+  }>({
+    queryKey: ["public-api-webhook-retention-days-setting"],
+    queryFn: () => jsonFetch("/public-api/webhooks/retention-days-setting"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Local input state for the retention-days editor (plain integer
+  // days, no unit). Kept separate from the query so a background
+  // refetch never clobbers an in-progress edit.
+  const [retentionDaysInput, setRetentionDaysInput] = useState<string>("");
+  const [retentionDaysInputDirty, setRetentionDaysInputDirty] = useState(false);
+
+  // Mirror the server-side override into the input whenever the query
+  // refreshes — but only when the admin hasn't started typing.
+  useEffect(() => {
+    if (retentionDaysInputDirty) return;
+    const override = retentionDaysSettingQuery.data?.override;
+    setRetentionDaysInput(override == null ? "" : String(override));
+  }, [retentionDaysSettingQuery.data?.override, retentionDaysInputDirty]);
+
+  const retentionDaysSettingMut = useMutation<
+    {
+      effective: number;
+      override: number | null;
+      envValue: number | null;
+      defaultValue: number;
+      min: number;
+      max: number;
+      updatedAt: string | null;
+      updatedBy: number | null;
+    },
+    Error,
+    { override: number | null }
+  >({
+    mutationFn: (body) =>
+      jsonFetch("/public-api/webhooks/retention-days-setting", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data) => {
+      // Prime the cache before invalidation so the editor stops
+      // showing the old override for a frame.
+      qc.setQueryData(
+        ["public-api-webhook-retention-days-setting"],
+        data,
+      );
+      setRetentionDaysInputDirty(false);
+      // The retention card's "purges bodies older than Nd" copy and
+      // the bytes-held warning both read the resolved window from
+      // /retention-stats — refetch it so the figure re-evaluates
+      // immediately on save instead of waiting for the next poll.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-retention-stats"],
+      });
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-retention-days-setting"],
+      });
+      toast({
+        title: "Retention window updated",
+        description:
+          data.override == null
+            ? data.envValue != null
+              ? `Override cleared — purging bodies older than ${data.envValue}d (env fallback).`
+              : `Override cleared — purging bodies older than ${data.defaultValue}d (default).`
+            : `Purging delivery bodies older than ${data.effective}d.`,
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Couldn't update retention window",
+        description: e.message ?? "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Recent shared-view-events prune ticks (Task #365). Mirrors the
   // delivery-body purgeHistoryQuery above so the shared-view sub-card
   // can render the same multi-tick trend chart and admins can spot a
@@ -16219,6 +16311,138 @@ export default function WebhookSubscriptions() {
                     );
                   })()
                 : null}
+              {/*
+                Task #889 — admin-editable delivery-body retention
+                window (days). Sits beside the bytes-warn editor in the
+                retention card so the knob that decides how long bodies
+                are kept lives next to the storage stat it governs.
+                Save invalidates the retention-stats query so the
+                "purges bodies older than Nd" copy re-evaluates
+                immediately. Org/super admins only — same gate as the
+                bytes-warn + batch-cap editors.
+              */}
+              {isOrgAdmin
+                ? (() => {
+                    const setting = retentionDaysSettingQuery.data;
+                    const min = setting?.min ?? 1;
+                    const max = setting?.max ?? 365;
+                    // Fallback chain shown in the placeholder + helper
+                    // text: env value (if set) else the compiled
+                    // default. Surfaced so an admin clearing the
+                    // override knows what window it reverts to.
+                    const fallback = setting?.envValue
+                      ?? setting?.defaultValue
+                      ?? 30;
+                    const trimmed = retentionDaysInput.trim();
+                    const parsed = trimmed === "" ? null : Number(trimmed);
+                    const parsedValid = parsed === null
+                      || (Number.isFinite(parsed)
+                          && Number.isInteger(parsed)
+                          && parsed >= min
+                          && parsed <= max);
+                    const currentOverride = setting?.override ?? null;
+                    const nextOverride = parsed === null ? null : parsed;
+                    const hasChange = nextOverride !== currentOverride;
+                    const canReset = currentOverride !== null
+                      && !retentionDaysSettingMut.isPending;
+                    const canSave = parsedValid
+                      && hasChange
+                      && !retentionDaysSettingMut.isPending;
+                    return (
+                      <div
+                        className="mt-4 rounded-md border bg-muted/20 p-3 space-y-2"
+                        data-testid="block-retention-days-editor"
+                      >
+                        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                          <div className="text-sm font-medium">
+                            Retention window
+                          </div>
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-retention-days-effective"
+                          >
+                            Purging bodies older than{" "}
+                            <strong className="text-foreground">
+                              {(setting?.effective ?? fallback).toLocaleString()}d
+                            </strong>
+                            {setting?.override == null
+                              ? setting?.envValue != null
+                                ? " (env fallback)"
+                                : " (default)"
+                              : " (admin override)"}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Label
+                            htmlFor="input-retention-days-override"
+                            className="text-xs text-muted-foreground"
+                          >
+                            Override
+                          </Label>
+                          <Input
+                            id="input-retention-days-override"
+                            type="number"
+                            inputMode="numeric"
+                            min={min}
+                            max={max}
+                            step={1}
+                            placeholder={`fallback ${fallback.toLocaleString()}d`}
+                            className="h-8 w-32"
+                            value={retentionDaysInput}
+                            disabled={
+                              !setting || retentionDaysSettingMut.isPending
+                            }
+                            onChange={(e) => {
+                              setRetentionDaysInput(e.target.value);
+                              setRetentionDaysInputDirty(true);
+                            }}
+                            data-testid="input-retention-days-override"
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            days
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              retentionDaysSettingMut.mutate({ override: nextOverride })
+                            }
+                            disabled={!canSave}
+                            data-testid="button-retention-days-save"
+                          >
+                            Save
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setRetentionDaysInput("");
+                              setRetentionDaysInputDirty(false);
+                              retentionDaysSettingMut.mutate({ override: null });
+                            }}
+                            disabled={!canReset}
+                            data-testid="button-retention-days-reset"
+                          >
+                            Reset to fallback
+                          </Button>
+                          <span className="text-xs text-muted-foreground">
+                            {min.toLocaleString()}–{max.toLocaleString()}
+                          </span>
+                        </div>
+                        {!parsedValid ? (
+                          <p
+                            className="text-xs text-destructive"
+                            data-testid="text-retention-days-error"
+                          >
+                            Value must be a whole number of days between{" "}
+                            {min.toLocaleString()} and {max.toLocaleString()}.
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                : null}
             </div>
           ) : null}
           {retentionQuery.data &&
@@ -16235,10 +16459,11 @@ export default function WebhookSubscriptions() {
                 <strong>~{formatBytes(retentionQuery.data.bytesHeld)}</strong>,
                 which is over the configured warning threshold of{" "}
                 <strong>~{formatBytes(retentionQuery.data.bytesHeldWarnThreshold)}</strong>.
-                Consider lowering{" "}
-                <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code>{" "}
-                (currently <strong>{retentionQuery.data.retentionDays}d</strong>)
-                so the next purge tick reclaims more storage.
+                Consider lowering the retention window (currently{" "}
+                <strong>{retentionQuery.data.retentionDays}d</strong>) using the
+                editor above, or via the{" "}
+                <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var, so the
+                next purge tick reclaims more storage.
               </span>
             </div>
           ) : null}
