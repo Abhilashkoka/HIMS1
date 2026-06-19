@@ -26,6 +26,7 @@ import { startSharedViewHideDigestScheduler } from "./services/public-api/saved-
 import { startAuthorHideDigestScheduler } from "./services/public-api/saved-views-author-digest";
 import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
 import { startSlowBillsQueryPurger } from "./services/public-api/bills-slow-queries";
+import { startSlowVisitsQueryPurger } from "./services/public-api/visits-slow-queries";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 import { shutdownSharedViewEventsBus } from "./realtime/sharedViewEventsBus";
 
@@ -69,6 +70,11 @@ startFilterRescueEventsPurger();
 // slow-query audit log can't grow unboundedly. Mirrors the webhook
 // delivery-body purger. Disarm with BILLS_SLOW_QUERY_PURGE_INTERVAL_MS=0.
 startSlowBillsQueryPurger();
+// Prune `public_api_visits_slow_queries` rows past each org's configured
+// retention window (default 30d) on an hourly cadence so the visits
+// slow-query audit log can't grow unboundedly. Mirrors the bills
+// slow-query purger. Disarm with VISITS_SLOW_QUERY_PURGE_INTERVAL_MS=0.
+startSlowVisitsQueryPurger();
 // Task #1291 — re-page on-call when a purger incident has been open
 // for too long without recovering (default 12h). The first-cross
 // alert dispatch + cooldown gates an admin sees on the WebhookSubscriptions
