@@ -342,3 +342,68 @@ test("admin sees the stall-count alert card with seeded alerting state and can e
   expect(Number(updated.stall_count_threshold)).toBe(NEW_THRESHOLD);
   expect(Number(updated.stall_count_window_hours)).toBe(NEW_WINDOW);
 });
+
+test("admin sees the stall-count alert card in the healthy state with 'Never' timestamps and emerald styling", async ({
+  page,
+}) => {
+  // Re-seed the singleton state row into the "healthy" branch with null
+  // alert/recovery timestamps so the green badge + "Never" rendering path
+  // is exercised (the first test left it in the "alerting" branch).
+  await q(
+    `UPDATE webhook_body_purger_stall_count_alert_state SET
+       state                 = 'healthy',
+       state_since           = $1,
+       last_count            = 0,
+       last_threshold        = $2,
+       last_window_hours     = $3,
+       last_alert_sent_at    = NULL,
+       last_recovery_sent_at = NULL,
+       updated_at            = NOW()
+     WHERE id = 1`,
+    [SEED_STATE_SINCE, SEED_THRESHOLD, SEED_WINDOW_HOURS],
+  );
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+
+  const alertSettingsResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/admin/webhook-purger-alert-settings") &&
+      !r.url().includes("/stall-count") &&
+      r.request().method() === "GET",
+    { timeout: 20_000 },
+  );
+
+  await page.goto("/admin");
+
+  await page.getByRole("button", { name: /Purger Digest/i }).click();
+
+  await alertSettingsResp;
+
+  // ── 1. The card renders with the seeded "healthy" state ────────────
+  const card = page.getByTestId("card-purger-stall-count-alert");
+  await expect(card).toBeVisible({ timeout: 15_000 });
+
+  // ── 2. The badge shows the green "Healthy" variant ────────────────
+  const stateBadge = card.getByTestId("badge-purger-stall-count-state");
+  await expect(stateBadge).toBeVisible();
+  await expect(stateBadge).toHaveText("Healthy");
+  await expect(stateBadge).toHaveClass(/text-emerald-700/);
+  await expect(stateBadge).toHaveClass(/border-emerald-300/);
+
+  // ── 3. The status block uses the emerald styling ──────────────────
+  const statusBlock = card.getByTestId("block-purger-stall-count-status");
+  await expect(statusBlock).toBeVisible();
+  await expect(statusBlock).toHaveClass(/border-emerald-300/);
+  await expect(statusBlock).toHaveClass(/bg-emerald-50/);
+
+  // ── 4. With null timestamps, both rows show "Never" ───────────────
+  const lastAlert = card.getByTestId("text-purger-stall-count-last-alert");
+  await expect(lastAlert).toBeVisible();
+  await expect(lastAlert).toContainText("Never");
+
+  const lastRecovery = card.getByTestId(
+    "text-purger-stall-count-last-recovery",
+  );
+  await expect(lastRecovery).toBeVisible();
+  await expect(lastRecovery).toContainText("Never");
+});
