@@ -79,6 +79,14 @@ let latestBatchCapAudit: {
   actorUserId: number | null;
   createdAt: Date;
 } | null = null;
+// Same idea for the bytes-warn threshold. Its getter also sources
+// attribution from the audit trail (scoped to the bytes-warn key), so
+// the mock tracks the last bytes-warn change independently of the
+// batch cap — proving an unrelated batch-cap edit can't re-attribute it.
+let latestBytesWarnAudit: {
+  actorUserId: number | null;
+  createdAt: Date;
+} | null = null;
 // Maps an actor user id to the display name the auth_users join would
 // resolve (COALESCE(full_name, username)). Tests register names here
 // so the getter can assert the attributed admin name.
@@ -318,17 +326,26 @@ vi.mock("@workspace/db", () => {
       // table name contains "webhook_purge_settings" as a substring.
       if (text.includes("insert into webhook_purge_settings_audit")) {
         // setting_key is a SQL literal in the INSERT, so the bound
-        // params are [previous_value, new_value, actor_user_id].
+        // params are [previous_value, new_value, actor_user_id]. Both
+        // knobs share this table; disambiguate by the literal key text.
         const auditActor = params[2] == null ? null : Number(params[2]);
+        const isBytesWarn = text.includes("body_bytes_warn_override");
+        const settingKey = isBytesWarn
+          ? "body_bytes_warn_override"
+          : "delivery_body_batch_override";
         purgeSettingsAudit.push({
-          setting_key: "delivery_body_batch_override",
+          setting_key: settingKey,
           previous_value: params[0] == null ? null : Number(params[0]),
           new_value: params[1] == null ? null : Number(params[1]),
           actor_user_id: auditActor,
         });
-        // The getter's attribution now reads from the latest audit row
-        // for this key (not the shared singleton), so record it here.
-        latestBatchCapAudit = { actorUserId: auditActor, createdAt: new Date() };
+        // The getters' attribution now reads from the latest audit row
+        // for each key (not the shared singleton), so record per-knob.
+        if (isBytesWarn) {
+          latestBytesWarnAudit = { actorUserId: auditActor, createdAt: new Date() };
+        } else {
+          latestBatchCapAudit = { actorUserId: auditActor, createdAt: new Date() };
+        }
         return { rows: [] };
       }
 
@@ -374,6 +391,21 @@ vi.mock("@workspace/db", () => {
         // shared singleton. Detect that path by the audit table name in
         // the SQL and serve audit-sourced updated_at/updated_by/name.
         if (text.includes("webhook_purge_settings_audit")) {
+          // Both getters join the audit table; disambiguate by the
+          // literal setting_key in the WHERE clause so each serves its
+          // own per-knob attribution row.
+          if (text.includes("body_bytes_warn_override")) {
+            const actor = latestBytesWarnAudit?.actorUserId ?? null;
+            return {
+              rows: [{
+                body_bytes_warn_override: purgeSettings.body_bytes_warn_override,
+                updated_at: latestBytesWarnAudit?.createdAt ?? null,
+                updated_by: actor,
+                updated_by_name:
+                  actor != null ? (purgeAuditUserNames.get(actor) ?? null) : null,
+              }],
+            };
+          }
           const actor = latestBatchCapAudit?.actorUserId ?? null;
           return {
             rows: [{
@@ -503,6 +535,7 @@ beforeEach(() => {
   failNextPurge = false;
   purgeSettingsAudit = [];
   latestBatchCapAudit = null;
+  latestBytesWarnAudit = null;
   purgeAuditUserNames.clear();
   purgeSettings = {
     delivery_body_batch_override: null,
@@ -1115,6 +1148,55 @@ describe("delivery body bytes-held warn threshold override", () => {
     expect(setting.effective).toBe(12_345_678);
     expect(setting.updatedBy).toBe(7);
     expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("resolves the actor display name server-side via auth_users", async () => {
+    purgeAuditUserNames.set(7, "Dr. Bob Admin");
+    await setBytesHeldWarnOverride({ override: 12_345_678, actorUserId: 7 });
+    const setting = await getBytesHeldWarnThresholdSetting();
+    expect(setting.override).toBe(12_345_678);
+    expect(setting.updatedBy).toBe(7);
+    expect(setting.updatedByName).toBe("Dr. Bob Admin");
+    expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("reports a null actor name when no override has ever been set", async () => {
+    const setting = await getBytesHeldWarnThresholdSetting();
+    expect(setting.override).toBeNull();
+    expect(setting.updatedBy).toBeNull();
+    expect(setting.updatedByName).toBeNull();
+  });
+
+  it("records a per-change audit row scoped to the bytes-warn key", async () => {
+    await setBytesHeldWarnOverride({ override: 5_000_000, actorUserId: 3 });
+    expect(purgeSettingsAudit).toContainEqual({
+      setting_key: "body_bytes_warn_override",
+      previous_value: null,
+      new_value: 5_000_000,
+      actor_user_id: 3,
+    });
+    // No audit row when the value is unchanged.
+    const before = purgeSettingsAudit.length;
+    await setBytesHeldWarnOverride({ override: 5_000_000, actorUserId: 9 });
+    expect(purgeSettingsAudit).toHaveLength(before);
+  });
+
+  it("keeps the bytes-warn attribution even after an unrelated batch-cap edit", async () => {
+    // The singleton's updated_by/updated_at are SHARED with the
+    // batch-cap path, so this is the regression the audit table exists
+    // to prevent: changing the batch cap must NOT re-attribute the
+    // bytes-warn knob to the batch-cap editor.
+    purgeAuditUserNames.set(7, "Dr. Bob Admin");
+    await setBytesHeldWarnOverride({ override: 12_345_678, actorUserId: 7 });
+    // A different admin tweaks the unrelated batch cap, overwriting the
+    // shared singleton's updated_by/updated_at.
+    await setDeliveryBodyPurgeBatchOverride({ override: 4321, actorUserId: 99 });
+    const setting = await getBytesHeldWarnThresholdSetting();
+    // Attribution must still point at the bytes-warn editor (7), not
+    // the batch-cap editor (99).
+    expect(setting.override).toBe(12_345_678);
+    expect(setting.updatedBy).toBe(7);
+    expect(setting.updatedByName).toBe("Dr. Bob Admin");
   });
 
   it("clears the override when null is passed in", async () => {

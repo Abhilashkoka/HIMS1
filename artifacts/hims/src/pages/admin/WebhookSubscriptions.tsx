@@ -14772,6 +14772,7 @@ export default function WebhookSubscriptions() {
     max: number;
     updatedAt: string | null;
     updatedBy: number | null;
+    updatedByName: string | null;
   }>({
     queryKey: ["public-api-webhook-bytes-warn-threshold-setting"],
     queryFn: () => jsonFetch("/public-api/webhooks/bytes-warn-threshold-setting"),
@@ -14825,6 +14826,7 @@ export default function WebhookSubscriptions() {
       max: number;
       updatedAt: string | null;
       updatedBy: number | null;
+      updatedByName: string | null;
     },
     Error,
     { override: number | null }
@@ -16217,6 +16219,30 @@ export default function WebhookSubscriptions() {
                             )}
                           </div>
                         </div>
+                        {setting?.override != null && setting?.updatedAt ? (
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-bytes-warn-updated-meta"
+                          >
+                            Set to{" "}
+                            <strong className="text-foreground">
+                              ~{formatBytes(setting.override)}
+                            </strong>
+                            {setting.updatedByName
+                              ? <> by <span className="text-foreground">{setting.updatedByName}</span></>
+                              : null}{" "}
+                            <span title={new Date(setting.updatedAt).toLocaleString()}>
+                              {formatHistoryRelative(setting.updatedAt)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-bytes-warn-updated-meta"
+                          >
+                            Never overridden
+                          </div>
+                        )}
                         <div className="flex items-center gap-2 flex-wrap">
                           <Label
                             htmlFor="input-bytes-warn-override"

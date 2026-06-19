@@ -4341,20 +4341,43 @@ export interface BytesHeldWarnThresholdSetting {
   updatedAt: string | null;
   /** Auth user id of the last admin to write the override, or null. */
   updatedBy: number | null;
+  /** Display name of the last admin to write the override, or null. */
+  updatedByName: string | null;
 }
 
 export async function getBytesHeldWarnThresholdSetting(): Promise<BytesHeldWarnThresholdSetting> {
   await bootstrapWebhooks();
+  // "Who last changed the bytes-warn knob and when" must come from the
+  // per-change audit trail — the singleton's updated_at/updated_by are
+  // SHARED with the purge-batch override path (setDeliveryBodyPurgeBatchOverride
+  // writes the same row), so reading attribution off the singleton would
+  // mis-report a batch-cap edit as the last bytes-warn change. We source
+  // it from the latest webhook_purge_settings_audit row scoped to the
+  // bytes-warn key, which only moves when this threshold itself changes,
+  // and resolve the actor's display name (COALESCE full_name → username)
+  // so the editor needs no second round-trip.
   const r = await db.execute(sql`
-    SELECT body_bytes_warn_override, updated_at, updated_by
-      FROM webhook_purge_settings
-      WHERE id = 1
+    SELECT s.body_bytes_warn_override,
+           a.created_at AS updated_at,
+           a.actor_user_id AS updated_by,
+           COALESCE(u.full_name, u.username) AS updated_by_name
+      FROM webhook_purge_settings s
+      LEFT JOIN LATERAL (
+        SELECT created_at, actor_user_id
+          FROM webhook_purge_settings_audit
+          WHERE setting_key = 'body_bytes_warn_override'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+      ) a ON TRUE
+      LEFT JOIN auth_users u ON u.id = a.actor_user_id
+      WHERE s.id = 1
   `);
   const row = (r as unknown as {
     rows: {
       body_bytes_warn_override: number | string | null;
       updated_at: string | Date | null;
       updated_by: number | string | null;
+      updated_by_name: string | null;
     }[];
   }).rows[0];
   let override: number | null = null;
@@ -4369,12 +4392,10 @@ export async function getBytesHeldWarnThresholdSetting(): Promise<BytesHeldWarnT
   }
   const envValue = readBytesHeldWarnThresholdEnv();
   // Effective is the override first, then env var, then 0 (disabled).
-  // Note: the updated_at/updated_by columns are shared with the
-  // purge-batch override on the same singleton row — they reflect
-  // whichever knob was written most recently, not specifically this
-  // override. The editor surfaces them as a "last touched" hint
-  // rather than "last touched THIS field"; good enough for an audit
-  // breadcrumb without adding per-field timestamps.
+  // updated_at/updated_by/updated_by_name are sourced from the latest
+  // bytes-warn-keyed audit row above (not the shared singleton), so they
+  // reflect the last change to THIS threshold specifically — they stay
+  // null until this knob is first overridden.
   const effective = override ?? envValue;
   let updatedAt: string | null = null;
   if (row?.updated_at) {
@@ -4385,6 +4406,7 @@ export async function getBytesHeldWarnThresholdSetting(): Promise<BytesHeldWarnT
   const updatedBy = row?.updated_by != null && Number.isFinite(Number(row.updated_by))
     ? Number(row.updated_by)
     : null;
+  const updatedByName = row?.updated_by_name?.trim() || null;
   return {
     effective,
     override,
@@ -4393,6 +4415,7 @@ export async function getBytesHeldWarnThresholdSetting(): Promise<BytesHeldWarnT
     max: MAX_BODY_BYTES_WARN_OVERRIDE,
     updatedAt,
     updatedBy,
+    updatedByName,
   };
 }
 
@@ -4437,11 +4460,24 @@ export async function setBytesHeldWarnOverride(opts: {
   const actor = opts.actorUserId != null && Number.isFinite(Number(opts.actorUserId))
     ? Number(opts.actorUserId)
     : null;
+  // Read the value we're about to overwrite so the audit row records
+  // both sides of the change (and so we can skip a no-op write).
+  const prevRes = await db.execute(sql`
+    SELECT body_bytes_warn_override
+      FROM webhook_purge_settings
+      WHERE id = 1
+  `);
+  const prevRaw = (prevRes as unknown as {
+    rows: { body_bytes_warn_override: number | string | null }[];
+  }).rows[0]?.body_bytes_warn_override;
+  const previousOverride = prevRaw != null && Number.isFinite(Number(prevRaw))
+    ? Number(prevRaw)
+    : null;
   // INSERT … ON CONFLICT keeps this idempotent and lets the singleton
-  // row be created on first PATCH if bootstrap was racing. We touch
-  // updated_at/updated_by even when only this column changed so the
-  // editor's "last touched" hint reflects the most recent admin
-  // action on the row (consistent with the purge-batch path).
+  // row be created on first PATCH if bootstrap was racing. We still
+  // touch updated_at/updated_by so the singleton has a coarse "row last
+  // touched" marker, but per-knob attribution is sourced from the
+  // audit trail below (the getter reads it), not these shared columns.
   await db.execute(sql`
     INSERT INTO webhook_purge_settings (id, body_bytes_warn_override, updated_at, updated_by)
     VALUES (1, ${nextOverride}, NOW(), ${actor})
@@ -4450,6 +4486,17 @@ export async function setBytesHeldWarnOverride(opts: {
           updated_at = EXCLUDED.updated_at,
           updated_by = EXCLUDED.updated_by
   `);
+  // Append an audit row when the threshold actually changed (mirrors
+  // the purge-batch path) so "who last changed the bytes-warn knob and
+  // when" is accurate per-field and survives a later batch-cap edit
+  // overwriting the singleton's shared updated_by/updated_at.
+  if (previousOverride !== nextOverride) {
+    await db.execute(sql`
+      INSERT INTO webhook_purge_settings_audit
+        (setting_key, previous_value, new_value, actor_user_id)
+      VALUES ('body_bytes_warn_override', ${previousOverride}, ${nextOverride}, ${actor})
+    `);
+  }
   bytesWarnOverrideCache = null;
   return await getBytesHeldWarnThresholdSetting();
 }
