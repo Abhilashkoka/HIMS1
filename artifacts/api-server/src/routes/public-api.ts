@@ -202,6 +202,7 @@ import {
   getMappingUsageStats,
   previewPhraseMatches,
   listMatchedBillsForMapping,
+  listMatchedBillsForPhrase,
   getCancellationCategoriesVersionInfo,
 } from "../services/public-api/cancellation-categories";
 import {
@@ -5216,6 +5217,55 @@ router.get(
       return;
     }
     res.json(result);
+  }
+);
+
+// Task #884 — drill-down behind the "Preview matches" panel. Given a
+// candidate phrase (not yet saved as a mapping), return the actual
+// cancelled bills whose reason contains it, scoped to the same trailing
+// window as the preview (default 30 days). Read-only; org-scoped;
+// cursor-paginated. Lets admins spot-check which real bills a proposed
+// mapping would have caught before committing it. A GET (phrase passed
+// as a query param) so the list view is deep-linkable / shareable.
+router.get(
+  "/public-api/cancellation-mappings/phrase-matched-bills",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const phrase = String(req.query.phrase ?? "");
+    if (!phrase.trim()) {
+      res.status(400).json({ error: "phrase required" });
+      return;
+    }
+    const daysRaw = req.query.days;
+    const limitRaw = req.query.limit;
+    const cursorRaw = req.query.cursor;
+    const days = daysRaw === undefined ? undefined : Number(daysRaw);
+    const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+    if (daysRaw !== undefined && !Number.isFinite(days)) {
+      res.status(400).json({ error: "invalid days" });
+      return;
+    }
+    if (limitRaw !== undefined && !Number.isFinite(limit)) {
+      res.status(400).json({ error: "invalid limit" });
+      return;
+    }
+    const cursor =
+      typeof cursorRaw === "string" && cursorRaw.length > 0
+        ? cursorRaw
+        : undefined;
+    try {
+      const result = await listMatchedBillsForPhrase({
+        orgId: orgIdOf(req),
+        phrase,
+        days,
+        limit,
+        cursor,
+      });
+      res.json(result);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message || "invalid phrase" });
+    }
   }
 );
 

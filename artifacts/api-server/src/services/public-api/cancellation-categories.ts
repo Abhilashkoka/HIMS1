@@ -1230,6 +1230,9 @@ export async function previewPhraseMatches(opts: {
 export interface MatchedBillRow {
   id: number;
   billNumber: string | null;
+  patientId: number | null;
+  patientName: string | null;
+  patientMrn: string | null;
   branchId: number | null;
   branchName: string | null;
   netAmount: string | null;
@@ -1379,6 +1382,9 @@ export async function listMatchedBillsForMapping(opts: {
     SELECT
       b.id,
       b.bill_number,
+      b.patient_id,
+      NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), '') AS patient_name,
+      p.mrn                  AS patient_mrn,
       b.branch_id,
       br.name                AS branch_name,
       b.net_amount::text     AS net_amount,
@@ -1387,6 +1393,7 @@ export async function listMatchedBillsForMapping(opts: {
       ${totalCountSelect}
     FROM patient_bills b
     LEFT JOIN auth_branches br ON br.id = b.branch_id
+    LEFT JOIN patients p ON p.id = b.patient_id
     WHERE b.org_id = ${opts.orgId}
       AND b.is_cancelled = true
       AND b.cancelled_at IS NOT NULL
@@ -1407,6 +1414,9 @@ export async function listMatchedBillsForMapping(opts: {
     rows: {
       id: number;
       bill_number: string | null;
+      patient_id: number | null;
+      patient_name: string | null;
+      patient_mrn: string | null;
       branch_id: number | null;
       branch_name: string | null;
       net_amount: string | null;
@@ -1433,6 +1443,9 @@ export async function listMatchedBillsForMapping(opts: {
   const rows: MatchedBillRow[] = pageRows.map((r) => ({
     id: Number(r.id),
     billNumber: r.bill_number,
+    patientId: r.patient_id == null ? null : Number(r.patient_id),
+    patientName: r.patient_name,
+    patientMrn: r.patient_mrn,
     branchId: r.branch_id == null ? null : Number(r.branch_id),
     branchName: r.branch_name,
     netAmount: r.net_amount,
@@ -1455,6 +1468,200 @@ export async function listMatchedBillsForMapping(opts: {
       phrase: String(mapping.phrase),
       category: String(mapping.category),
     },
+    rows,
+    totalCount,
+    nextCursor,
+    days,
+    limit,
+  };
+}
+
+/**
+ * Task #884 — drill-down behind the "Preview matches" panel on the Add
+ * mapping form. The preview (see {@link previewPhraseMatches}) shows a
+ * count and a small sample of distinct *reasons* a candidate phrase
+ * would match. Admins repeatedly want to inspect the *actual bills*
+ * those reasons came from — patient/date/amount/full reason — to
+ * spot-check whether a proposed mapping really makes sense before
+ * saving it. This returns those bill rows, paginated.
+ *
+ * Unlike {@link listMatchedBillsForMapping} (which credits a bill to a
+ * *saved* mapping only when no longer phrase also matches — the
+ * "longest-wins" attribution), this works for an arbitrary candidate
+ * phrase that has NOT been saved yet, so there is nothing to attribute
+ * against. It simply returns every cancelled bill whose reason contains
+ * the phrase (case-insensitive substring), exactly mirroring how
+ * {@link previewPhraseMatches} computes its `matchCount`. That keeps the
+ * drill-down's `totalCount` in lockstep with the count shown in the
+ * preview panel.
+ *
+ * Read-only; org-scoped; same trailing-window default as the preview
+ * (30 days) so the bills shown line up with the numbers the admin just
+ * saw. Cursor-paginated using the same opaque `${cancelled_at}|${id}`
+ * format as the per-mapping drill-down.
+ */
+export interface PhraseMatchedBillsResult {
+  phrase: string;
+  rows: MatchedBillRow[];
+  /**
+   * Total matches in the window, ignoring the cursor. Computed only on
+   * the first page (no cursor); `null` on subsequent pages so the UI
+   * reuses the first-page value for the "Showing N of M" label.
+   */
+  totalCount: number | null;
+  /** Opaque next-page cursor, or `null` on the last page. */
+  nextCursor: string | null;
+  days: number;
+  limit: number;
+}
+
+export async function listMatchedBillsForPhrase(opts: {
+  orgId: number;
+  phrase: string;
+  days?: number;
+  limit?: number;
+  cursor?: string | null;
+}): Promise<PhraseMatchedBillsResult> {
+  await bootstrapCancellationCategoryMappings();
+  if (!patientBillsColumnsEnsured) {
+    await db.execute(sql`
+      ALTER TABLE patient_bills
+        ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+        ADD COLUMN IF NOT EXISTS cancellation_reason text
+    `);
+    patientBillsColumnsEnsured = true;
+  }
+
+  const phrase = normalisePhrase(opts.phrase);
+  const phraseErr = validatePhrase(phrase);
+  if (phraseErr) throw new Error(phraseErr);
+
+  // Match the preview window bounds so the drill-down agrees with the
+  // numbers the admin just saw in the "Preview matches" panel.
+  const days = clampInt(
+    opts.days,
+    PREVIEW_MATCHES_DEFAULT_DAYS,
+    1,
+    PREVIEW_MATCHES_MAX_DAYS,
+  );
+  const limit = clampInt(
+    opts.limit,
+    MATCHED_BILLS_DEFAULT_LIMIT,
+    1,
+    MATCHED_BILLS_MAX_LIMIT,
+  );
+
+  if (!Number.isInteger(opts.orgId) || opts.orgId <= 0) {
+    return {
+      phrase,
+      rows: [],
+      totalCount: opts.cursor ? null : 0,
+      nextCursor: null,
+      days,
+      limit,
+    };
+  }
+
+  const phraseLower = phrase.toLowerCase();
+  // validatePhrase already rejects empty phrases, but guard anyway so a
+  // whitespace-only phrase can never produce an everything-matches scan.
+  if (phraseLower.length === 0) {
+    return {
+      phrase,
+      rows: [],
+      totalCount: opts.cursor ? null : 0,
+      nextCursor: null,
+      days,
+      limit,
+    };
+  }
+
+  const cursor = parseMatchedBillsCursor(opts.cursor ?? null);
+  const cursorClause = cursor
+    ? sql`AND (b.cancelled_at, b.id) < (${cursor.cancelledAt}::timestamptz, ${cursor.id}::int)`
+    : sql``;
+  const totalCountSelect = cursor
+    ? sql`NULL::bigint AS total_count`
+    : sql`COUNT(*) OVER () AS total_count`;
+  const fetchLimit = limit + 1;
+
+  // No "longest-wins" NOT EXISTS here: the phrase is a candidate, not a
+  // saved mapping, so we return every bill whose reason contains it —
+  // matching `previewPhraseMatches`' POSITION(...) > 0 count exactly.
+  const rowsRes = (await db.execute(sql`
+    SELECT
+      b.id,
+      b.bill_number,
+      b.patient_id,
+      NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), '') AS patient_name,
+      p.mrn                  AS patient_mrn,
+      b.branch_id,
+      br.name                AS branch_name,
+      b.net_amount::text     AS net_amount,
+      b.cancelled_at::text   AS cancelled_at,
+      b.cancellation_reason,
+      ${totalCountSelect}
+    FROM patient_bills b
+    LEFT JOIN auth_branches br ON br.id = b.branch_id
+    LEFT JOIN patients p ON p.id = b.patient_id
+    WHERE b.org_id = ${opts.orgId}
+      AND b.is_cancelled = true
+      AND b.cancelled_at IS NOT NULL
+      AND b.cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
+      AND b.cancellation_reason IS NOT NULL
+      AND POSITION(${phraseLower} IN LOWER(b.cancellation_reason)) > 0
+      ${cursorClause}
+    ORDER BY b.cancelled_at DESC, b.id DESC
+    LIMIT ${fetchLimit}
+  `)) as unknown as {
+    rows: {
+      id: number;
+      bill_number: string | null;
+      patient_id: number | null;
+      patient_name: string | null;
+      patient_mrn: string | null;
+      branch_id: number | null;
+      branch_name: string | null;
+      net_amount: string | null;
+      cancelled_at: string | null;
+      cancellation_reason: string | null;
+      total_count: number | string | null;
+    }[];
+  };
+
+  const fetched = rowsRes.rows;
+  const hasMore = fetched.length > limit;
+  const pageRows = hasMore ? fetched.slice(0, limit) : fetched;
+
+  let totalCount: number | null;
+  if (cursor) {
+    totalCount = null;
+  } else {
+    totalCount =
+      fetched.length === 0 ? 0 : Number(fetched[0]!.total_count) || 0;
+  }
+
+  const rows: MatchedBillRow[] = pageRows.map((r) => ({
+    id: Number(r.id),
+    billNumber: r.bill_number,
+    patientId: r.patient_id == null ? null : Number(r.patient_id),
+    patientName: r.patient_name,
+    patientMrn: r.patient_mrn,
+    branchId: r.branch_id == null ? null : Number(r.branch_id),
+    branchName: r.branch_name,
+    netAmount: r.net_amount,
+    cancelledAt: r.cancelled_at,
+    cancellationReason: r.cancellation_reason,
+  }));
+
+  const last = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && last && last.cancelled_at
+      ? `${last.cancelled_at}|${Number(last.id)}`
+      : null;
+
+  return {
+    phrase,
     rows,
     totalCount,
     nextCursor,

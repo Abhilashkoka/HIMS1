@@ -108,6 +108,9 @@ interface MappingUsageResponse {
 interface MatchedBillRow {
   id: number;
   billNumber: string | null;
+  patientId: number | null;
+  patientName: string | null;
+  patientMrn: string | null;
   branchId: number | null;
   branchName: string | null;
   netAmount: string | null;
@@ -1733,9 +1736,27 @@ export default function CancellationMappings() {
                       )}
                     </div>
                   )}
-                  <p className="text-xs text-muted-foreground">
-                    Preview only — no mapping has been saved yet.
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      Preview only — no mapping has been saved yet.
+                    </p>
+                    {/* Task #884 — drill into the actual bills behind the
+                        count. Deep-linkable standalone route so the list
+                        view can be shared with a colleague. Opens in a new
+                        tab so the half-filled Add form stays put. */}
+                    <a
+                      href={`/admin/webhooks/cancellation-mappings/preview-matches?phrase=${encodeURIComponent(
+                        previewMatches.phrase,
+                      )}&days=${previewMatches.days}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-primary underline underline-offset-2 hover:text-primary/80 whitespace-nowrap"
+                      data-testid="link-view-matching-cancellations"
+                      title="Open the list of actual cancelled bills whose reason matches this phrase"
+                    >
+                      View matching cancellations →
+                    </a>
+                  </div>
                 </>
               )}
             </div>
@@ -2597,6 +2618,9 @@ export default function CancellationMappings() {
                       <th className="text-left font-medium px-3 py-2 whitespace-nowrap">
                         Cancelled
                       </th>
+                      <th className="text-left font-medium px-3 py-2 whitespace-nowrap">
+                        Patient
+                      </th>
                       <th className="text-left font-medium px-3 py-2">
                         Reason
                       </th>
@@ -2620,6 +2644,14 @@ export default function CancellationMappings() {
                       >
                         <td className="px-3 py-2 whitespace-nowrap text-xs text-muted-foreground">
                           {formatBillDate(b.cancelledAt)}
+                        </td>
+                        <td className="px-3 py-2 text-xs">
+                          {b.patientName ?? "—"}
+                          {b.patientMrn ? (
+                            <span className="block font-mono text-[11px] text-muted-foreground">
+                              {b.patientMrn}
+                            </span>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2">
                           <span className="break-words">
