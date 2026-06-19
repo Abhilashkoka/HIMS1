@@ -20,3 +20,4 @@
 - [Global body parser pre-empts route limit](global-json-parser-route-limit.md) — global express.json(1mb) in app.ts 413s big bodies before route-level parsers run; exempt the path at the global mount.
 - [Webhook replay fail-closed](webhook-replay-fail-closed.md) — replaying a stored webhook must re-run the SAME HMAC verify over persisted raw bytes/headers; fail closed for legacy/rotated rows, never trust stored payload.
 - [Payments integration-test scope FKs](payments-integration-test-scope-fks.md) — authed payments routes need auth_branches.org_id set (assertBranchInOrg 404s otherwise); logAuditTrail writes immutable audit_trail_tpa rows that FK-block branch/user teardown.
+- [Migration journal drift](migration-journal-drift.md) — migrator runs only journal-listed SQL; baseline 0000 lags schema TS; many patients/opd_visits cols live only on prod + raw SQL routes. Truth = route SQL, not 0000.
