@@ -440,11 +440,31 @@ export default function CancellationMappings() {
   const pendingScrollRowRef = useRef<number | null>(null);
   const [highlightedRow, setHighlightedRow] = useState<number | null>(null);
 
-  function startMapping(reason: string, bulkPreviewRowNumber?: number) {
+  // Task #991 — same scroll-back + visual-cue round-trip for the
+  // unmapped-reasons card. When "Map this" is clicked there we remember the
+  // reason so that the *mapping-creation success* handler (not an unrelated
+  // refetch) can scroll the admin back to the card and flash a cue showing
+  // the reason dropped off the list. Consuming this only inside
+  // `create.onSuccess` avoids races with focus/reconnect refetches.
+  const unmappedCardRef = useRef<HTMLDivElement | null>(null);
+  const pendingUnmappedReasonRef = useRef<string | null>(null);
+  const [unmappedCue, setUnmappedCue] = useState<{
+    reason: string;
+    removed: boolean;
+  } | null>(null);
+
+  function startMapping(
+    reason: string,
+    bulkPreviewRowNumber?: number,
+    fromUnmapped?: boolean,
+  ) {
     setPhrase(reason);
     setCategory("");
     if (bulkPreviewRowNumber != null) {
       pendingScrollRowRef.current = bulkPreviewRowNumber;
+    }
+    if (fromUnmapped) {
+      pendingUnmappedReasonRef.current = reason;
     }
     setTimeout(() => {
       categoryInputRef.current?.focus();
@@ -497,6 +517,12 @@ export default function CancellationMappings() {
     const timer = setTimeout(() => setHighlightedRow(null), 2000);
     return () => clearTimeout(timer);
   }, [highlightedRow]);
+
+  useEffect(() => {
+    if (unmappedCue == null) return;
+    const timer = setTimeout(() => setUnmappedCue(null), 4000);
+    return () => clearTimeout(timer);
+  }, [unmappedCue]);
 
   // "Preview matches" affordance on the Add mapping form: replays the
   // candidate phrase against the org's recent cancellation history so the
@@ -944,15 +970,24 @@ export default function CancellationMappings() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phrase, category }),
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       toast({ title: "Mapping added" });
       setPhrase("");
       setCategory("");
       setPreviewMatches(null);
-      // Invalidate the list AND the unmapped suggestions: the new mapping
-      // may now match one of the rows we were just suggesting, so the
-      // suggestions list should shrink accordingly.
-      qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
+      // Task #991 — if the admin reached the Add form via "Map this" on the
+      // unmapped-reasons card, remember the reason + the list size *before*
+      // we refetch, so we can scroll back and flash a cue afterwards. We
+      // consume the pending ref here (on mapping-creation success) rather
+      // than off a raw query refetch, so unrelated focus/reconnect refetches
+      // can't fire the cue at the wrong time.
+      const unmappedReason = pendingUnmappedReasonRef.current;
+      pendingUnmappedReasonRef.current = null;
+      const prevUnmappedCount =
+        qc.getQueryData<UnmappedResponse>([
+          "cancellation-mappings",
+          "unmapped",
+        ])?.rows.length ?? 0;
       // Task #865 — if the admin reached the Add form via "Map this"
       // on a bulk-preview row, the table is still on screen showing
       // the old `other` fallback. Re-run the same batch automatically
@@ -963,6 +998,26 @@ export default function CancellationMappings() {
         if (reasons.length > 0 && reasons.length <= BULK_PREVIEW_MAX_ROWS) {
           bulkPreview.mutate(reasons);
         }
+      }
+      // Invalidate the list AND the unmapped suggestions: the new mapping
+      // may now match one of the rows we were just suggesting, so the
+      // suggestions list should shrink accordingly. Awaiting lets us read
+      // the freshly-refetched unmapped count for the cue below.
+      await qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
+      if (unmappedReason != null) {
+        const newCount =
+          qc.getQueryData<UnmappedResponse>([
+            "cancellation-mappings",
+            "unmapped",
+          ])?.rows.length ?? 0;
+        const removed = newCount < prevUnmappedCount;
+        setUnmappedCue({ reason: unmappedReason, removed });
+        requestAnimationFrame(() => {
+          unmappedCardRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        });
       }
     },
     onError: (e: Error) =>
@@ -2149,7 +2204,7 @@ export default function CancellationMappings() {
         </CardContent>
       </Card>
 
-      <Card data-testid="card-unmapped-reasons">
+      <Card ref={unmappedCardRef} data-testid="card-unmapped-reasons">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Inbox className="h-5 w-5" /> Recent reasons still unmapped
@@ -2164,6 +2219,34 @@ export default function CancellationMappings() {
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
+          {unmappedCue && (
+            <div
+              key={`${unmappedCue.reason}-${unmappedCue.removed}`}
+              className={
+                "animate-row-flash m-4 mb-0 rounded-md border px-3 py-2 text-sm " +
+                (unmappedCue.removed
+                  ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                  : "border-amber-500/40 text-amber-700 dark:text-amber-500")
+              }
+              role="status"
+              aria-live="polite"
+              data-testid="unmapped-map-cue"
+            >
+              {unmappedCue.removed ? (
+                <>
+                  Mapped —{" "}
+                  <code className="font-mono">{unmappedCue.reason}</code> is no
+                  longer in the unmapped list.
+                </>
+              ) : (
+                <>
+                  Mapping added, but{" "}
+                  <code className="font-mono">{unmappedCue.reason}</code> is
+                  still unmapped — the new phrase didn’t catch it.
+                </>
+              )}
+            </div>
+          )}
           {unmappedQuery.isLoading ? (
             <p className="text-sm text-muted-foreground text-center py-8">
               Loading…
@@ -2270,7 +2353,7 @@ export default function CancellationMappings() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => startMapping(u.reason)}
+                          onClick={() => startMapping(u.reason, undefined, true)}
                           data-testid={`button-map-unmapped-${idx}`}
                         >
                           Map this
