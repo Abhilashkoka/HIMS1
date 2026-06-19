@@ -324,8 +324,11 @@ test("admin sees the stall-count alert card with seeded alerting state and can e
   expect(resp.status()).toBe(200);
 
   // ── 4. Assert the success toast ───────────────────────────────────
+  // `exact: true` scopes to the visible ToastDescription only; the sr-only
+  // aria-live announce mirror wraps the same text in a longer "Notification
+  // Saved…" string, so a non-exact match resolves to two elements.
   await expect(
-    page.getByText("Stall-count alert settings updated."),
+    page.getByText("Stall-count alert settings updated.", { exact: true }),
   ).toBeVisible({ timeout: 10_000 });
 
   // ── 5. Assert the DB was updated ──────────────────────────────────
@@ -406,4 +409,113 @@ test("admin sees the stall-count alert card in the healthy state with 'Never' ti
   );
   await expect(lastRecovery).toBeVisible();
   await expect(lastRecovery).toContainText("Never");
+});
+
+test("the stall-count alert card rejects out-of-range threshold and window values with a destructive toast and never sends a PATCH", async ({
+  page,
+}) => {
+  await login(page, { username: USERNAME, password: PASSWORD });
+
+  const alertSettingsResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/admin/webhook-purger-alert-settings") &&
+      !r.url().includes("/stall-count") &&
+      r.request().method() === "GET",
+    { timeout: 20_000 },
+  );
+
+  await page.goto("/admin");
+
+  await page.getByRole("button", { name: /Purger Digest/i }).click();
+
+  await alertSettingsResp;
+
+  const card = page.getByTestId("card-purger-stall-count-alert");
+  await expect(card).toBeVisible({ timeout: 15_000 });
+
+  const thresholdInput = card.getByTestId("input-purger-stall-count-threshold");
+  const windowInput = card.getByTestId(
+    "input-purger-stall-count-window-hours",
+  );
+  const saveBtn = card.getByTestId("button-save-purger-stall-count");
+
+  // The validation path must short-circuit before any network call — record
+  // every PATCH to the stall-count endpoint so we can assert none was sent.
+  let patchCount = 0;
+  page.on("request", (req) => {
+    if (
+      req.url().includes("/admin/webhook-purger-alert-settings/stall-count") &&
+      req.method() === "PATCH"
+    ) {
+      patchCount++;
+    }
+  });
+
+  // Capture the seeded, valid values so we can isolate one invalid field at a
+  // time (handleSave validates threshold before windowHours).
+  const validThreshold = await thresholdInput.inputValue();
+  const validWindow = await windowInput.inputValue();
+
+  // `exact: true` scopes to the visible ToastDescription only; the sr-only
+  // aria-live announce mirror wraps the same text in a longer "Notification
+  // Error…" string, so a non-exact match resolves to two elements.
+  const thresholdError = page.getByText(
+    "Threshold must be an integer between 1 and 1000.",
+    { exact: true },
+  );
+  const windowError = page.getByText(
+    "Window must be an integer between 1 and 168 hours.",
+    { exact: true },
+  );
+
+  const dismissToast = async () => {
+    const close = page.locator("[toast-close]");
+    if (await close.count()) {
+      await close.first().click({ force: true });
+    }
+  };
+
+  // ── 1. Threshold below the allowed range (0) ──────────────────────
+  await windowInput.fill(validWindow);
+  await thresholdInput.fill("0");
+  await expect(saveBtn).toBeEnabled();
+  await saveBtn.click();
+  await expect(thresholdError).toBeVisible({ timeout: 10_000 });
+  await dismissToast();
+
+  // ── 2. Window below the allowed range (0) ─────────────────────────
+  await thresholdInput.fill(validThreshold);
+  await windowInput.fill("0");
+  await saveBtn.click();
+  await expect(windowError).toBeVisible({ timeout: 10_000 });
+  await dismissToast();
+
+  // ── 3. Threshold above the allowed range (1001) ───────────────────
+  await windowInput.fill(validWindow);
+  await thresholdInput.fill("1001");
+  await saveBtn.click();
+  await expect(thresholdError).toBeVisible({ timeout: 10_000 });
+  await dismissToast();
+
+  // ── 4. Window above the allowed range (169) ───────────────────────
+  await thresholdInput.fill(validThreshold);
+  await windowInput.fill("169");
+  await saveBtn.click();
+  await expect(windowError).toBeVisible({ timeout: 10_000 });
+  await dismissToast();
+
+  // ── 5. No PATCH should ever have left the page ────────────────────
+  await page.waitForTimeout(500);
+  expect(patchCount).toBe(0);
+
+  // ── 6. The DB still holds the seeded values (nothing was persisted) ─
+  const [unchanged] = await q<{
+    stall_count_threshold: number | string;
+    stall_count_window_hours: number | string;
+  }>(
+    `SELECT stall_count_threshold, stall_count_window_hours
+       FROM webhook_purger_digest_settings WHERE id = 1`,
+  );
+  expect(Number(unchanged.stall_count_threshold)).toBe(Number(validThreshold));
+  expect(Number(unchanged.stall_count_window_hours)).toBe(Number(validWindow));
 });
