@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   useQuery,
   useMutation,
@@ -459,6 +466,7 @@ export default function CancellationMappings() {
     setEditId(mappingId);
     setEditPhrase(target.phrase);
     setEditCategory(target.category);
+    setEditPreview(null);
     requestAnimationFrame(() => {
       const el = document.querySelector(
         `[data-testid="row-mapping-${mappingId}"]`,
@@ -524,6 +532,65 @@ export default function CancellationMappings() {
     onSuccess: (r) => setPreviewMatches(r),
     onError: (e: Error) => {
       setPreviewMatches(null);
+      toast({
+        title: "Could not preview matches",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #885 — per-row "before vs after" preview when editing an
+  // existing mapping's phrase. Tightening a phrase (e.g. "walked out" →
+  // "PT walked out") can silently strip the category off dozens of past
+  // cancellations, so we replay BOTH the *currently saved* phrase and
+  // the *in-progress edited* phrase against recent cancellation history
+  // and show the two counts side-by-side before the admin commits the
+  // save. Read-only: this never writes the edit. Reuses the exact same
+  // /preview-matches endpoint and wording as the Add-mapping preview so
+  // the UX stays consistent. Keyed to the mapping id + both previewed
+  // phrases so the result is hidden the moment the admin keeps typing
+  // (the count would otherwise drift from what the input shows).
+  interface EditPreviewComparison {
+    mappingId: number;
+    currentPhrase: string;
+    nextPhrase: string;
+    current: PreviewMatchesResult;
+    next: PreviewMatchesResult;
+  }
+  const [editPreview, setEditPreview] = useState<EditPreviewComparison | null>(
+    null,
+  );
+  const editPreviewMutation = useMutation({
+    mutationFn: async (vars: {
+      mappingId: number;
+      currentPhrase: string;
+      nextPhrase: string;
+    }) => {
+      const run = (p: string) =>
+        jsonFetch<PreviewMatchesResult>(
+          "/public-api/cancellation-mappings/preview-matches",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phrase: p }),
+          },
+        );
+      const [current, next] = await Promise.all([
+        run(vars.currentPhrase),
+        run(vars.nextPhrase),
+      ]);
+      return {
+        mappingId: vars.mappingId,
+        currentPhrase: vars.currentPhrase,
+        nextPhrase: vars.nextPhrase,
+        current,
+        next,
+      };
+    },
+    onSuccess: (r) => setEditPreview(r),
+    onError: (e: Error) => {
+      setEditPreview(null);
       toast({
         title: "Could not preview matches",
         description: e.message,
@@ -912,6 +979,7 @@ export default function CancellationMappings() {
     onSuccess: () => {
       toast({ title: "Mapping updated" });
       setEditId(null);
+      setEditPreview(null);
       qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
     },
     onError: (e: Error) =>
@@ -2380,9 +2448,20 @@ export default function CancellationMappings() {
                     const usage = usageById.get(m.id);
                     const usageCount = usage?.count ?? 0;
                     const usageLoading = usageQuery.isLoading;
+                    // Task #885 — only show the before/after preview for
+                    // the row currently being edited, and only while the
+                    // previewed phrases still match what's on screen (the
+                    // saved phrase + the trimmed edit input). Keeps the
+                    // counts honest if the admin keeps typing.
+                    const showEditPreview =
+                      editing &&
+                      editPreview != null &&
+                      editPreview.mappingId === m.id &&
+                      editPreview.currentPhrase === m.phrase &&
+                      editPreview.nextPhrase === editPhrase.trim();
                     return (
+                      <Fragment key={m.id}>
                       <tr
-                        key={m.id}
                         className="border-t"
                         data-testid={`row-mapping-${m.id}`}
                       >
@@ -2390,7 +2469,13 @@ export default function CancellationMappings() {
                           {editing ? (
                             <Input
                               value={editPhrase}
-                              onChange={(e) => setEditPhrase(e.target.value)}
+                              onChange={(e) => {
+                                setEditPhrase(e.target.value);
+                                // Hide a stale before/after preview as
+                                // soon as the phrase changes so the
+                                // counts never disagree with the input.
+                                if (editPreview) setEditPreview(null);
+                              }}
                               data-testid={`input-edit-phrase-${m.id}`}
                             />
                           ) : (
@@ -2480,7 +2565,29 @@ export default function CancellationMappings() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => setEditId(null)}
+                                onClick={() =>
+                                  editPreviewMutation.mutate({
+                                    mappingId: m.id,
+                                    currentPhrase: m.phrase,
+                                    nextPhrase: editPhrase.trim(),
+                                  })
+                                }
+                                disabled={
+                                  editPreviewMutation.isPending ||
+                                  !editPhrase.trim()
+                                }
+                                title="Preview how many recent cancellations the new phrase would catch vs. the current one — without saving"
+                                data-testid={`button-preview-edit-${m.id}`}
+                              >
+                                <Lightbulb className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setEditId(null);
+                                  setEditPreview(null);
+                                }}
                                 data-testid={`button-cancel-mapping-${m.id}`}
                               >
                                 <X className="h-4 w-4" />
@@ -2495,6 +2602,7 @@ export default function CancellationMappings() {
                                   setEditId(m.id);
                                   setEditPhrase(m.phrase);
                                   setEditCategory(m.category);
+                                  setEditPreview(null);
                                 }}
                                 data-testid={`button-edit-mapping-${m.id}`}
                               >
@@ -2521,6 +2629,140 @@ export default function CancellationMappings() {
                           )}
                         </td>
                       </tr>
+                      {showEditPreview && (
+                        <tr
+                          className="border-t bg-muted/20"
+                          data-testid={`edit-preview-row-${m.id}`}
+                        >
+                          <td colSpan={5} className="px-4 py-3">
+                            <div
+                              className="rounded-md border bg-background p-3 text-sm space-y-2"
+                              data-testid={`edit-preview-result-${m.id}`}
+                            >
+                              <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                                Before vs. after — recent cancellations
+                                matched (last {editPreview!.next.days} days)
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2">
+                                    <Badge variant="secondary">Current</Badge>
+                                    <span
+                                      className="font-mono text-xs bg-muted px-1 py-0.5 rounded break-words"
+                                      data-testid={`edit-preview-current-phrase-${m.id}`}
+                                    >
+                                      {editPreview!.currentPhrase}
+                                    </span>
+                                  </div>
+                                  <p className="text-muted-foreground">
+                                    <span
+                                      className="font-semibold text-foreground"
+                                      data-testid={`edit-preview-current-count-${m.id}`}
+                                    >
+                                      {editPreview!.current.matchCount}
+                                    </span>{" "}
+                                    cancellation
+                                    {editPreview!.current.matchCount === 1
+                                      ? ""
+                                      : "s"}{" "}
+                                    across{" "}
+                                    {editPreview!.current.distinctReasonCount}{" "}
+                                    distinct reason
+                                    {editPreview!.current
+                                      .distinctReasonCount === 1
+                                      ? ""
+                                      : "s"}
+                                    .
+                                  </p>
+                                </div>
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2">
+                                    <Badge variant="default">
+                                      After save
+                                    </Badge>
+                                    <span
+                                      className="font-mono text-xs bg-muted px-1 py-0.5 rounded break-words"
+                                      data-testid={`edit-preview-next-phrase-${m.id}`}
+                                    >
+                                      {editPreview!.nextPhrase}
+                                    </span>
+                                  </div>
+                                  <p className="text-muted-foreground">
+                                    <span
+                                      className="font-semibold text-foreground"
+                                      data-testid={`edit-preview-next-count-${m.id}`}
+                                    >
+                                      {editPreview!.next.matchCount}
+                                    </span>{" "}
+                                    cancellation
+                                    {editPreview!.next.matchCount === 1
+                                      ? ""
+                                      : "s"}{" "}
+                                    across{" "}
+                                    {editPreview!.next.distinctReasonCount}{" "}
+                                    distinct reason
+                                    {editPreview!.next.distinctReasonCount ===
+                                    1
+                                      ? ""
+                                      : "s"}
+                                    .
+                                  </p>
+                                </div>
+                              </div>
+                              {(() => {
+                                const delta =
+                                  editPreview!.next.matchCount -
+                                  editPreview!.current.matchCount;
+                                if (delta === 0) {
+                                  return (
+                                    <p
+                                      className="text-xs text-muted-foreground"
+                                      data-testid={`edit-preview-delta-${m.id}`}
+                                    >
+                                      No change — the new phrase matches the
+                                      same number of recent cancellations.
+                                    </p>
+                                  );
+                                }
+                                const lost = delta < 0;
+                                return (
+                                  <p
+                                    className={`text-xs ${lost ? "text-destructive" : "text-foreground"}`}
+                                    data-testid={`edit-preview-delta-${m.id}`}
+                                  >
+                                    {lost ? (
+                                      <>
+                                        Tightening this phrase would{" "}
+                                        <span className="font-semibold">
+                                          drop {Math.abs(delta)} recent
+                                          cancellation
+                                          {Math.abs(delta) === 1 ? "" : "s"}
+                                        </span>{" "}
+                                        from this category.
+                                      </>
+                                    ) : (
+                                      <>
+                                        The new phrase would{" "}
+                                        <span className="font-semibold">
+                                          catch {delta} more recent
+                                          cancellation
+                                          {delta === 1 ? "" : "s"}
+                                        </span>{" "}
+                                        for this category.
+                                      </>
+                                    )}
+                                  </p>
+                                );
+                              })()}
+                              <p className="text-xs text-muted-foreground">
+                                Preview only — your edit has not been saved
+                                yet.
+                              </p>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
