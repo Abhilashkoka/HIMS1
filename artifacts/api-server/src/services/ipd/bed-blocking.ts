@@ -8,6 +8,74 @@ import {
   paymentReceiptsTable,
 } from "@workspace/db";
 import { emitAdvanceDepositReceived } from "../public-api/domain-events";
+import emitter from "../../realtime/realtimeEmitter";
+
+/**
+ * Internal realtime channel raised when a bed flips to "reserved" because
+ * a payment confirmed the advance. The Socket.IO server listens for this
+ * and pushes a `bed_blocked` event to staff in the relevant `branch_<id>`
+ * room so the IPD bed board reacts immediately instead of waiting for the
+ * next manual refresh (task-1014).
+ */
+export const BED_BLOCKED_ON_PAYMENT_CHANNEL = "bed_blocked_on_payment";
+
+export interface BedBlockedRealtimePayload {
+  bedBlockingRequestId: number;
+  bedId: number | null;
+  patientId: number | null;
+  branchId: number | null;
+  bedNumber: string | null;
+  wardName: string | null;
+  patientName: string | null;
+}
+
+/**
+ * Best-effort realtime fan-out of a freshly reserved bed. Enriches the
+ * event with human-readable bed/ward/patient labels (one extra read) so
+ * the staff toast is meaningful, then emits on the in-process realtime
+ * emitter. Never throws — a notification failure must not roll back or
+ * obscure a captured payment.
+ */
+async function notifyBedBlocked(opts: {
+  bedBlockingRequestId: number;
+  bedId: number;
+  patientId: number | null;
+  branchId: number | null;
+}): Promise<void> {
+  try {
+    const detail = await db.execute(sql`
+      SELECT
+        b.bed_number AS bed_number,
+        w.name AS ward_name,
+        TRIM(CONCAT(p.first_name, ' ', p.last_name)) AS patient_name
+      FROM beds b
+      LEFT JOIN wards w ON w.id = b.ward_id
+      LEFT JOIN patients p ON p.id = ${opts.patientId ?? null}
+      WHERE b.id = ${opts.bedId}
+      LIMIT 1
+    `);
+    const row = (detail.rows[0] ?? {}) as {
+      bed_number?: string | null;
+      ward_name?: string | null;
+      patient_name?: string | null;
+    };
+    const payload: BedBlockedRealtimePayload = {
+      bedBlockingRequestId: opts.bedBlockingRequestId,
+      bedId: opts.bedId,
+      patientId: opts.patientId,
+      branchId: opts.branchId,
+      bedNumber: row.bed_number ?? null,
+      wardName: row.ward_name ?? null,
+      patientName: row.patient_name || null,
+    };
+    emitter.emitChange(BED_BLOCKED_ON_PAYMENT_CHANNEL, payload);
+  } catch (e) {
+    console.error(
+      "[bed-blocking] realtime notify failed:",
+      (e as Error).message,
+    );
+  }
+}
 
 interface SequenceRow {
   seq: string;
@@ -82,6 +150,14 @@ export interface BlockBedOnPaymentInput {
   branchId?: number | null;
   cashierId?: number | null;
   patientId?: number | null;
+  /**
+   * When true, emit a realtime `bed_blocked` event to staff on the
+   * relevant branch once the bed is reserved. Set by the gateway webhook
+   * path (no staff is at the desk), so nursing/front-desk see the bed
+   * flip live. The synchronous staff-collected path leaves this off — the
+   * acting staff member already gets the result inline (task-1014).
+   */
+  notifyStaffRealtime?: boolean;
 }
 
 export interface BlockBedOnPaymentResult {
@@ -227,6 +303,15 @@ export async function blockBedOnPayment(
     branchId: input.branchId ?? null,
     depositBalanceAfter: null,
   });
+
+  if (input.notifyStaffRealtime) {
+    await notifyBedBlocked({
+      bedBlockingRequestId: input.bedBlockingRequestId,
+      bedId: request.bedId,
+      patientId: request.patientId,
+      branchId: input.branchId ?? null,
+    });
+  }
 
   return {
     deposit: { ...deposit, receiptId: receipt.id },

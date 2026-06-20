@@ -134,6 +134,7 @@ describe("ipd_advance linked-entity hook", () => {
       branchId: 2,
       cashierId: 3,
       patientId: 5,
+      notifyStaffRealtime: true,
     });
   });
 

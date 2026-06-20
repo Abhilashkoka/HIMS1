@@ -158,6 +158,19 @@ export const initSocketServer = (httpServer: HttpServer) => {
     broadcastToSubscribers("opd_waiting_queue");
   });
 
+  // task-1014: when a bed flips to "reserved" because an online advance
+  // was confirmed by the gateway webhook, push a `bed_blocked` event to
+  // staff in the relevant branch room so the IPD bed board reacts live.
+  // Scoped to `branch_<id>` (branch ids are globally unique, so this is
+  // tenant-safe); events without a branch are dropped rather than
+  // broadcast org-wide.
+  emitter.on("bed_blocked_on_payment", (payload: any) => {
+    if (!io) return;
+    const branchId = payload?.branchId;
+    if (branchId == null || !Number.isFinite(Number(branchId))) return;
+    io.to(`branch_${Number(branchId)}`).emit("bed_blocked", payload);
+  });
+
   // Task #959: VC live-room signalling is mounted as a NAMESPACE on
   // the dashboards Engine.IO server. Clients connect to namespace
   // `/api/vc/ws` over the existing dashboards path.

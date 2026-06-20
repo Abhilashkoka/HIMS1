@@ -29,6 +29,7 @@ import {
   PatientGatewayCheckout,
   type CheckoutPhase,
 } from "@/components/PatientGatewayCheckout";
+import { useBedBlockedNotifications } from "@/hooks/useBedBlockedNotifications";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -153,10 +154,30 @@ function BedBlockingTab() {
   const [payForm, setPayForm] = useState({ amount: "", paymentMode: "cash", paymentReference: "" });
   const [inlineIntent, setInlineIntent] = useState<CreateIntentResponse | null>(null);
   const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
 
   const { data: requests, isLoading } = useQuery({
     queryKey: ["bed-blocking"],
     queryFn: () => apiFetch("/ipd/bed-blocking"),
+  });
+
+  // Realtime push (task-1014): when an online advance is confirmed by the
+  // gateway webhook, the bed flips to "reserved" server-side with no staff
+  // at the desk. Refresh the board, surface a toast, and briefly highlight
+  // the newly reserved row so nursing/front-desk can prepare the bed.
+  useBedBlockedNotifications((event) => {
+    queryClient.invalidateQueries({ queryKey: ["bed-blocking"] });
+    const bedLabel = [event.bedNumber, event.wardName].filter(Boolean).join(" · ");
+    toast({
+      title: "Bed reserved (online payment)",
+      description: `${event.patientName || "A patient"}${bedLabel ? ` — ${bedLabel}` : ""}`,
+    });
+    setHighlightedId(event.bedBlockingRequestId);
+    window.setTimeout(() => {
+      setHighlightedId((current) =>
+        current === event.bedBlockingRequestId ? null : current,
+      );
+    }, 6000);
   });
 
   const createMutation = useMutation({
@@ -251,7 +272,15 @@ function BedBlockingTab() {
             </TableHeader>
             <TableBody>
               {(requests as BedBlockingRequest[]).map((r) => (
-                <TableRow key={r.id}>
+                <TableRow
+                  key={r.id}
+                  data-testid={`bed-blocking-row-${r.id}`}
+                  className={
+                    r.id === highlightedId
+                      ? "bg-blue-50 animate-pulse transition-colors"
+                      : "transition-colors"
+                  }
+                >
                   <TableCell className="font-medium">{r.patient_name}<br /><span className="text-xs text-muted-foreground">{r.patient_mrn}</span></TableCell>
                   <TableCell>{r.bed_number}<br /><span className="text-xs text-muted-foreground">{r.ward_name}</span></TableCell>
                   <TableCell className="capitalize">{r.admission_type}</TableCell>

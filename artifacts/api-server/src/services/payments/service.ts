@@ -854,6 +854,9 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
           branchId: intent.branchId,
           cashierId: intent.createdBy,
           patientId: intent.patientId,
+          // Online/webhook capture: no staff is at the desk, so push a
+          // realtime `bed_blocked` event to the ward/branch (task-1014).
+          notifyStaffRealtime: true,
         });
       } catch (e) {
         // eslint-disable-next-line no-console
