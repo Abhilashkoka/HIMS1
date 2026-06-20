@@ -11,7 +11,7 @@ import {
 } from "./public-api/webhooks";
 import { getSharedViewEventsPurgeHistory } from "./public-api/saved-views";
 import {
-  buildWebhooksPageUrl,
+  buildAdminPurgerDigestUrl,
   getPurgerDigestRecipients,
 } from "./webhook-purger-digest";
 import {
@@ -3059,7 +3059,7 @@ export async function tickPurgerAlerts(
     };
   }
 
-  const link = buildWebhooksPageUrl();
+  const link = buildAdminPurgerDigestUrl();
   let alertsSent = 0;
   let recoveriesSent = 0;
   let alertWebhooksSent = 0;
@@ -3254,7 +3254,7 @@ export async function runPurgerAlertTest(
     lastTickAt: now.toISOString(),
     consecutiveFailureCount: settings.consecutiveFailures,
   };
-  const link = buildWebhooksPageUrl();
+  const link = buildAdminPurgerDigestUrl();
 
   let emailSent = 0;
   if (emailReady) {
@@ -3347,7 +3347,7 @@ export async function runPurgerAlertTestForUrl(
     lastTickAt: now.toISOString(),
     consecutiveFailureCount: settings.consecutiveFailures,
   };
-  const link = buildWebhooksPageUrl();
+  const link = buildAdminPurgerDigestUrl();
   const payload: PurgerAlertWebhookPayload = {
     ...buildAlertPayload(fakeEval, link, now),
     test: true,

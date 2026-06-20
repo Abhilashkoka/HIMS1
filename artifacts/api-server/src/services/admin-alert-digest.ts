@@ -11,6 +11,7 @@ import {
   isValidTimezone,
   type DigestFrequency as _DigestFrequency,
 } from "./admin-alert-digest-schedule";
+import { buildAdminTabUrl } from "./webhook-purger-digest";
 
 export type DigestFrequency = _DigestFrequency;
 export const computeDigestDueState = _computeDigestDueState;
@@ -1063,12 +1064,13 @@ function renderDigest(alerts: AdminAlertRow[]): {
     const since = new Date(a.firstRaisedAt).toISOString().slice(0, 19).replace("T", " ");
     return `- [${sev}] ${a.title} (since ${since} UTC)`;
   });
+  const link = buildAdminTabUrl("alert-digest");
   const text = [
     `The following admin alerts are currently active in HIMS:`,
     ``,
     ...lines,
     ``,
-    `Sign in to the admin notification center to review and resolve them.`,
+    `Review and resolve them on the Alert Digest tab: ${link}`,
   ].join("\n");
   const items = alerts
     .map(a => {
@@ -1083,7 +1085,7 @@ function renderDigest(alerts: AdminAlertRow[]): {
   const html = `<div style="font-family:system-ui,sans-serif;color:#111">
     <p>The following admin alerts are currently active in HIMS:</p>
     <ul style="padding-left:18px">${items}</ul>
-    <p style="color:#6B7280;font-size:12px">Sign in to the admin notification center to review and resolve them.</p>
+    <p style="color:#6B7280;font-size:12px">Review and resolve them on the <a href="${escapeHtml(link)}" style="color:#2563EB">Alert Digest tab</a>.</p>
   </div>`;
   return { subject, text, html };
 }

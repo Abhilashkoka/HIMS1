@@ -514,17 +514,36 @@ export function buildWebhooksPageUrl(): string {
   return "/admin/webhooks";
 }
 
-export function buildAdminPurgerDigestUrl(): string {
+/**
+ * Build a deep link to a specific tab on the Administration page
+ * (`/admin?tab=<tab>`). Used by the alert/digest emails so an admin can
+ * click straight through to the relevant admin tab (e.g. `alert-digest`,
+ * `purger-digest`) instead of landing on a generic page and hunting for
+ * it. The `tab` values must match the `TAB_VALUES` registered in the
+ * frontend `Administration` page; `getTabFromUrl` falls back to the
+ * Organisation tab for any unknown value, so a typo degrades gracefully.
+ *
+ * Base-URL resolution mirrors `buildWebhooksPageUrl`: `PUBLIC_BASE_URL`
+ * for production, then the Replit workspace dev domain, then a bare path
+ * fallback (which most mail clients will not render as a clickable link,
+ * hence the operator should set one of the env vars in production).
+ */
+export function buildAdminTabUrl(tab: string): string {
   const base =
     process.env["PUBLIC_BASE_URL"] ||
     (process.env["REPLIT_DEV_DOMAIN"]
       ? `https://${process.env["REPLIT_DEV_DOMAIN"]}`
       : null);
+  const path = `/admin?tab=${tab}`;
   if (base) {
     const trimmed = base.replace(/\/+$/, "");
-    return `${trimmed}/admin?tab=purger-digest`;
+    return `${trimmed}${path}`;
   }
-  return "/admin?tab=purger-digest";
+  return path;
+}
+
+export function buildAdminPurgerDigestUrl(): string {
+  return buildAdminTabUrl("purger-digest");
 }
 
 export interface PurgerDigestRender {
