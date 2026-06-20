@@ -13,7 +13,7 @@ interface SequenceRow {
   seq: string;
 }
 
-async function generateDepositNumber(branchId?: number): Promise<string> {
+export async function generateDepositNumber(branchId?: number): Promise<string> {
   const year = new Date().getFullYear();
   const branch = branchId ? `B${branchId}` : "HQ";
   await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS ipd_advance_deposit_seq`);
@@ -26,7 +26,7 @@ async function generateDepositNumber(branchId?: number): Promise<string> {
   return `ADV/${year}/${branch}/${seq}`;
 }
 
-async function generateReceiptNumber(branchId?: number): Promise<string> {
+export async function generateReceiptNumber(branchId?: number): Promise<string> {
   const year = new Date().getFullYear();
   const branch = branchId ? `B${branchId}` : "HQ";
   await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS payment_receipt_seq`);
@@ -37,6 +37,40 @@ async function generateReceiptNumber(branchId?: number): Promise<string> {
     (result.rows[0] as unknown as SequenceRow).seq,
   ).padStart(4, "0");
   return `RCP/${year}/${branch}/${seq}`;
+}
+
+export interface CreateAdvanceReceiptParams {
+  patientId: number;
+  amount: number;
+  paymentMode: string;
+  paymentReference?: string | null;
+  depositId: number;
+  branchId?: number;
+  cashierId?: number | null;
+  notes?: string | null;
+}
+
+export async function createAdvanceReceipt(
+  params: CreateAdvanceReceiptParams,
+): Promise<{ receiptId: number; receiptNumber: string }> {
+  const receiptNumber = await generateReceiptNumber(params.branchId);
+  const [receipt] = await db
+    .insert(paymentReceiptsTable)
+    .values({
+      receiptNumber,
+      billId: null,
+      patientId: params.patientId,
+      paymentMode: params.paymentMode,
+      amount: String(params.amount),
+      paymentReference: params.paymentReference || null,
+      isAdvancePayment: true,
+      advanceDepositId: params.depositId,
+      cashierId: params.cashierId || null,
+      branchId: params.branchId || null,
+      notes: params.notes || `Advance deposit receipt`,
+    })
+    .returning();
+  return { receiptId: receipt.id, receiptNumber };
 }
 
 export interface BlockBedOnPaymentInput {

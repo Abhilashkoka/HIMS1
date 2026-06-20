@@ -12,11 +12,11 @@ import {
   ipdAdmissionsTable,
   bedsTable,
   ipdUtilizationAlertsTable,
-  paymentReceiptsTable,
 } from "@workspace/db";
 import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
 import { emitAdvanceDepositReceived, emitAdvanceDepositApplied, emitAdvanceDepositRefunded } from "../services/public-api/domain-events";
+import { generateDepositNumber, createAdvanceReceipt } from "../services/ipd/bed-blocking";
 
 const router: IRouter = Router();
 
@@ -40,7 +40,6 @@ const UTILIZATION_WARNING_THRESHOLD = 80;
 const UTILIZATION_CRITICAL_THRESHOLD = 100;
 const BED_BLOCKING_TIMEOUT_HOURS = 4;
 
-interface SequenceRow { seq: string }
 interface BalanceRow { balance: string }
 interface TotalRow { total: string }
 interface CountRow { count: string }
@@ -56,24 +55,6 @@ interface DashboardRow {
   running_bill_total: string; deposit_balance: string; total_deposited: string;
 }
 interface TableExistsRow { table_exists: boolean }
-
-async function generateDepositNumber(branchId?: number): Promise<string> {
-  const year = new Date().getFullYear();
-  const branch = branchId ? `B${branchId}` : "HQ";
-  await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS ipd_advance_deposit_seq`);
-  const result = await db.execute(sql`SELECT nextval('ipd_advance_deposit_seq') as seq`);
-  const seq = String((result.rows[0] as unknown as SequenceRow).seq).padStart(4, "0");
-  return `ADV/${year}/${branch}/${seq}`;
-}
-
-async function generateReceiptNumber(branchId?: number): Promise<string> {
-  const year = new Date().getFullYear();
-  const branch = branchId ? `B${branchId}` : "HQ";
-  await db.execute(sql`CREATE SEQUENCE IF NOT EXISTS payment_receipt_seq`);
-  const result = await db.execute(sql`SELECT nextval('payment_receipt_seq') as seq`);
-  const seq = String((result.rows[0] as unknown as SequenceRow).seq).padStart(4, "0");
-  return `RCP/${year}/${branch}/${seq}`;
-}
 
 async function getDepositBalance(admissionId: number): Promise<number> {
   const result = await db.execute(sql`
@@ -102,33 +83,6 @@ async function getRunningBillTotal(admissionId: number): Promise<number> {
     WHERE admission_id = ${admissionId} AND is_final_billed = false
   `);
   return Number((result.rows[0] as unknown as TotalRow).total) || 0;
-}
-
-async function createAdvanceReceipt(params: {
-  patientId: number;
-  amount: number;
-  paymentMode: string;
-  paymentReference?: string | null;
-  depositId: number;
-  branchId?: number;
-  cashierId?: number | null;
-  notes?: string | null;
-}): Promise<{ receiptId: number; receiptNumber: string }> {
-  const receiptNumber = await generateReceiptNumber(params.branchId);
-  const [receipt] = await db.insert(paymentReceiptsTable).values({
-    receiptNumber,
-    billId: null,
-    patientId: params.patientId,
-    paymentMode: params.paymentMode,
-    amount: String(params.amount),
-    paymentReference: params.paymentReference || null,
-    isAdvancePayment: true,
-    advanceDepositId: params.depositId,
-    cashierId: params.cashierId || null,
-    branchId: params.branchId || null,
-    notes: params.notes || `Advance deposit receipt`,
-  }).returning();
-  return { receiptId: receipt.id, receiptNumber };
 }
 
 async function expireOverdueBlockingRequests(): Promise<void> {
