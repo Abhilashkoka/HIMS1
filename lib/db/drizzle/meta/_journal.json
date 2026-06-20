@@ -113,6 +113,13 @@
       "when": 1782345609000,
       "tag": "0016_patients_opd_visits_drift",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1782345610000,
+      "tag": "0017_payment_notifications_log",
+      "breakpoints": true
     }
   ]
 }

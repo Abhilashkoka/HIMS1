@@ -1,10 +1,45 @@
 import { eq } from "drizzle-orm";
-import { db, patientsTable } from "@workspace/db";
+import { db, patientsTable, paymentNotificationsLogTable } from "@workspace/db";
 import { sendMail, isEmailConfigured } from "../email";
 import { getSmsProvider } from "../vc/sms-provider";
 import { getWhatsAppProvider } from "../vc/notifications-dispatcher";
 import { logger } from "../../lib/logger";
 import type { PaymentIntent } from "@workspace/db";
+
+/**
+ * Append one row to `payment_notifications_log` per channel attempt so admins
+ * can audit, from the UI, what was sent / to whom / when / whether it
+ * succeeded — without reading server logs. Best-effort: a logging failure must
+ * never break (or roll back) the notification flow it records.
+ */
+async function logNotificationAttempt(args: {
+  intent: PaymentIntent;
+  patientId: number;
+  channel: "sms" | "whatsapp" | "email";
+  outcome: "succeeded" | "failed";
+  status: "sent" | "failed";
+  recipient: string | null;
+  errorMessage?: string | null;
+}): Promise<void> {
+  try {
+    await db.insert(paymentNotificationsLogTable).values({
+      orgId: args.intent.orgId ?? 1,
+      branchId: args.intent.branchId ?? null,
+      intentId: args.intent.id,
+      patientId: args.patientId,
+      channel: args.channel,
+      outcome: args.outcome,
+      status: args.status,
+      recipient: args.recipient ? args.recipient.slice(0, 200) : null,
+      errorMessage: args.errorMessage ? args.errorMessage.slice(0, 2000) : null,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, intentId: args.intent.id, channel: args.channel },
+      "[PaymentNotification] failed to persist notification log row",
+    );
+  }
+}
 
 function resolvePublicOrigin(): string {
   const explicit = process.env.PUBLIC_BASE_URL?.trim();
@@ -189,17 +224,31 @@ export async function notifyPatientOfReconciledPayment(
           { intentId: intent.id, patientId: patient.id, channel: "sms" },
           "[PaymentNotification] SMS sent",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "sms", outcome,
+          status: "sent", recipient: patient.phone,
+        });
       } else {
         logger.warn(
           { intentId: intent.id, patientId: patient.id, error: r.error },
           "[PaymentNotification] SMS provider rejected",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "sms", outcome,
+          status: "failed", recipient: patient.phone,
+          errorMessage: r.error ?? "SMS provider rejected",
+        });
       }
     } catch (err) {
       logger.warn(
         { err, intentId: intent.id, patientId: patient.id },
         "[PaymentNotification] SMS send threw",
       );
+      await logNotificationAttempt({
+        intent, patientId: patient.id, channel: "sms", outcome,
+        status: "failed", recipient: patient.phone,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -215,17 +264,31 @@ export async function notifyPatientOfReconciledPayment(
           { intentId: intent.id, patientId: patient.id, channel: "whatsapp" },
           "[PaymentNotification] WhatsApp sent",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "whatsapp", outcome,
+          status: "sent", recipient: patient.phone,
+        });
       } else {
         logger.warn(
           { intentId: intent.id, patientId: patient.id, error: r.error },
           "[PaymentNotification] WhatsApp provider rejected",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "whatsapp", outcome,
+          status: "failed", recipient: patient.phone,
+          errorMessage: r.error ?? "WhatsApp provider rejected",
+        });
       }
     } catch (err) {
       logger.warn(
         { err, intentId: intent.id, patientId: patient.id },
         "[PaymentNotification] WhatsApp send threw",
       );
+      await logNotificationAttempt({
+        intent, patientId: patient.id, channel: "whatsapp", outcome,
+        status: "failed", recipient: patient.phone,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -243,17 +306,31 @@ export async function notifyPatientOfReconciledPayment(
           { intentId: intent.id, patientId: patient.id, channel: "email" },
           "[PaymentNotification] Email sent",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "email", outcome,
+          status: "sent", recipient: patient.email,
+        });
       } else {
         logger.warn(
           { intentId: intent.id, patientId: patient.id },
           "[PaymentNotification] sendMail returned false",
         );
+        await logNotificationAttempt({
+          intent, patientId: patient.id, channel: "email", outcome,
+          status: "failed", recipient: patient.email,
+          errorMessage: "sendMail returned false",
+        });
       }
     } catch (err) {
       logger.warn(
         { err, intentId: intent.id, patientId: patient.id },
         "[PaymentNotification] Email send threw",
       );
+      await logNotificationAttempt({
+        intent, patientId: patient.id, channel: "email", outcome,
+        status: "failed", recipient: patient.email,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 

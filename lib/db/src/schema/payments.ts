@@ -229,6 +229,45 @@ export const paymentWebhookEventsTable = pgTable(
   }),
 );
 
+/**
+ * Payment notification log — append-only record of every patient-facing
+ * notification dispatched by the payment reconciler when a stuck payment
+ * resolves to a terminal state (succeeded / failed).
+ *
+ * `notifyPatientOfReconciledPayment` writes one row per channel it attempts
+ * (sms / whatsapp / email) so admins can audit, from the UI, what was sent,
+ * to whom, when, and whether it succeeded — without reading server logs.
+ *
+ * Branch-scoped (org_id + branch_id) like the rest of the payments schema.
+ * Modelled on `vc_notifications_log`.
+ */
+export const paymentNotificationsLogTable = pgTable(
+  "payment_notifications_log",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    intentId: integer("intent_id").notNull(),
+    patientId: integer("patient_id"),
+    /** sms | whatsapp | email. */
+    channel: varchar("channel", { length: 15 }).notNull(),
+    /** The reconciled payment outcome that triggered this notification: succeeded | failed. */
+    outcome: varchar("outcome", { length: 15 }).notNull(),
+    /** sent | failed. */
+    status: varchar("status", { length: 15 }).notNull(),
+    /** Phone number or email the notification was addressed to. */
+    recipient: varchar("recipient", { length: 200 }),
+    errorMessage: text("error_message"),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    byIntent: index("payment_notifications_log_by_intent").on(t.intentId),
+    byPatient: index("payment_notifications_log_by_patient").on(t.patientId),
+    byOrgBranch: index("payment_notifications_log_by_org_branch").on(t.orgId, t.branchId),
+  }),
+);
+
 export const insertPaymentsGatewaySettingsSchema = createInsertSchema(paymentsGatewaySettingsTable).omit({
   id: true,
   createdAt: true,
@@ -252,6 +291,8 @@ export type PaymentIntent = typeof paymentIntentsTable.$inferSelect;
 export type PaymentTransaction = typeof paymentTransactionsTable.$inferSelect;
 export type PaymentRefund = typeof paymentRefundsTable.$inferSelect;
 export type PaymentWebhookEvent = typeof paymentWebhookEventsTable.$inferSelect;
+export type PaymentNotificationLog = typeof paymentNotificationsLogTable.$inferSelect;
+export type InsertPaymentNotificationLog = typeof paymentNotificationsLogTable.$inferInsert;
 
 export const PAYMENT_GATEWAYS = ["razorpay", "stripe", "payu", "phonepe"] as const;
 export type PaymentGateway = (typeof PAYMENT_GATEWAYS)[number];

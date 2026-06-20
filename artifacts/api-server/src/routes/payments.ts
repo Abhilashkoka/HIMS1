@@ -21,6 +21,7 @@ import {
   paymentTransactionsTable,
   paymentsGatewaySettingsTable,
   paymentWebhookEventsTable,
+  paymentNotificationsLogTable,
   PAYMENT_GATEWAYS,
   type PaymentGateway,
 } from "@workspace/db";
@@ -874,7 +875,12 @@ router.get("/payments/intents/:id", requireAuth, requireRbac("billing", null, nu
   if (!intent) { res.status(404).json({ error: "Not found" }); return; }
   const txns = await db.select().from(paymentTransactionsTable).where(eq(paymentTransactionsTable.intentId, id));
   const refunds = await db.select().from(paymentRefundsTable).where(eq(paymentRefundsTable.intentId, id));
-  res.json({ intent, transactions: txns, refunds });
+  const notifications = await db
+    .select()
+    .from(paymentNotificationsLogTable)
+    .where(eq(paymentNotificationsLogTable.intentId, id))
+    .orderBy(asc(paymentNotificationsLogTable.sentAt));
+  res.json({ intent, transactions: txns, refunds, notifications });
 });
 
 /**

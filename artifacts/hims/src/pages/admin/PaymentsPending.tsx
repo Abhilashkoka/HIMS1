@@ -27,7 +27,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { AlertTriangle, Clock, Loader2, RefreshCw, Wallet } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  Mail,
+  MessageCircle,
+  MessageSquare,
+  RefreshCw,
+  Wallet,
+  XCircle,
+} from "lucide-react";
 import { AdminSubNav } from "./components/AdminSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -66,6 +85,23 @@ interface PendingIntent {
   updatedAt: string;
   ageMs: number;
   lastAttempt: LastAttempt | null;
+}
+
+interface NotificationLog {
+  id: number;
+  intentId: number;
+  patientId: number | null;
+  channel: "sms" | "whatsapp" | "email" | string;
+  outcome: "succeeded" | "failed" | string;
+  status: "sent" | "failed" | string;
+  recipient: string | null;
+  errorMessage: string | null;
+  sentAt: string;
+}
+
+interface IntentDetailResponse {
+  intent: PendingIntent;
+  notifications: NotificationLog[];
 }
 
 interface BranchRow {
@@ -188,10 +224,28 @@ export default function PaymentsPending() {
     },
   });
 
+  // Notification-history detail dialog. Holds the intent id whose patient
+  // notification log we want to inspect (null = closed).
+  const [notifIntentId, setNotifIntentId] = useState<number | null>(null);
+
+  const notifQ = useQuery<IntentDetailResponse>({
+    queryKey: ["payment-intent-notifications", notifIntentId],
+    enabled: notifIntentId != null,
+    queryFn: () =>
+      authFetch(`${API}/payments/intents/${notifIntentId}`).then(async (r) => {
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}));
+          throw new Error(body.error || `Failed (${r.status})`);
+        }
+        return r.json();
+      }),
+  });
+
   const data = pendingQ.data;
   const intents = data?.intents ?? [];
   const branches = data?.branches ?? [];
   const gateways = data?.gateways ?? [];
+  const notifications = notifQ.data?.notifications ?? [];
 
   const branchNameById = useMemo(() => {
     const m = new Map<number, string>();
@@ -397,20 +451,31 @@ export default function PaymentsPending() {
                         )}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => reconcileMutation.mutate(it.id)}
-                          disabled={reconcileMutation.isPending && reconcileMutation.variables === it.id}
-                          data-testid={`btn-reconcile-${it.id}`}
-                        >
-                          {reconcileMutation.isPending && reconcileMutation.variables === it.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                          ) : (
-                            <RefreshCw className="h-3.5 w-3.5 mr-1" />
-                          )}
-                          Reconcile now
-                        </Button>
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setNotifIntentId(it.id)}
+                            data-testid={`btn-notifications-${it.id}`}
+                          >
+                            <Bell className="h-3.5 w-3.5 mr-1" />
+                            Notifications
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => reconcileMutation.mutate(it.id)}
+                            disabled={reconcileMutation.isPending && reconcileMutation.variables === it.id}
+                            data-testid={`btn-reconcile-${it.id}`}
+                          >
+                            {reconcileMutation.isPending && reconcileMutation.variables === it.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                            )}
+                            Reconcile now
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -420,6 +485,102 @@ export default function PaymentsPending() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog
+        open={notifIntentId != null}
+        onOpenChange={(open) => { if (!open) setNotifIntentId(null); }}
+      >
+        <DialogContent className="max-w-2xl" data-testid="dialog-notifications">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5" />
+              Patient notifications {notifIntentId != null ? `— Intent #${notifIntentId}` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              SMS, WhatsApp, and email the reconciler dispatched to the patient when this
+              payment resolved. One row per channel attempt.
+            </DialogDescription>
+          </DialogHeader>
+
+          {notifQ.isLoading ? (
+            <div className="py-8 flex justify-center" data-testid="notifications-loading">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : notifQ.error ? (
+            <Alert variant="destructive">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertTitle>Failed to load notifications</AlertTitle>
+              <AlertDescription>
+                {notifQ.error instanceof Error ? notifQ.error.message : "Unknown error"}
+              </AlertDescription>
+            </Alert>
+          ) : notifications.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground" data-testid="notifications-empty">
+              <Bell className="h-8 w-8 mx-auto mb-2 opacity-60" />
+              No notifications recorded for this intent yet. Notifications are only sent
+              once the reconciler pushes a stuck payment to a terminal state.
+            </div>
+          ) : (
+            <Table data-testid="notifications-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Channel</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Outcome</TableHead>
+                  <TableHead>Recipient</TableHead>
+                  <TableHead>Sent</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {notifications.map((n) => (
+                  <TableRow key={n.id} data-testid={`notification-row-${n.id}`}>
+                    <TableCell>
+                      <span className="flex items-center gap-1.5 text-sm capitalize">
+                        <ChannelIcon channel={n.channel} />
+                        {n.channel}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      {n.status === "sent" ? (
+                        <Badge variant="default" className="gap-1">
+                          <CheckCircle2 className="h-3 w-3" /> Sent
+                        </Badge>
+                      ) : (
+                        <Badge variant="destructive" className="gap-1">
+                          <XCircle className="h-3 w-3" /> Failed
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={n.outcome === "succeeded" ? "secondary" : "outline"}>
+                        {n.outcome}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs font-mono">
+                      {n.recipient ?? "—"}
+                      {n.errorMessage ? (
+                        <div className="text-destructive font-sans mt-1 max-w-[220px] truncate" title={n.errorMessage}>
+                          {n.errorMessage}
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-xs" title={new Date(n.sentAt).toISOString()}>
+                      {new Date(n.sentAt).toLocaleString()}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
+}
+
+function ChannelIcon({ channel }: { channel: string }) {
+  if (channel === "email") return <Mail className="h-3.5 w-3.5 text-muted-foreground" />;
+  if (channel === "whatsapp") return <MessageCircle className="h-3.5 w-3.5 text-muted-foreground" />;
+  if (channel === "sms") return <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />;
+  return <Bell className="h-3.5 w-3.5 text-muted-foreground" />;
 }
