@@ -2432,7 +2432,13 @@ export default function Administration() {
       next.set("tab", tab);
     }
     const qs = next.toString();
-    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+    window.history.pushState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setActiveTabRaw(getTabFromUrl());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   return (
