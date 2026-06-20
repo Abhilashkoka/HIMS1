@@ -239,8 +239,16 @@ function renderPage() {
 async function waitForFirstFetch() {
   // Every test renders the table the same way (3 fixture rows) and we
   // want to wait until the data has actually landed before asserting
-  // either on the rendered UI or on the captured fetch calls.
-  await screen.findByTestId("health-row-1", undefined, { timeout: 4000 });
+  // either on the rendered UI or on the captured fetch calls. Waiting on
+  // the full set of rows (rather than a single specific row element) keeps
+  // this resilient under CI pressure.
+  await waitFor(
+    () => {
+      const rows = screen.getAllByTestId(/^health-row-/);
+      expect(rows).toHaveLength(3);
+    },
+    { timeout: 4000 },
+  );
 }
 
 describe("Task #680: CustomerHealth URL persistence — sort + drop filter", () => {
