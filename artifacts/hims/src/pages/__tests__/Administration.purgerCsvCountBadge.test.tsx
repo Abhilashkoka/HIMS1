@@ -38,6 +38,13 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
 
+// PurgerAlertTab reads the signed-in admin from AuthContext to key its
+// per-user history-limit localStorage preference. Stub it so the tab can
+// render without the full AuthProvider (which makes network calls on mount).
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: { id: 1 } }),
+}));
+
 import { authFetch } from "@/lib/authFetch";
 import { PurgerAlertTab } from "../Administration";
 

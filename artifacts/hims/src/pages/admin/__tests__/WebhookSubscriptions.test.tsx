@@ -2854,6 +2854,7 @@ describe("WebhookSubscriptions retention staleness", () => {
         event: false,
         url: true,
         branch: "any",
+        dropped: false,
       });
       expect(shown.filterSignature).toContain("deliveries:");
       // PII guard: the literal substring the admin typed must never
@@ -3878,9 +3879,21 @@ describe("WebhookSubscriptions retention staleness", () => {
     );
     const diff = queryByTestId("text-shared-view-toast-diff-31");
     expect(diff).not.toBeNull();
-    // Only minMb diverges from the hydrated chip; the other three
-    // fields match, so they MUST NOT appear in the diff.
-    expect(diff).toHaveTextContent("(changed: minMb)");
+    // Only minMb diverges from the hydrated chip; the diff renders the
+    // value transition (prior → current) for that single field. The
+    // other three fields match, so they MUST NOT appear in the diff.
+    expect(
+      queryByTestId("text-shared-view-toast-field-minMb-31"),
+    ).not.toBeNull();
+    expect(
+      getByTestId("text-shared-view-toast-field-minMb-31-prior"),
+    ).toHaveTextContent("≥10 MB");
+    expect(
+      getByTestId("text-shared-view-toast-field-minMb-31-current"),
+    ).toHaveTextContent("≥25 MB");
+    expect(queryByTestId("text-shared-view-toast-field-sort-31")).toBeNull();
+    expect(queryByTestId("text-shared-view-toast-field-minRows-31")).toBeNull();
+    expect(queryByTestId("text-shared-view-toast-field-urlQuery-31")).toBeNull();
   });
 
   it("Task #721: realtime shared-view toast renders the snapshot summary but OMITS the diff line when the pushed update matches the locally-hydrated org chip", async () => {
@@ -6947,7 +6960,12 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Without this, the synchronous mock resolves before the second
     // click event fires and the test can't tell the
     // disabled-during-flight branch from the always-enabled one.
-    savedViewsPostDelayMs = 120;
+    // The window must comfortably span the gap between the two
+    // awaited user.click calls even under heavy parallel CI load —
+    // a short delay (e.g. 120ms) lets POST #1 settle and the ref
+    // guard clear between the clicks, so the second click fires a
+    // legitimate second POST and the test flakes ("expected 2 to be 1").
+    savedViewsPostDelayMs = 600;
 
     try {
       vi.useRealTimers();
@@ -6992,10 +7010,15 @@ describe("WebhookSubscriptions retention staleness", () => {
 
       // Wait for the indicator to settle back to a queued state — the
       // retry will fail again because failures are armed, which
-      // re-arms the queue with bumped attempts.
-      await waitFor(() => {
-        expect(retryNowBtn).toBeEnabled();
-      });
+      // re-arms the queue with bumped attempts. The re-enable lands
+      // at ~savedViewsPostDelayMs (600ms), so give waitFor headroom
+      // beyond its 1s default for heavy parallel CI load.
+      await waitFor(
+        () => {
+          expect(retryNowBtn).toBeEnabled();
+        },
+        { timeout: 3000 },
+      );
 
       const postCallsAfter = (
         authFetch as unknown as { mock: { calls: Array<[string, RequestInit?]> } }
@@ -12399,8 +12422,9 @@ describe("WebhookSubscriptions retention staleness", () => {
       screen.getByTestId("button-delete-chip-from-reason-Authored-23"),
     ).toBeInTheDocument();
 
-    // Delete chip → fires the same DELETE flow the chip
-    // toolbar's X button uses, and the popover closes.
+    // Delete chip → closes the popover and (because this is an
+    // org-wide chip) routes through the Task #682 confirm dialog
+    // before firing the same DELETE flow the chip toolbar uses.
     await user.click(
       screen.getByTestId("button-delete-chip-from-reason-Authored-17"),
     );
@@ -12410,6 +12434,12 @@ describe("WebhookSubscriptions retention staleness", () => {
         screen.queryByTestId("list-hidden-by-saved-view-Authored"),
       ).not.toBeInTheDocument();
     });
+
+    // Confirm the org-wide delete in the Task #682 dialog.
+    await user.click(
+      await screen.findByTestId("button-confirm-delete-shared-view"),
+    );
+
     await waitFor(() => {
       expect(
         screen.queryByTestId("chip-saved-view-Authored"),

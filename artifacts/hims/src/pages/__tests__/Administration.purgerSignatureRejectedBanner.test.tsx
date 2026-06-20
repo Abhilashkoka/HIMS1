@@ -11,6 +11,13 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
 
+// PurgerAlertTab reads the signed-in admin from AuthContext to key its
+// per-user history-limit localStorage preference. Stub it so the tab can
+// render without the full AuthProvider (which makes network calls on mount).
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: { id: 1 } }),
+}));
+
 import { authFetch } from "@/lib/authFetch";
 import { PurgerAlertTab } from "../Administration";
 
@@ -128,14 +135,20 @@ describe("PurgerAlertTab — signature-rejected banner (Task #1387)", () => {
     // Status codes from signatureRejectionStatusCodes are joined with "/".
     expect(banner.textContent).toContain("401/403");
 
-    // Dialog is not mounted until the banner is clicked.
+    // Dialog is not mounted until the history link is clicked.
     expect(
       screen.queryByTestId("dialog-purger-alert-webhook-history"),
     ).toBeNull();
 
-    await user.click(banner);
+    // The banner exposes a dedicated "View delivery history" link (it sits
+    // alongside the "I've fixed it — re-test" action, so the banner body
+    // itself is no longer the click target).
+    const historyLink = screen.getByTestId(
+      "button-purger-alert-signature-rejected-history-" + TARGET_URL,
+    );
+    await user.click(historyLink);
 
-    // Clicking the banner opens the per-URL delivery history dialog.
+    // Clicking the link opens the per-URL delivery history dialog.
     const dialog = await screen.findByTestId(
       "dialog-purger-alert-webhook-history",
     );

@@ -192,6 +192,15 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
 
+      // The SavedViewsMenu fires its own GET on mount. Its URL also
+      // contains "customer-health", so it must be matched BEFORE the
+      // list endpoint below — otherwise it would be miscounted as a
+      // (param-less) health-list call and trip the strict "every request
+      // carries the URL params" assertions.
+      if (url.includes("/api/crm/customer-health/saved-views")) {
+        return jsonResponse({ rows: [], limits: { maxPerUser: 20, maxNameLen: 80 } });
+      }
+
       if (url.includes("/api/crm/customer-health")) {
         healthCalls.push(parseHealthQuery(url));
         return jsonResponse({ rows: ROWS, total: ROWS.length });

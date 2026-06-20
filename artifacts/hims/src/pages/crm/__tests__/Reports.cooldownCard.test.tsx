@@ -15,6 +15,15 @@ vi.mock("@/lib/crm/hooks", async () => {
     ...actual,
     useLastBulkAccountHealth: () => lastRunMock(),
     useRecentBulkAccountHealthRuns: () => recentRunsMock(),
+    // The card also renders a "Last cleanup: …" line backed by its own
+    // react-query hook. This test isn't about that line, so stub it to a
+    // settled empty state — otherwise it hits the real `useQuery` with no
+    // QueryClientProvider in the render tree and throws.
+    useLastHealthRecomputeCleanup: () => ({
+      isLoading: false,
+      isError: false,
+      data: null,
+    }),
   };
 });
 

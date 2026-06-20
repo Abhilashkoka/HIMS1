@@ -153,14 +153,14 @@ describe("BillsExplain admin page", () => {
     expect(lastExplainUrl).not.toContain("category=");
 
     // Summary stats are rendered.
-    expect(within(screen.getByTestId("stat-top-node")).getByText("Limit")).toBeTruthy();
-    expect(within(screen.getByTestId("stat-planning-time")).getByText(/1\.23 ms/)).toBeTruthy();
-    expect(within(screen.getByTestId("stat-execution-time")).getByText(/9\.88 ms/)).toBeTruthy();
-    expect(within(screen.getByTestId("stat-total-rows")).getByText("50")).toBeTruthy();
+    expect(within(screen.getByTestId("current-stat-top-node")).getByText("Limit")).toBeTruthy();
+    expect(within(screen.getByTestId("current-stat-planning-time")).getByText(/1\.23 ms/)).toBeTruthy();
+    expect(within(screen.getByTestId("current-stat-execution-time")).getByText(/9\.88 ms/)).toBeTruthy();
+    expect(within(screen.getByTestId("current-stat-total-rows")).getByText("50")).toBeTruthy();
 
     // Index chips render once per index.
-    expect(screen.getByTestId("chip-index-patient_bills_org_effective_date_idx")).toBeTruthy();
-    expect(screen.getByTestId("chip-index-patient_bills_pkey")).toBeTruthy();
+    expect(screen.getByTestId("current-chip-index-patient_bills_org_effective_date_idx")).toBeTruthy();
+    expect(screen.getByTestId("current-chip-index-patient_bills_pkey")).toBeTruthy();
   });
 
   it("renders the green badge when the date-range index is used", async () => {
@@ -168,9 +168,9 @@ describe("BillsExplain admin page", () => {
     renderPage();
     await user.click(screen.getByTestId("button-run-explain"));
     await waitFor(() => {
-      expect(screen.getByTestId("badge-uses-date-range-index")).toBeTruthy();
+      expect(screen.getByTestId("current-badge-uses-date-range-index")).toBeTruthy();
     });
-    const badge = screen.getByTestId("badge-uses-date-range-index");
+    const badge = screen.getByTestId("current-badge-uses-date-range-index");
     expect(badge.textContent).toMatch(/uses bills date-range index/i);
     expect(badge.className).toMatch(/emerald/);
   });
@@ -188,9 +188,9 @@ describe("BillsExplain admin page", () => {
     renderPage();
     await user.click(screen.getByTestId("button-run-explain"));
     await waitFor(() => {
-      expect(screen.getByTestId("badge-uses-date-range-index")).toBeTruthy();
+      expect(screen.getByTestId("current-badge-uses-date-range-index")).toBeTruthy();
     });
-    const badge = screen.getByTestId("badge-uses-date-range-index");
+    const badge = screen.getByTestId("current-badge-uses-date-range-index");
     expect(badge.textContent).toMatch(/NOT used/i);
   });
 
@@ -199,16 +199,16 @@ describe("BillsExplain admin page", () => {
     renderPage();
     await user.click(screen.getByTestId("button-run-explain"));
     await waitFor(() => {
-      expect(screen.getByTestId("button-toggle-raw-plan")).toBeTruthy();
+      expect(screen.getByTestId("current-button-toggle-raw-plan")).toBeTruthy();
     });
-    expect(screen.queryByTestId("pre-raw-plan")).toBeNull();
-    await user.click(screen.getByTestId("button-toggle-raw-plan"));
-    const pre = screen.getByTestId("pre-raw-plan");
+    expect(screen.queryByTestId("current-pre-raw-plan")).toBeNull();
+    await user.click(screen.getByTestId("current-button-toggle-raw-plan"));
+    const pre = screen.getByTestId("current-pre-raw-plan");
     expect(pre).toBeTruthy();
     expect(pre.textContent).toContain('"Planning Time"');
     expect(pre.textContent).toContain("Limit");
-    await user.click(screen.getByTestId("button-toggle-raw-plan"));
-    expect(screen.queryByTestId("pre-raw-plan")).toBeNull();
+    await user.click(screen.getByTestId("current-button-toggle-raw-plan"));
+    expect(screen.queryByTestId("current-pre-raw-plan")).toBeNull();
   });
 
   it("surfaces the server error body when the explain call fails", async () => {
@@ -239,7 +239,7 @@ describe("BillsExplain admin page", () => {
     renderPage();
     await user.click(screen.getByTestId("button-run-explain"));
     await waitFor(() => {
-      expect(screen.getByTestId("text-no-indexes")).toBeTruthy();
+      expect(screen.getByTestId("current-text-no-indexes")).toBeTruthy();
     });
   });
 

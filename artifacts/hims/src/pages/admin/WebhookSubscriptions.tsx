@@ -19164,7 +19164,7 @@ export default function WebhookSubscriptions() {
               >
                 Failed to load digest history.
               </p>
-            ) : billsSlowQueryDigestLogQuery.data &&
+            ) : billsSlowQueryDigestLogQuery.data?.entries &&
               billsSlowQueryDigestLogQuery.data.entries.length > 0 ? (
               <div className="overflow-x-auto">
                 <table

@@ -22,3 +22,4 @@
 - [Payments integration-test scope FKs](payments-integration-test-scope-fks.md) — authed payments routes need auth_branches.org_id set (assertBranchInOrg 404s otherwise); logAuditTrail writes immutable audit_trail_tpa rows that FK-block branch/user teardown.
 - [Migration journal drift](migration-journal-drift.md) — migrator runs only journal-listed SQL; baseline 0000 lags schema TS; many patients/opd_visits cols live only on prod + raw SQL routes. Truth = route SQL, not 0000.
 - [Patients test-seed NOT-NULL cols](payments-patients-test-seed.md) — raw-SQL patients insert in api-server integration tests needs mrn/first_name/last_name/date_of_birth/gender/phone or cascading 23502.
+- [Validation run summary under-reports failures](validation-summary-under-reports.md) — runSummary/agent summary can omit real FAIL tests; always grep the log for `^ FAIL ` and `Tests  N failed` before trusting a pass/fail verdict.
