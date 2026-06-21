@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import {
   ROUTER_BASE,
   buildVendorLoginRedirectPath,
@@ -6,6 +6,14 @@ import {
 } from "@/lib/loginRedirect";
 
 const API = import.meta.env.VITE_API_URL || "/api";
+
+// Mirror the admin AuthContext: sign a vendor out after 30 minutes of no
+// interaction. The vendor portal issues a single 8h JWT with no refresh
+// endpoint, so there is no token-refresh schedule to mirror here — only the
+// inactivity timeout, which calls `logout({ keepIntent: true })` so the
+// vendor is bounced to `/vendor-portal/login?redirect=<current-path>` and
+// lands back on the same page after signing in again.
+const INACTIVITY_TIMEOUT = 30 * 60 * 1000;
 
 interface VendorUser {
   id: number;
@@ -101,6 +109,8 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
     isLoading: true,
   });
 
+  const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     const { token, user } = getStored();
     if (token && user) {
@@ -143,6 +153,7 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
   }, []);
 
@@ -152,6 +163,31 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
       if (onVendorUnauthorized === logout) onVendorUnauthorized = null;
     };
   }, [logout]);
+
+  // (Re)arm the inactivity countdown. Each qualifying interaction resets it;
+  // when it fires we log the vendor out while preserving their current page so
+  // they return to it after signing back in. Guarded so a stray reset after
+  // logout (e.g. a trailing scroll event) never re-arms the timer.
+  const resetInactivityTimer = useCallback(() => {
+    if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    if (!state.isAuthenticated && !getStored().token) return;
+    inactivityTimerRef.current = setTimeout(() => {
+      logout({ keepIntent: true });
+    }, INACTIVITY_TIMEOUT);
+  }, [state.isAuthenticated, logout]);
+
+  useEffect(() => {
+    if (!state.isAuthenticated) return;
+    resetInactivityTimer();
+
+    const events = ["mousedown", "keydown", "scroll", "touchstart"];
+    const handler = () => resetInactivityTimer();
+    events.forEach((e) => window.addEventListener(e, handler));
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, handler));
+      if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    };
+  }, [state.isAuthenticated, resetInactivityTimer]);
 
   const acceptInvite = useCallback(async (inviteToken: string, password: string, name: string) => {
     try {
