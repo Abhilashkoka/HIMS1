@@ -166,8 +166,20 @@ router.use(vcRouter);
 // OUTSIDE the feature guard so an Org Admin can flip the master flag
 // back on while the module is disabled. The feature guard then fires
 // for every other `/physio/*` route the addon registers.
+//
+// `physioFeatureGuard` (strict, no admin bypass) runs FIRST. The generic
+// `moduleGate` is then mounted on `/physio` as a second layer of defense
+// so `/api/physio/*` is covered by the MODULE_REGISTRY-driven gate too
+// (Task #1024). Because the strict guard already 403s when physio is
+// disabled, this generic gate is effectively redundant in the normal
+// path — but it ensures consistent gate coverage if the dedicated guard
+// is ever accidentally dropped from a new physio route file. It must be
+// mounted here (before `physioRouter`) rather than relying on the global
+// `moduleGate` below, which never reaches `/physio` because `physioRouter`
+// handles those requests first.
 router.use(physioSettingsRouter);
 router.use("/physio", physioFeatureGuard);
+router.use("/physio", moduleGate);
 router.use(physioRouter);
 
 // Mother & Child Care (MCH). Same pattern as physio: settings router

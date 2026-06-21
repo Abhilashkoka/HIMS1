@@ -45,8 +45,20 @@ export async function moduleGate(
   res: Response,
   next: NextFunction,
 ) {
-  // Path here is relative to the `/api` mount, e.g. `/patients/123`.
-  const moduleKey = findModuleForPath(req.path);
+  // Resolve the path relative to the `/api` mount, independent of WHERE
+  // this middleware is mounted. Two mount styles exist:
+  //   - Global (`router.use(moduleGate)` inside the `/api` router):
+  //       req.baseUrl === "/api", req.path === "/patients/123".
+  //   - Path-scoped (`router.use("/physio", moduleGate)`): Express strips
+  //       the mount prefix from req.path, so req.baseUrl === "/api/physio"
+  //       and req.path === "/sessions". Using req.path alone here would
+  //       resolve "/sessions" (→ null) and silently skip the gate.
+  // Joining baseUrl+path and stripping the leading `/api` yields the same
+  // module-relative path in both cases (e.g. "/physio/sessions"), so
+  // `findModuleForPath` matches the registry prefixes either way.
+  const mountRelativePath =
+    ((req.baseUrl || "") + req.path).replace(/^\/api(?=\/|$)/, "") || "/";
+  const moduleKey = findModuleForPath(mountRelativePath);
   if (!moduleKey) return next();
   if (isRequiredModule(moduleKey)) return next();
 
