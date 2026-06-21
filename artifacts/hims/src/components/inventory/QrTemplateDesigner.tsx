@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -144,7 +144,26 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [showColorPicker, setShowColorPicker] = useState<string | null>(null);
   const [nudgeAnnouncement, setNudgeAnnouncement] = useState("");
+  const [isAltResizeMode, setIsAltResizeMode] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!selectedElementId) {
+      setIsAltResizeMode(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => { if (e.altKey) setIsAltResizeMode(true); };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.key === "Alt" || !e.altKey) setIsAltResizeMode(false); };
+    const reset = () => setIsAltResizeMode(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", reset);
+    };
+  }, [selectedElementId]);
 
   const canvasW = template.label_width_mm * MM_TO_PX;
   const canvasH = template.label_height_mm * MM_TO_PX;
@@ -321,14 +340,21 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
 
   const renderCanvasElement = (el: TemplateElement) => {
     const isSelected = el.id === selectedElementId;
+    const resizeHint = isSelected && isAltResizeMode;
     const left = el.x_mm * MM_TO_PX;
     const top = el.y_mm * MM_TO_PX;
-    const selStyle = isSelected ? { outline: "2px solid #3B82F6", outlineOffset: "1px" } : {};
+    const selStyle = isSelected
+      ? resizeHint
+        ? { outline: "2px dashed #F59E0B", outlineOffset: "2px" }
+        : { outline: "2px solid #3B82F6", outlineOffset: "1px" }
+      : {};
+    const moveCursor = isDragging ? "grabbing" : "grab";
+    const elCursor = resizeHint ? "nwse-resize" : moveCursor;
 
     if (el.type === "qr_code") {
       const sz = (el.size_mm || 20) * MM_TO_PX;
       return (
-        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: sz, height: sz, background: el.background || "#FFF", border: "1px solid #ddd", display: "flex", alignItems: "center", justifyContent: "center", cursor: isDragging ? "grabbing" : "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: sz, height: sz, background: el.background || "#FFF", border: "1px solid #ddd", display: "flex", alignItems: "center", justifyContent: "center", cursor: elCursor, ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           <QrCode size={Math.max(16, (el.size_mm! - 4) * MM_TO_PX)} color={el.color || "#000"} />
         </div>
       );
@@ -338,17 +364,17 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
       const field = allFields.find((f) => f.key === el.field_key);
       const displayText = el.type === "static_text" ? el.text : (el.prefix || "") + (field?.label || el.field_key || "Field") + (el.suffix || "");
       return (
-        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 30) * MM_TO_PX, fontSize: `${el.font_size || 7}pt`, fontWeight: el.font_weight || "normal", color: el.color || "#000", cursor: isDragging ? "grabbing" : "grab", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 30) * MM_TO_PX, fontSize: `${el.font_size || 7}pt`, fontWeight: el.font_weight || "normal", color: el.color || "#000", cursor: elCursor, whiteSpace: "nowrap", overflow: "hidden", userSelect: "none", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           {displayText}
         </div>
       );
     }
     if (el.type === "divider") {
-      return <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 40) * MM_TO_PX, height: Math.max(1, (el.line_width || 0.5) * MM_TO_PX), background: el.color || "#CCC", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)} />;
+      return <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 40) * MM_TO_PX, height: Math.max(1, (el.line_width || 0.5) * MM_TO_PX), background: el.color || "#CCC", cursor: elCursor, ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)} />;
     }
     if (el.type === "logo") {
       return (
-        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 20) * MM_TO_PX, height: (el.height_mm || 10) * MM_TO_PX, border: "1px dashed #9CA3AF", display: "flex", alignItems: "center", justifyContent: "center", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 20) * MM_TO_PX, height: (el.height_mm || 10) * MM_TO_PX, border: "1px dashed #9CA3AF", display: "flex", alignItems: "center", justifyContent: "center", cursor: elCursor, ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           <Image size={14} className="text-gray-400" />
         </div>
       );
