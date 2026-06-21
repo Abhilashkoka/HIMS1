@@ -16689,3 +16689,202 @@ describe("WebhookSubscriptions event picker (Task #782)", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+// Task #1054 — unit coverage for the disable-confirmation gate that the
+// Edit dialog applies when an admin flips a subscription from active to
+// inactive (Task #907), plus the session-level "don't ask again" bypass
+// (skipDisableConfirmRef). The e2e spec drives the browser flow; these
+// vitest cases pin the gate logic itself: the confirm only fires on a
+// real active->inactive transition, Cancel keeps the edit dialog open
+// without committing, and once the skip ref is armed a subsequent save
+// commits straight through with no second prompt.
+describe("WebhookSubscriptions disable-confirmation gate (Task #1054)", () => {
+  const activeSub = (id: number, url: string) => ({
+    id,
+    url,
+    branch_id: 1,
+    event_types: ["patient.created"],
+    is_active: true,
+    created_at: new Date(NOW).toISOString(),
+    bytes_held: 0,
+    delivery_rows: 0,
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+    eventCatalogResponse = defaultEventCatalogResponse();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    eventCatalogResponse = defaultEventCatalogResponse();
+    subsListResponse = { rows: [] };
+  });
+
+  // Returns every PATCH the page sent to the subscription's own URL
+  // (the edit-dialog commit path), so a test can assert whether the
+  // mutation actually fired or was correctly held behind the prompt.
+  async function patchCallsFor(id: number) {
+    const authFetchMock = vi.mocked((await import("@/lib/authFetch")).authFetch);
+    return authFetchMock.mock.calls.filter(([u, init]) => {
+      const url = typeof u === "string" ? u : (u as URL).toString();
+      return (
+        url.endsWith(`/public-api/webhooks/${id}`) &&
+        (init?.method ?? "GET").toUpperCase() === "PATCH"
+      );
+    });
+  }
+
+  it("shows the disable confirmation only on a real active->inactive transition", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    subsListResponse = {
+      rows: [activeSub(301, "https://hooks.example.com/a")],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await user.click(await screen.findByTestId("button-edit-webhook-301"));
+    // The dialog opens reflecting the active state.
+    const activeCheckbox = await screen.findByTestId(
+      "checkbox-edit-webhook-active",
+    );
+    expect(activeCheckbox).toBeChecked();
+
+    // Uncheck "Active" to request a disable, then save.
+    await user.click(activeCheckbox);
+    await user.click(screen.getByTestId("button-save-edit-webhook"));
+
+    // The gate intercepts the save: the confirmation surfaces and no
+    // PATCH has been sent yet.
+    expect(
+      await screen.findByTestId("dialog-confirm-disable-subscription"),
+    ).toBeInTheDocument();
+    expect(await patchCallsFor(301)).toHaveLength(0);
+  });
+
+  it("does not show the disable confirmation when the subscription was already inactive", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    subsListResponse = {
+      rows: [
+        {
+          ...activeSub(302, "https://hooks.example.com/b"),
+          is_active: false,
+        },
+      ],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await user.click(await screen.findByTestId("button-edit-webhook-302"));
+    const activeCheckbox = await screen.findByTestId(
+      "checkbox-edit-webhook-active",
+    );
+    // The row was inactive, so the dialog opens with "Active" unchecked.
+    expect(activeCheckbox).not.toBeChecked();
+
+    // Saving an unchanged (still-inactive) subscription must commit
+    // straight through — there is no active->inactive transition to gate.
+    await user.click(screen.getByTestId("button-save-edit-webhook"));
+
+    await waitFor(async () => {
+      expect(await patchCallsFor(302)).toHaveLength(1);
+    });
+    expect(
+      screen.queryByTestId("dialog-confirm-disable-subscription"),
+    ).not.toBeInTheDocument();
+    const [, init] = (await patchCallsFor(302))[0];
+    expect(JSON.parse((init?.body as string) ?? "{}")).toMatchObject({
+      active: false,
+    });
+  });
+
+  it("Cancel closes the confirmation but keeps the edit dialog open without committing", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    subsListResponse = {
+      rows: [activeSub(303, "https://hooks.example.com/c")],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await user.click(await screen.findByTestId("button-edit-webhook-303"));
+    await user.click(await screen.findByTestId("checkbox-edit-webhook-active"));
+    await user.click(screen.getByTestId("button-save-edit-webhook"));
+
+    await screen.findByTestId("dialog-confirm-disable-subscription");
+
+    // Backing out of the confirmation must dismiss it while leaving the
+    // edit dialog (and its in-progress edits) intact, and must not PATCH.
+    await user.click(screen.getByTestId("button-cancel-disable-subscription"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("dialog-confirm-disable-subscription"),
+      ).not.toBeInTheDocument();
+    });
+    // Edit dialog is still mounted — its fields remain available.
+    expect(screen.getByTestId("input-edit-webhook-url")).toBeInTheDocument();
+    expect(screen.getByTestId("button-save-edit-webhook")).toBeInTheDocument();
+    expect(await patchCallsFor(303)).toHaveLength(0);
+  });
+
+  it("'Don't ask again' suppresses the confirmation on subsequent saves in the same render", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    subsListResponse = {
+      rows: [activeSub(304, "https://hooks.example.com/d")],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await user.click(await screen.findByTestId("button-edit-webhook-304"));
+    await user.click(await screen.findByTestId("checkbox-edit-webhook-active"));
+    await user.click(screen.getByTestId("button-save-edit-webhook"));
+
+    await screen.findByTestId("dialog-confirm-disable-subscription");
+
+    // Opt out of future prompts this session, then back out of the
+    // current confirmation without committing.
+    await user.click(screen.getByTestId("checkbox-skip-disable-confirm"));
+    await user.click(screen.getByTestId("button-cancel-disable-subscription"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("dialog-confirm-disable-subscription"),
+      ).not.toBeInTheDocument();
+    });
+    expect(await patchCallsFor(304)).toHaveLength(0);
+
+    // Saving again (still active->inactive) now commits straight through
+    // because the skip ref is armed — no second confirmation appears.
+    await user.click(screen.getByTestId("button-save-edit-webhook"));
+
+    await waitFor(async () => {
+      expect(await patchCallsFor(304)).toHaveLength(1);
+    });
+    expect(
+      screen.queryByTestId("dialog-confirm-disable-subscription"),
+    ).not.toBeInTheDocument();
+    const [, init] = (await patchCallsFor(304))[0];
+    expect(JSON.parse((init?.body as string) ?? "{}")).toMatchObject({
+      active: false,
+    });
+  });
+});
