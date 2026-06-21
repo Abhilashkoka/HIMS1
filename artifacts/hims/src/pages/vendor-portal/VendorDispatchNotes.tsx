@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { vendorFetch } from "@/contexts/VendorAuthContext";
 import {
   Truck, Plus, Search, X, Loader2, ChevronDown, ChevronUp, Upload,
   FileText, CheckCircle, Clock, Package,
@@ -54,7 +54,7 @@ export default function VendorDispatchNotes() {
   const { data, isLoading } = useQuery({
     queryKey: ["vendor-dispatch-notes"],
     queryFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/dispatch-notes`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/dispatch-notes`);
       if (!res.ok) throw new Error("Failed to load");
       return res.json();
     },
@@ -75,9 +75,8 @@ export default function VendorDispatchNotes() {
         e_waybill_number: form.e_waybill_number,
         notes: form.notes,
       };
-      const res = await fetch(`${API}/vendor-portal/dispatch-notes`, {
+      const res = await vendorFetch(`${API}/vendor-portal/dispatch-notes`, {
         method: "POST",
-        headers: vendorAuthHeaders(),
         body: JSON.stringify(body),
       });
       if (!res.ok) {
@@ -97,10 +96,8 @@ export default function VendorDispatchNotes() {
     const formData = new FormData();
     formData.append("invoice", file);
     try {
-      const token = localStorage.getItem("vendor_portal_token") || "";
-      await fetch(`${API}/vendor-portal/dispatch-notes/${dnId}/upload-invoice`, {
+      await vendorFetch(`${API}/vendor-portal/dispatch-notes/${dnId}/upload-invoice`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
       queryClient.invalidateQueries({ queryKey: ["vendor-dispatch-notes"] });

@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
-import { vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { vendorFetch } from "@/contexts/VendorAuthContext";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowLeft, ArrowRight, QrCode, Download, Printer, CheckCircle, Loader2,
@@ -48,7 +48,7 @@ export default function VendorQRGenerator() {
   const { data: templateData, isLoading: templateLoading } = useQuery({
     queryKey: ["vendor-qr-template", poId],
     queryFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/purchase-orders/${poId}/qr-template`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/purchase-orders/${poId}/qr-template`);
       if (!res.ok) throw new Error("Failed to load template");
       return res.json();
     },
@@ -80,9 +80,8 @@ export default function VendorQRGenerator() {
         invoiceNumber: form.invoice_number,
         invoiceDate: form.invoice_date || null,
       };
-      const res = await fetch(`${API}/vendor-portal/qr-batches`, {
+      const res = await vendorFetch(`${API}/vendor-portal/qr-batches`, {
         method: "POST",
-        headers: vendorAuthHeaders(),
         body: JSON.stringify(body),
       });
       if (!res.ok) {
@@ -121,9 +120,7 @@ export default function VendorQRGenerator() {
   const handleDownloadPdf = async () => {
     if (!generatedBatch?.batch_id) return;
     try {
-      const res = await fetch(`${API}/vendor-portal/qr-batches/${generatedBatch.batch_id}/pdf`, {
-        headers: vendorAuthHeaders(),
-      });
+      const res = await vendorFetch(`${API}/vendor-portal/qr-batches/${generatedBatch.batch_id}/pdf`);
       if (!res.ok) throw new Error("PDF download failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -140,9 +137,8 @@ export default function VendorQRGenerator() {
   const handleMarkPrinted = async () => {
     if (!generatedBatch?.batch_id) return;
     try {
-      await fetch(`${API}/vendor-portal/qr-batches/${generatedBatch.batch_id}/mark-printed`, {
+      await vendorFetch(`${API}/vendor-portal/qr-batches/${generatedBatch.batch_id}/mark-printed`, {
         method: "PUT",
-        headers: vendorAuthHeaders(),
       });
       alert("Batch marked as printed.");
     } catch {

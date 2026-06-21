@@ -1,4 +1,4 @@
-import { useVendorAuth, vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { useVendorAuth, vendorFetch } from "@/contexts/VendorAuthContext";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
@@ -14,7 +14,7 @@ export default function VendorDashboard() {
   const { data, isLoading } = useQuery({
     queryKey: ["vendor-dashboard"],
     queryFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/dashboard`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/dashboard`);
       if (!res.ok) throw new Error("Failed to load dashboard");
       return res.json();
     },

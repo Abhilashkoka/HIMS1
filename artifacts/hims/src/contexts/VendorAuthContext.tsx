@@ -57,6 +57,42 @@ export function vendorAuthHeaders() {
   return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
 }
 
+// The active provider registers its `logout` here so the module-level
+// `vendorFetch` wrapper can react to a 401 (token rejected by the API) by
+// logging the vendor out while preserving the page they were on. We keep this
+// as a module-level callback (rather than threading `logout` through every
+// call site) so any vendor API call routed through `vendorFetch` gets
+// consistent redirect-capture behaviour.
+let onVendorUnauthorized: ((opts?: { keepIntent?: boolean }) => void) | null = null;
+
+/**
+ * Auth-aware `fetch` for vendor-portal API calls. It attaches the vendor's
+ * bearer token (and a JSON Content-Type when sending a non-FormData body) and,
+ * on a 401 response, triggers `logout({ keepIntent: true })` so the vendor is
+ * bounced to `/vendor-portal/login?redirect=<current-path>` and returned to the
+ * same page after re-authenticating. The response is still returned so callers
+ * keep their existing `res.ok` error handling.
+ */
+export async function vendorFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const token = localStorage.getItem("vendor_portal_token") || "";
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+  const headers = new Headers(init.headers as HeadersInit | undefined);
+  if (!headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!isFormData && init.body != null && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(input, { ...init, headers });
+  if (res.status === 401) {
+    onVendorUnauthorized?.({ keepIntent: true });
+  }
+  return res;
+}
+
 export function VendorAuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<VendorAuthState>({
     user: null,
@@ -109,6 +145,13 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
 
     setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
   }, []);
+
+  useEffect(() => {
+    onVendorUnauthorized = logout;
+    return () => {
+      if (onVendorUnauthorized === logout) onVendorUnauthorized = null;
+    };
+  }, [logout]);
 
   const acceptInvite = useCallback(async (inviteToken: string, password: string, name: string) => {
     try {

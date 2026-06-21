@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { vendorFetch } from "@/contexts/VendorAuthContext";
 import {
   Search, Filter, Eye, QrCode, ChevronRight, ClipboardList, Package,
 } from "lucide-react";
@@ -27,7 +27,7 @@ export default function VendorPurchaseOrders() {
     queryFn: async () => {
       const params = new URLSearchParams();
       if (statusFilter !== "all") params.set("status", statusFilter);
-      const res = await fetch(`${API}/vendor-portal/purchase-orders?${params}`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/purchase-orders?${params}`);
       if (!res.ok) throw new Error("Failed to load");
       return res.json();
     },

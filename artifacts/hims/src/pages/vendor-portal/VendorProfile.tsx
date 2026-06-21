@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useVendorAuth, vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { useVendorAuth, vendorFetch } from "@/contexts/VendorAuthContext";
 import { User, Save, Loader2, Mail, Phone, Building, Shield } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -15,7 +15,7 @@ export default function VendorProfile() {
   const { data, isLoading } = useQuery({
     queryKey: ["vendor-profile"],
     queryFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/profile`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/profile`);
       if (!res.ok) throw new Error("Failed to load profile");
       return res.json();
     },
@@ -32,9 +32,8 @@ export default function VendorProfile() {
 
   const updateMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/profile`, {
+      const res = await vendorFetch(`${API}/vendor-portal/profile`, {
         method: "PUT",
-        headers: vendorAuthHeaders(),
         body: JSON.stringify({ name, phone }),
       });
       if (!res.ok) throw new Error("Failed to update profile");

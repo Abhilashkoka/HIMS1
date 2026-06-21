@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
-import { vendorAuthHeaders } from "@/contexts/VendorAuthContext";
+import { vendorFetch } from "@/contexts/VendorAuthContext";
 import {
   ArrowLeft, QrCode, Package, ClipboardList, CheckCircle, Clock,
 } from "lucide-react";
@@ -23,7 +23,7 @@ export default function VendorPODetail() {
   const { data, isLoading } = useQuery({
     queryKey: ["vendor-po-detail", poId],
     queryFn: async () => {
-      const res = await fetch(`${API}/vendor-portal/purchase-orders/${poId}`, { headers: vendorAuthHeaders() });
+      const res = await vendorFetch(`${API}/vendor-portal/purchase-orders/${poId}`);
       if (!res.ok) throw new Error("Failed to load");
       return res.json();
     },
