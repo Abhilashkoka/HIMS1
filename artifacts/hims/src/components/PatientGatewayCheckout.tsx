@@ -154,7 +154,12 @@ export function PatientGatewayCheckout(props: PatientGatewayCheckoutProps) {
     launchedIntentId.current = intent.intentId;
     setError(null);
 
-    if (intent.gateway === "stripe" || intent.gateway === "razorpay") {
+    // Stripe needs an explicit "collecting" pre-set so its dialog (gated on
+    // `phase !== "idle"`) opens before the Payment Element mounts. Razorpay
+    // must NOT be pre-set here: `launchHostedCheckout` fires `onInlineMount`
+    // synchronously on this same tick, and `launchRazorpay` sets "collecting"
+    // itself — pre-setting it here too would emit a duplicate "collecting".
+    if (intent.gateway === "stripe") {
       setPhase("collecting");
     }
 

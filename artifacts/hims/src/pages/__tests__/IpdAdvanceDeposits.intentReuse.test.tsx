@@ -65,6 +65,13 @@ vi.mock("@/lib/authFetch", () => ({
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
 }));
 
+// The Bed Blocking tab mounts IpdPhysioPanel, which reads `hasRole` from the
+// auth context; this test wraps only QueryClientProvider, so stub the hook
+// to avoid needing an AuthProvider.
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ hasRole: () => false }),
+}));
+
 import IpdAdvanceDeposits from "../IpdAdvanceDeposits";
 
 const PENDING_REQUEST = {

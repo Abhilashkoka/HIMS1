@@ -398,7 +398,7 @@ export default function PhysioHepBuilder() {
     // Falls back to creating a new version when there is nothing to
     // edit in place (new HEP, superseded, or already sent).
     if (!hep || !canEditInPlace) {
-      return publish();
+      return publish("Save failed");
     }
     setSaving(true);
     try {
@@ -422,7 +422,7 @@ export default function PhysioHepBuilder() {
   };
 
   // ── Publish new version (POST, supersedes the active version) ──
-  const publish = async (): Promise<PhysioHep | null> => {
+  const publish = async (failTitle = "Publish failed"): Promise<PhysioHep | null> => {
     if (drafts.length === 0) {
       toast({ title: "Add at least one exercise", variant: "destructive" });
       return null;
@@ -442,7 +442,7 @@ export default function PhysioHepBuilder() {
       setLocation(`/physio/episodes/${episodeId}/hep/${result.id}`, { replace: true });
       return result;
     } catch (e) {
-      toast({ title: "Publish failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: failTitle, description: describePhysioSaveError(e), variant: "destructive" });
       return null;
     } finally {
       setSaving(false);

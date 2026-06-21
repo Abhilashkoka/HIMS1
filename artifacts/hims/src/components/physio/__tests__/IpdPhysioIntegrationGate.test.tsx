@@ -32,6 +32,12 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 
+// IpdPhysioPanel reads `hasRole` from the auth context; the gate test only
+// wraps QueryClientProvider, so stub the hook to avoid an AuthProvider.
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ hasRole: () => false }),
+}));
+
 vi.mock("wouter", async () => {
   const actual = await vi.importActual<typeof import("wouter")>("wouter");
   return {
