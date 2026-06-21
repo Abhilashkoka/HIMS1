@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { addToQueue, getQueue, syncQueue, isOnline } from "@/lib/offlineQueue";
 import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
+import { InboxBellMenu } from "@/components/InboxBellMenu";
+import type { InboxRecipientType } from "@/pages/physio/components/PhysioInbox";
 import { PrescriptionQueue, QuickDispense, PharmStockLookup, NearExpiryAlerts, NarcoticLogEntry, CounsellingChecklist, PharmTempLog, MyPharmTasks } from "./MobilePharmacy";
 import { PreAuthQueue, QuickPreAuthSubmit, QueryAlerts, ClaimStatusLookup, OutstandingSnapshot, SettlementEntry, MobileDocScannerScreen } from "./MobileTPA";
 
@@ -44,6 +46,45 @@ export default function Mobile() {
   // every page load against the admin-only /public-api/system/uptime.
   const showApiReplicaUptime =
     isAuthenticated && hasRole("org_admin", "super_admin", "branch_admin");
+
+  // Task #1243 — surface the same role-scoped in-app bell the desktop
+  // header got in Task #1220 inside the mobile PWA top bar, so on-the-go
+  // staff catch alerts in real time too. The role → recipient_type
+  // mapping mirrors the desktop chrome exactly (Layout.tsx + the physio
+  // sub-nav bell) so each role only ever sees its own bucket:
+  //   - physiotherapist                                   → "physio"
+  //   - receptionist/front_desk/vc_coordinator/branch_mgr → "coordinator"
+  //   - org_admin/super_admin/branch_admin                → "department"
+  // A user has a single role, so at most one bell renders.
+  let bellRecipientType: InboxRecipientType | null = null;
+  let bellSurface: "physio" | "reception" | "admin" = "physio";
+  let bellEmptyMessage = "You're all caught up — no new alerts.";
+  if (isAuthenticated) {
+    if (hasRole("physiotherapist")) {
+      bellRecipientType = "physio";
+      bellSurface = "physio";
+      bellEmptyMessage = "You're all caught up — no new alerts on your caseload.";
+    } else if (
+      hasRole("receptionist", "front_desk", "vc_coordinator", "branch_manager")
+    ) {
+      bellRecipientType = "coordinator";
+      bellSurface = "reception";
+      bellEmptyMessage = "You're all caught up — no new front-desk alerts.";
+    } else if (hasRole("org_admin", "super_admin", "branch_admin")) {
+      bellRecipientType = "department";
+      bellSurface = "admin";
+      bellEmptyMessage = "You're all caught up — no new department alerts.";
+    }
+  }
+  const mobileBell = bellRecipientType ? (
+    <InboxBellMenu
+      recipientType={bellRecipientType}
+      surface={bellSurface}
+      heading="Notifications"
+      emptyMessage={bellEmptyMessage}
+      triggerClassName="text-white/90 hover:bg-white/10 hover:text-white"
+    />
+  ) : null;
 
   useEffect(() => {
     const hash = window.location.hash.replace("#", "") as MobileView;
@@ -77,7 +118,7 @@ export default function Mobile() {
   };
 
   if (view === "home") {
-    return <HomeScreen setView={setView} online={online} offlineCount={offlineCount} syncOffline={syncOffline} user={user} showApiReplicaUptime={showApiReplicaUptime} />;
+    return <HomeScreen setView={setView} online={online} offlineCount={offlineCount} syncOffline={syncOffline} user={user} showApiReplicaUptime={showApiReplicaUptime} mobileBell={mobileBell} />;
   }
 
   const views: Record<MobileView, React.ReactNode> = {
@@ -133,6 +174,7 @@ export default function Mobile() {
           Same role gate + hidden-on-error fallback as desktop.
         */}
         <ApiReplicaUptime enabled={showApiReplicaUptime} />
+        {mobileBell}
         {!online && <WifiOff className="h-4 w-4 text-amber-400" />}
       </div>
       <div className="p-4 max-w-lg mx-auto">{views[view]}</div>
@@ -140,7 +182,7 @@ export default function Mobile() {
   );
 }
 
-function HomeScreen({ setView, online, offlineCount, syncOffline, user, showApiReplicaUptime }: any) {
+function HomeScreen({ setView, online, offlineCount, syncOffline, user, showApiReplicaUptime, mobileBell }: any) {
   const inventoryItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
     { id: "grn-scan", label: "Quick GRN Scan", icon: <ScanLine className="h-6 w-6" />, color: "bg-blue-500", desc: "Scan and receive items" },
     { id: "stock-issue", label: "Stock Issue", icon: <Package className="h-6 w-6" />, color: "bg-green-500", desc: "Issue items to departments" },
@@ -193,6 +235,7 @@ function HomeScreen({ setView, online, offlineCount, syncOffline, user, showApiR
                 fallback as the desktop indicator (Task #493).
               */}
               <ApiReplicaUptime enabled={showApiReplicaUptime} />
+              {mobileBell}
               {online ? <Wifi className="h-4 w-4 text-green-400" /> : <WifiOff className="h-4 w-4 text-amber-400" />}
             </div>
           </div>

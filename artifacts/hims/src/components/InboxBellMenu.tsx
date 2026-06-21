@@ -36,6 +36,14 @@ export interface InboxBellMenuProps {
   heading?: string;
   /** Empty-state copy. Each role gets a slightly different message. */
   emptyMessage?: string;
+  /**
+   * Colour classes for the trigger button. The fixed layout
+   * (size/position) stays constant; this only swaps the text/hover
+   * colours so the bell reads correctly on a dark surface — e.g. the
+   * mobile PWA's slate-900 top bar (Task #1243) — without affecting the
+   * light desktop header that omits the prop.
+   */
+  triggerClassName?: string;
 }
 
 export function InboxBellMenu({
@@ -43,6 +51,7 @@ export function InboxBellMenu({
   surface,
   heading = "Notifications",
   emptyMessage = "You're all caught up — no new alerts.",
+  triggerClassName = "text-muted-foreground hover:bg-accent hover:text-foreground",
 }: InboxBellMenuProps) {
   const [open, setOpen] = useState(false);
   const { rows, unreadCount, error, markRead, markAllRead } = useInbox({
@@ -74,7 +83,7 @@ export function InboxBellMenu({
           data-testid={tid("btn")}
           data-recipient-type={recipientType}
           data-unread-count={unreadCount}
-          className="relative inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+          className={`relative inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors ${triggerClassName}`}
         >
           <Bell className="h-4 w-4" />
           {hasUnread && (
@@ -90,7 +99,7 @@ export function InboxBellMenu({
       <PopoverContent
         align="end"
         sideOffset={8}
-        className="w-96 p-0"
+        className="w-[min(24rem,calc(100vw-1rem))] p-0"
         data-testid={tid("popover")}
       >
         <div className="px-4 py-3 border-b flex items-center gap-2">
