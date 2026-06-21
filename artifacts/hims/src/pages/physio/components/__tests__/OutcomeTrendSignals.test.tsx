@@ -57,8 +57,42 @@ describe("computeOutcomeTrendSignals", () => {
       scoreName: "NPRS",
       kind: "regressed",
       delta: 2,
-      message: "NPRS worsened by 2 since last reading",
+      thresholdValue: 2,
+      thresholdSource: "mcid",
+      message: "NPRS worsened by 2 since last reading (MCID 2)",
     });
+  });
+
+  it("names the heuristic threshold when an instrument has no published MCID", () => {
+    // WOMAC has a known direction but no published MCID, so the
+    // generic 5%-of-max fallback applies (5% of 96 = 4.8). The chip
+    // message should call out the heuristic basis, not pretend an
+    // MCID exists.
+    const signals = computeOutcomeTrendSignals([
+      score({
+        id: 1,
+        scoreDate: "2026-04-01",
+        scoreName: "WOMAC",
+        rawScore: "20",
+        maxScore: "96",
+      }),
+      score({
+        id: 2,
+        scoreDate: "2026-04-15",
+        scoreName: "WOMAC",
+        rawScore: "26",
+        maxScore: "96",
+      }),
+    ]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      scoreName: "WOMAC",
+      kind: "regressed",
+      delta: 6,
+      thresholdSource: "heuristic",
+      message: "WOMAC worsened by 6 since last reading (5% of max ≈ 4.8)",
+    });
+    expect(signals[0].thresholdValue).toBeCloseTo(4.8, 5);
   });
 
   it("does not flag a 1-point NPRS bump as a regression (below the 2-point MCID)", () => {
@@ -241,7 +275,9 @@ describe("computeOutcomeTrendSignals", () => {
         scoreName: "ODI",
         kind: "baseline_regression",
         delta: 12,
-        message: "ODI is 12 worse than baseline",
+        thresholdValue: 10,
+        thresholdSource: "mcid",
+        message: "ODI is 12 worse than baseline (MCID 10)",
       });
     });
 
@@ -350,7 +386,8 @@ describe("computeOutcomeTrendSignals", () => {
       expect(signals[0]).toMatchObject({
         kind: "baseline_regression",
         delta: 12,
-        message: "ODI is 12 worse than baseline",
+        thresholdSource: "mcid",
+        message: "ODI is 12 worse than baseline (MCID 10)",
       });
     });
   });
@@ -438,5 +475,52 @@ describe("<OutcomeTrendSignals />", () => {
     expect(note.textContent).toContain("ODI is 12 worse than baseline");
     // Distinct tone vs. red `regressed` and amber `plateau` chips.
     expect(note.className).toContain("orange");
+  });
+
+  it("tags an MCID-backed chip with an MCID basis badge naming the value", () => {
+    render(
+      <OutcomeTrendSignals
+        scores={[
+          score({ id: 1, scoreDate: "2026-04-01", scoreName: "NPRS", rawScore: "3" }),
+          score({ id: 2, scoreDate: "2026-04-15", scoreName: "NPRS", rawScore: "5" }),
+        ]}
+      />,
+    );
+    const badge = screen.getByTestId("outcome-trend-signal-basis-mcid-NPRS");
+    expect(badge.textContent).toBe("MCID");
+    expect(badge.getAttribute("title")).toContain("published MCID of 2");
+    // The chip text itself also names the threshold.
+    const note = screen.getByTestId("outcome-trend-signal-regressed-NPRS");
+    expect(note.textContent).toContain("(MCID 2)");
+  });
+
+  it("tags a heuristic-backed chip with a distinct '5% of max' basis badge", () => {
+    render(
+      <OutcomeTrendSignals
+        scores={[
+          score({
+            id: 1,
+            scoreDate: "2026-04-01",
+            scoreName: "WOMAC",
+            rawScore: "20",
+            maxScore: "96",
+          }),
+          score({
+            id: 2,
+            scoreDate: "2026-04-15",
+            scoreName: "WOMAC",
+            rawScore: "26",
+            maxScore: "96",
+          }),
+        ]}
+      />,
+    );
+    const badge = screen.getByTestId(
+      "outcome-trend-signal-basis-heuristic-WOMAC",
+    );
+    expect(badge.textContent).toBe("5% of max");
+    expect(badge.getAttribute("title")).toContain("no published MCID");
+    const note = screen.getByTestId("outcome-trend-signal-regressed-WOMAC");
+    expect(note.textContent).toContain("5% of max ≈ 4.8");
   });
 });

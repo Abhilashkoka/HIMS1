@@ -28,10 +28,21 @@ export const SCORE_DIRECTIONS: Partial<Record<OutcomeScoreName, ScoreDirection>>
 
 export type TrendSignalKind = "regressed" | "plateau" | "baseline_regression";
 
+/**
+ * Where the meaningful-change threshold came from:
+ *  - `mcid`: a published per-instrument Minimal Clinically Important
+ *    Difference (see `SCORE_MCIDS`).
+ *  - `heuristic`: the generic 5%-of-max fallback used when no MCID
+ *    is published for the instrument.
+ */
+export type ThresholdSource = "mcid" | "heuristic";
+
 export interface TrendSignal {
   scoreName: OutcomeScoreName;
   kind: TrendSignalKind;
   message: string;
+  thresholdValue: number;
+  thresholdSource: ThresholdSource;
   delta?: number;
   readingsConsidered?: number;
 }
@@ -86,25 +97,42 @@ export const SCORE_MCIDS: Partial<Record<OutcomeScoreName, number>> = {
  * raw unit so small-scale tools still flag movement, or 5% of the
  * latest value when `maxScore` is missing.
  */
+interface MeaningfulChange {
+  value: number;
+  source: ThresholdSource;
+}
+
 function meaningfulChangeThreshold(
   scoreName: OutcomeScoreName,
   maxScore: number | null,
   value: number,
-): number {
+): MeaningfulChange {
   const mcid = SCORE_MCIDS[scoreName];
   if (mcid != null && Number.isFinite(mcid) && mcid > 0) {
-    return mcid;
+    return { value: mcid, source: "mcid" };
   }
   if (maxScore != null && Number.isFinite(maxScore) && maxScore > 0) {
-    return Math.max(1, maxScore * 0.05);
+    return { value: Math.max(1, maxScore * 0.05), source: "heuristic" };
   }
   const fallback = Math.abs(value) * 0.05;
-  return Math.max(1, fallback);
+  return { value: Math.max(1, fallback), source: "heuristic" };
 }
 
 function formatDelta(n: number): string {
   if (Number.isInteger(n)) return String(n);
   return n.toFixed(1);
+}
+
+/**
+ * Human-readable reference to the threshold that tripped a signal,
+ * naming the published MCID value when one applies or the generic
+ * "5% of max" basis otherwise. Used inline in chip messages so
+ * physios can sanity-check the call without reading code.
+ */
+function thresholdReference(t: MeaningfulChange): string {
+  return t.source === "mcid"
+    ? `MCID ${formatDelta(t.value)}`
+    : `5% of max ≈ ${formatDelta(t.value)}`;
 }
 
 /**
@@ -152,11 +180,13 @@ export function computeOutcomeTrendSignals(
     const latest = readings[readings.length - 1];
     const prev = readings[readings.length - 2];
     const threshold = meaningfulChangeThreshold(name, latest.maxScore, latest.value);
+    const thresholdRef = thresholdReference(threshold);
+    const basisLabel = threshold.source === "mcid" ? "MCID" : "5% of max";
     const rawDelta = latest.value - prev.value;
     const worsened =
       direction === "lower_better"
-        ? rawDelta >= threshold
-        : -rawDelta >= threshold;
+        ? rawDelta >= threshold.value
+        : -rawDelta >= threshold.value;
 
     let regressedFlagged = false;
     if (worsened) {
@@ -165,7 +195,9 @@ export function computeOutcomeTrendSignals(
         scoreName: name,
         kind: "regressed",
         delta: magnitude,
-        message: `${name} worsened by ${formatDelta(magnitude)} since last reading`,
+        thresholdValue: threshold.value,
+        thresholdSource: threshold.source,
+        message: `${name} worsened by ${formatDelta(magnitude)} since last reading (${thresholdRef})`,
       });
       regressedFlagged = true;
     }
@@ -174,13 +206,13 @@ export function computeOutcomeTrendSignals(
       const tail = readings.slice(-3);
       const tailMax = Math.max(...tail.map((r) => r.value));
       const tailMin = Math.min(...tail.map((r) => r.value));
-      if (tailMax - tailMin < threshold) {
+      if (tailMax - tailMin < threshold.value) {
         let count = 3;
         for (let i = readings.length - 4; i >= 0; i--) {
           const window = readings.slice(i);
           const wMax = Math.max(...window.map((r) => r.value));
           const wMin = Math.min(...window.map((r) => r.value));
-          if (wMax - wMin < threshold) {
+          if (wMax - wMin < threshold.value) {
             count = window.length;
           } else {
             break;
@@ -190,7 +222,9 @@ export function computeOutcomeTrendSignals(
           scoreName: name,
           kind: "plateau",
           readingsConsidered: count,
-          message: `${name} plateaued — no meaningful change in last ${count} readings`,
+          thresholdValue: threshold.value,
+          thresholdSource: threshold.source,
+          message: `${name} plateaued — no meaningful change ≥ ${formatDelta(threshold.value)} in last ${count} readings (${basisLabel})`,
         });
       }
     }
@@ -206,15 +240,17 @@ export function computeOutcomeTrendSignals(
           : latest.value - readings[0].value;
       const worsenedFromBaseline =
         direction === "lower_better"
-          ? baselineDelta >= threshold
-          : -baselineDelta >= threshold;
+          ? baselineDelta >= threshold.value
+          : -baselineDelta >= threshold.value;
       if (worsenedFromBaseline) {
         const magnitude = Math.abs(baselineDelta);
         signals.push({
           scoreName: name,
           kind: "baseline_regression",
           delta: magnitude,
-          message: `${name} is ${formatDelta(magnitude)} worse than baseline`,
+          thresholdValue: threshold.value,
+          thresholdSource: threshold.source,
+          message: `${name} is ${formatDelta(magnitude)} worse than baseline (${thresholdRef})`,
         });
       }
     }
@@ -255,6 +291,14 @@ export function OutcomeTrendSignals({ scores }: OutcomeTrendSignalsProps) {
             : sig.kind === "baseline_regression"
               ? "border-orange-300 bg-orange-50 text-orange-800"
               : "border-amber-200 bg-amber-50 text-amber-700";
+        const isMcid = sig.thresholdSource === "mcid";
+        const badgeTone = isMcid
+          ? "border-current bg-white/60"
+          : "border-current/40 bg-transparent opacity-80";
+        const badgeLabel = isMcid ? "MCID" : "5% of max";
+        const badgeTitle = isMcid
+          ? `Backed by the published MCID of ${formatDelta(sig.thresholdValue)} for ${sig.scoreName}`
+          : `Heuristic threshold (${formatDelta(sig.thresholdValue)}, 5% of the instrument's max) — no published MCID for ${sig.scoreName}`;
         return (
           <div
             key={`${sig.scoreName}-${sig.kind}`}
@@ -262,7 +306,14 @@ export function OutcomeTrendSignals({ scores }: OutcomeTrendSignalsProps) {
             data-testid={`outcome-trend-signal-${sig.kind}-${sig.scoreName}`}
           >
             <Icon className="h-3.5 w-3.5 mt-0.5 shrink-0" aria-hidden />
-            <span>{sig.message}</span>
+            <span className="flex-1">{sig.message}</span>
+            <span
+              className={`shrink-0 self-center rounded-sm border px-1 text-[10px] font-semibold uppercase leading-tight tracking-wide ${badgeTone}`}
+              data-testid={`outcome-trend-signal-basis-${sig.thresholdSource}-${sig.scoreName}`}
+              title={badgeTitle}
+            >
+              {badgeLabel}
+            </span>
           </div>
         );
       })}
