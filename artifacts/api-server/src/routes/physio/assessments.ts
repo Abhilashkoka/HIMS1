@@ -19,6 +19,8 @@ import { db } from "@workspace/db";
 import {
   physioInitialAssessmentsTable,
   physioCareEpisodesTable,
+  patientsTable,
+  doctorsTable,
 } from "@workspace/db";
 import { and, desc, eq } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
@@ -342,7 +344,46 @@ router.get(
       // Branch-scope check via parent episode.
       const ep = await loadVisibleEpisode(req, row.episodeId);
       if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
-      res.json(row);
+      // Best-effort header enrichment for the printable report
+      // (Task #1055). Resolved the same way the discharge letter does:
+      // patient name + MRN from `patients`, signing physio name from
+      // `doctors` keyed by the assessment's physioId. Failures are
+      // non-fatal — the client falls back to the numeric IDs so the
+      // record still renders if a lookup row is missing.
+      let patientName: string | null = null;
+      let patientMrn: string | null = null;
+      let physioName: string | null = null;
+      try {
+        const [pat] = await db
+          .select({
+            firstName: patientsTable.firstName,
+            lastName: patientsTable.lastName,
+            mrn: patientsTable.mrn,
+          })
+          .from(patientsTable)
+          .where(eq(patientsTable.id, row.patientId))
+          .limit(1);
+        if (pat) {
+          patientName = `${pat.firstName ?? ""} ${pat.lastName ?? ""}`.trim() || null;
+          patientMrn = pat.mrn ?? null;
+        }
+        if (row.physioId) {
+          const [doc] = await db
+            .select({
+              firstName: doctorsTable.firstName,
+              lastName: doctorsTable.lastName,
+            })
+            .from(doctorsTable)
+            .where(eq(doctorsTable.id, row.physioId))
+            .limit(1);
+          if (doc) {
+            physioName = `${doc.firstName ?? ""} ${doc.lastName ?? ""}`.trim() || null;
+          }
+        }
+      } catch (enrichErr) {
+        req.log?.warn?.({ err: enrichErr }, "physio assessment header enrichment failed");
+      }
+      res.json({ ...row, patientName, patientMrn, physioName });
     } catch (err) {
       req.log?.error?.({ err }, "physio assessment get failed");
       res.status(500).json({ code: "PHYSIO_ASSESSMENT_GET_FAILED" });

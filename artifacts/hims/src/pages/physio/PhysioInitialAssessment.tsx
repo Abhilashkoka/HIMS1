@@ -9,6 +9,7 @@ import {
   Loader2,
   Sparkles,
   Save,
+  Printer,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +29,7 @@ import {
   unionEnabledInstruments,
   type OutcomeScoreName,
   type PhysioAssessment,
+  type PhysioEpisode,
   type PhysioOutcomeScoreConfig,
 } from "@/lib/physio-api";
 import { PhysioSubNav } from "./components/PhysioSubNav";
@@ -43,6 +45,7 @@ import {
   BODY_REGION_LABELS,
   SPECIAL_TEST_REGION_TO_BODY,
 } from "./components/bodyRegions";
+import { PhysioAssessmentPrintReport } from "./components/PhysioAssessmentPrintReport";
 
 const RED_FLAGS = [
   "Cauda equina syndrome signs",
@@ -179,6 +182,10 @@ export default function PhysioInitialAssessment() {
   const [loading, setLoading] = useState(false);
   const [existingAssessment, setExistingAssessment] = useState<PhysioAssessment | null>(null);
   const isReadOnly = existingAssessment?.signedAt != null;
+  // Episode context for the printable report header (Task #1055).
+  // Best-effort: a failed load just omits episode metadata from the
+  // printout, the rest of the document still renders.
+  const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
 
   // Task #1056 — fields auto-populated from the referral/episode on a
   // brand-new assessment. Tracked so we can show a one-time banner
@@ -373,6 +380,23 @@ export default function PhysioInitialAssessment() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [episodeId, isEdit]);
 
+  // Load episode metadata for the printable report header (best-effort).
+  useEffect(() => {
+    if (!Number.isFinite(episodeId) || episodeId <= 0) return;
+    let cancelled = false;
+    physioApi
+      .getEpisode(episodeId)
+      .then((e) => {
+        if (!cancelled) setEpisode(e);
+      })
+      .catch(() => {
+        /* non-fatal — printout omits episode metadata */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodeId]);
+
   const buildPayload = () => {
     const p: Record<string, unknown> = { episodeId, assessmentType: form.assessmentType };
 
@@ -531,6 +555,7 @@ export default function PhysioInitialAssessment() {
 
   return (
     <div className="min-h-screen bg-background">
+      <div className="print:hidden">
       <PhysioSubNav />
       <div className="max-w-5xl mx-auto p-4 md:p-6 space-y-4">
         <div className="flex items-center justify-between gap-4 flex-wrap">
@@ -553,6 +578,16 @@ export default function PhysioInitialAssessment() {
             )}
           </div>
           <div className="flex items-center gap-2">
+            {isReadOnly && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => window.print()}
+                data-testid="btn-print-assessment"
+              >
+                <Printer className="h-4 w-4 mr-1" /> Print / Export PDF
+              </Button>
+            )}
             {!isReadOnly && (
               <>
                 <Button
@@ -1177,6 +1212,22 @@ export default function PhysioInitialAssessment() {
           </div>
         )}
       </div>
+      </div>
+      {isReadOnly && existingAssessment && (
+        <PhysioAssessmentPrintReport
+          className="hidden print:block"
+          assessment={existingAssessment}
+          episode={episode}
+          form={form}
+          bodyChartData={bodyChartData}
+          romEntries={romEntries}
+          strengthEntries={strengthEntries}
+          specialTests={specialTests}
+          outcomeScores={outcomeScores}
+          redFlags={Array.from(redFlags)}
+          yellowFlags={Array.from(yellowFlags)}
+        />
+      )}
     </div>
   );
 }

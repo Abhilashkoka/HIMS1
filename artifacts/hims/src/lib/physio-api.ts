@@ -1581,6 +1581,12 @@ export interface PhysioAssessment {
   signedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  // Header enrichment returned by GET /physio/assessments/:id for the
+  // printable report (Task #1055). Best-effort — null when the lookup
+  // row is missing; the UI falls back to the numeric IDs.
+  patientName?: string | null;
+  patientMrn?: string | null;
+  physioName?: string | null;
 }
 
 // ── Phase 3 — Treatment Plans ───────────────────────────────────

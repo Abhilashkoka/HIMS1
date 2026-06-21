@@ -202,3 +202,34 @@
 .animate-row-flash {
   animation: row-flash 2s ease-out;
 }
+
+/* Printable physiotherapy assessment report (Task #1055).
+ * The interactive page is hidden via `print:hidden`; the report block
+ * is `hidden print:block`. These rules normalise the page to a clean
+ * paper layout and force background/colour fidelity (e.g. body-chart
+ * pain markers) in the print/PDF output. */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .physio-print-report {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    color: #000;
+  }
+
+  .physio-print-report svg {
+    max-width: 100%;
+    height: auto;
+  }
+}
