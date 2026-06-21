@@ -6117,6 +6117,210 @@ router.get(
   }
 );
 
+// ── Admin: patients query plan introspection ──────────────────────────────
+//
+// Task #1061. Task #914 added composite indexes that back the partner
+// `/v1/patients?dateField=registered_at` (and `created_at`) date-window
+// queries:
+//
+//   patients (org_id, registered_at)                       org-scoped registered_at
+//   patients (org_id, registration_branch_id, registered_at) branch-scoped registered_at
+//   patients (org_id, created_at)                           org-scoped created_at (Task #253)
+//   patients (org_id, registration_branch_id, created_at)   branch-scoped created_at
+//
+// We verified via integration-test EXPLAIN that the planner *can* pick
+// them, but on a real production org with different table size / stats
+// the planner could legitimately fall back to a sequential scan. This
+// admin-only route mirrors the bills introspection endpoint above: it
+// runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on the canonical bounded
+// `/v1/patients` query for the caller's org (org-scoped and branch-scoped
+// variants, plus the `dateField` toggle) and returns the chosen plan plus
+// a small extracted summary so operators can confirm a real partner's
+// pull is using the new index instead of waiting for a complaint. The
+// query is read-only so ANALYZE cannot mutate state, and we cap LIMIT at
+// 200 to match the partner endpoint's hard cap.
+const PATIENTS_DATE_RANGE_INDEXES = {
+  // [scoped][dateField] → expected index name
+  org: {
+    registered_at: "patients_org_registered_at_idx",
+    created_at: "patients_org_created_at_idx",
+  },
+  branch: {
+    registered_at: "patients_org_branch_registered_at_idx",
+    created_at: "patients_org_branch_created_at_idx",
+  },
+} as const;
+
+router.get(
+  "/public-api/patients/explain",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+
+    // Branch scope mirrors the partner key behaviour: branch-scoped
+    // admins are pinned to their own branch; org/super admins may
+    // optionally pass branchId=<n> to simulate a branch-scoped key.
+    const scope = resolveRequestBranchScope(req);
+    let branchId: number | null = null;
+    if (scope === null) {
+      const raw = typeof req.query.branchId === "string" ? req.query.branchId.trim() : "";
+      if (raw !== "") {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0) {
+          res.status(400).json({ error: "invalid branchId" });
+          return;
+        }
+        branchId = n;
+      }
+    } else if (scope.length === 1) {
+      branchId = scope[0]!;
+    } else if (scope.length === 0) {
+      // Branch admin with no resolvable branch — match the partner-key
+      // contract by refusing rather than leaking org-wide.
+      res.status(403).json({ error: "no branch in scope" });
+      return;
+    } else {
+      const raw = typeof req.query.branchId === "string" ? req.query.branchId.trim() : "";
+      if (raw === "") {
+        branchId = scope[0]!;
+      } else {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n <= 0 || !scope.includes(n)) {
+          res.status(403).json({ error: "branchId not in scope" });
+          return;
+        }
+        branchId = n;
+      }
+    }
+
+    // `dateField` toggle mirrors the partner `/v1/patients` vocabulary:
+    // `registered_at` (default) or `created_at`.
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim()
+      : "";
+    let dateField: "registered_at" | "created_at" = "registered_at";
+    if (dateFieldRaw !== "") {
+      if (dateFieldRaw !== "registered_at" && dateFieldRaw !== "created_at") {
+        res.status(400).json({
+          error: "invalid dateField",
+          allowed: ["registered_at", "created_at"],
+        });
+        return;
+      }
+      dateField = dateFieldRaw;
+    }
+
+    const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
+    const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
+    let fromDate: Date | null = null;
+    let toDate: Date | null = null;
+    if (fromRaw !== "") {
+      fromDate = parseExplainISODate(fromRaw);
+      if (!fromDate) {
+        res.status(400).json({ error: "invalid 'from' date; expected ISO 8601" });
+        return;
+      }
+    }
+    if (toRaw !== "") {
+      toDate = parseExplainISODate(toRaw);
+      if (!toDate) {
+        res.status(400).json({ error: "invalid 'to' date; expected ISO 8601" });
+        return;
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
+        toDate = new Date(toDate.getTime() + 24 * 60 * 60 * 1000 - 1);
+      }
+    }
+    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
+      res.status(400).json({ error: "'from' must be on or before 'to'" });
+      return;
+    }
+
+    // Clamp to [1, 200]: 200 matches the partner endpoint's hard cap and
+    // the lower bound stops a negative/zero `limit` reaching SQL (Postgres
+    // rejects a negative LIMIT, which would otherwise surface as a 500).
+    const limit = Math.min(Math.max(Math.trunc(Number(req.query.limit) || 50), 1), 200);
+    const dateColumn = dateField === "created_at"
+      ? sql`p.created_at`
+      : sql`p.registered_at`;
+    const branchClause = branchId != null
+      ? sql`AND p.org_id = ${orgId} AND p.registration_branch_id = ${branchId}`
+      : sql`AND p.org_id = ${orgId}`;
+    const fromFilter = fromDate
+      ? sql`AND ${dateColumn} >= ${fromDate.toISOString()}`
+      : sql``;
+    const toFilter = toDate
+      ? sql`AND ${dateColumn} <= ${toDate.toISOString()}`
+      : sql``;
+
+    let planRows: { rows: Array<{ "QUERY PLAN": unknown }> };
+    try {
+      planRows = (await db.execute(sql`
+        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+        SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
+               p.phone, p.email, p.blood_group, p.abha_id, p.status,
+               p.registered_at, p.created_at
+        FROM patients p
+        WHERE p.id > 0
+          ${branchClause}
+          ${fromFilter}
+          ${toFilter}
+        ORDER BY p.id ASC
+        LIMIT ${limit}
+      `)) as unknown as { rows: Array<{ "QUERY PLAN": unknown }> };
+    } catch (e) {
+      res.status(500).json({ error: "explain_failed", detail: (e as Error).message });
+      return;
+    }
+
+    const raw = planRows.rows[0]?.["QUERY PLAN"];
+    // Postgres returns the JSON plan either as a parsed array or a
+    // JSON-encoded string depending on the driver — handle both.
+    let parsed: any = raw;
+    if (typeof raw === "string") {
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+    }
+    const top = Array.isArray(parsed) && parsed[0] ? parsed[0] : null;
+    const planNode: PlanNode | null = top?.Plan ?? null;
+    const summary = planNode ? summarizePlan(planNode) : {
+      topNodeType: null, indexesUsed: [], totalRows: null,
+    };
+
+    // The index we'd hope the planner picks for this scope + dateField
+    // combination. `usesPatientsDateRangeIndex` is true when the chosen
+    // plan actually references it — the single signal an operator checks
+    // to confirm a real partner's pull is index-backed.
+    const expectedIndex =
+      PATIENTS_DATE_RANGE_INDEXES[branchId != null ? "branch" : "org"][dateField];
+
+    res.json({
+      orgId,
+      branchId,
+      filters: {
+        from: fromDate ? fromDate.toISOString() : null,
+        to: toDate ? toDate.toISOString() : null,
+        dateField,
+        limit,
+      },
+      summary: {
+        topNodeType: summary.topNodeType,
+        indexesUsed: summary.indexesUsed,
+        totalRows: summary.totalRows,
+        planningTimeMs: typeof top?.["Planning Time"] === "number" ? top["Planning Time"] : null,
+        executionTimeMs: typeof top?.["Execution Time"] === "number" ? top["Execution Time"] : null,
+        expectedIndex,
+        usesPatientsDateRangeIndex: summary.indexesUsed.includes(expectedIndex),
+      },
+      plan: parsed,
+    });
+  }
+);
+
 // ── Partner v1 (API key auth) ─────────────────────────────────────────────
 
 router.get("/v1/me", requireApiKey, (req, res) => {
