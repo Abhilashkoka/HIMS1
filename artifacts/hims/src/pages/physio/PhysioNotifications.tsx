@@ -59,6 +59,27 @@ function formatTime(iso: string | null): string {
   return d.toLocaleString();
 }
 
+/**
+ * Task #1236 — how many stale-HEP days the dropped-update batcher
+ * (Task #1229) merged into a single `physio_queued_log_dropped` email.
+ *
+ * The batcher collapses near-identical stale-HEP rejections that
+ * arrive in the same offline-queue flush into one queued row, folding
+ * every affected day into `payload.logDates`. A row that merged N days
+ * therefore replaced N would-be emails. We return the count of unique
+ * day strings (0 when the row isn't a dropped-update row or carries no
+ * day list) so the viewer can surface the underlying volume.
+ */
+function mergedDayCount(row: PhysioNotificationLogRow): number {
+  if (row.notificationType !== "physio_queued_log_dropped") return 0;
+  const list = row.payload?.["logDates"];
+  if (!Array.isArray(list)) return 0;
+  const days = new Set(
+    list.filter((d): d is string => typeof d === "string"),
+  );
+  return days.size;
+}
+
 export default function PhysioNotifications() {
   const [summary, setSummary] = useState<PhysioNotificationSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
@@ -365,7 +386,21 @@ export default function PhysioNotifications() {
               rows.map((r) => (
                 <tr key={r.id} className="border-t border-border" data-testid={`physio-notifications-row-${r.id}`}>
                   <td className="px-3 py-2 whitespace-nowrap">{formatTime(r.createdAt)}</td>
-                  <td className="px-3 py-2 font-mono text-xs">{r.notificationType}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    {r.notificationType}
+                    {(() => {
+                      const days = mergedDayCount(r);
+                      return days > 1 ? (
+                        <span
+                          className="ml-1 inline-block rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800 dark:bg-sky-900/30 dark:text-sky-300"
+                          title={`This single email replaced ${days} would-be stale-HEP emails — the batcher merged ${days} dropped log days into one notification.`}
+                          data-testid={`physio-notifications-merged-${r.id}`}
+                        >
+                          {days} days merged
+                        </span>
+                      ) : null;
+                    })()}
+                  </td>
                   <td className="px-3 py-2">{r.channel}</td>
                   <td className="px-3 py-2 break-all">
                     {r.recipient ?? <span className="text-muted-foreground">—</span>}

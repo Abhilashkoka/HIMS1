@@ -2060,6 +2060,12 @@ export interface PhysioNotificationLogRow {
   notificationType: string;
   channel: string;
   message: string | null;
+  // Task #1236 — the raw event payload. For
+  // `physio_queued_log_dropped` rows it carries `logDates: string[]`,
+  // the list of stale-HEP days the batcher (Task #1229) merged into
+  // this single queued email, so the viewer can show how many would-be
+  // emails this one row replaced.
+  payload: Record<string, unknown> | null;
   status: PhysioNotificationStatus;
   providerMessageId: string | null;
   errorMessage: string | null;

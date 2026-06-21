@@ -109,7 +109,7 @@ router.get(
     const r = await db.execute(sql`
       SELECT id, org_id, episode_id, appointment_id,
              recipient_type, recipient_id, recipient,
-             notification_type, channel, message,
+             notification_type, channel, message, payload,
              status, provider_message_id, error_message,
              sent_at, failed_at, created_at, updated_at
         FROM physio_notifications_log
@@ -139,6 +139,10 @@ router.get(
         notificationType: row["notification_type"] as string,
         channel: row["channel"] as string,
         message: (row["message"] as string | null) ?? null,
+        payload:
+          row["payload"] == null
+            ? null
+            : (row["payload"] as Record<string, unknown>),
         status: row["status"] as string,
         providerMessageId:
           (row["provider_message_id"] as string | null) ?? null,
