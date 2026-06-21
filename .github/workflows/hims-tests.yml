@@ -246,3 +246,15 @@ jobs:
           path: artifacts/hims/test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+      # Upload the self-contained HTML report so reviewers can download
+      # it and open `index.html` in any browser to browse failures
+      # visually — no local Playwright install or `show-trace` required.
+      - name: Upload Playwright HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-html-report
+          path: artifacts/hims/playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore

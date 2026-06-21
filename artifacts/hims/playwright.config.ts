@@ -21,7 +21,15 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   retries: 0,
   fullyParallel: false,
-  reporter: [["list"]],
+  // Always print the live `list` reporter to the console. In CI we also
+  // emit the self-contained HTML report so reviewers can download the
+  // `playwright-report/` artifact and open it directly in a browser
+  // (no local Playwright install or `show-trace` needed). `open: "never"`
+  // stops the HTML reporter from trying to spawn a blocking web server
+  // when the run finishes on a failure, which would otherwise hang CI.
+  reporter: process.env.CI
+    ? [["list"], ["html", { open: "never" }]]
+    : [["list"]],
   use: {
     baseURL: HIMS_BASE_URL,
     trace: "retain-on-failure",
