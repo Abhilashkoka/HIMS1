@@ -52,6 +52,8 @@ const { api } = vi.hoisted(() => ({
     rescheduleReview: vi.fn(),
     lateCheckinSummary: vi.fn(),
     packageStats: vi.fn(),
+    rescheduleQueue: vi.fn(),
+    clearReschedule: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -134,6 +136,10 @@ beforeEach(() => {
     revenueThisMonth: 0,
     packages: [],
   });
+  // Task #1104 — reschedule queue. Default to empty so the widget
+  // stays hidden for tests that don't exercise it.
+  api.rescheduleQueue.mockResolvedValue({ appointments: [], count: 0 });
+  api.clearReschedule.mockResolvedValue({});
   api.listAppointments.mockResolvedValue({
     appointments: [
       // Two late check-ins (different therapists/times) plus one

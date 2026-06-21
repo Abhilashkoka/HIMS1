@@ -862,6 +862,23 @@ export const physioApi = {
       }),
     ),
 
+  // ── Task #1104 — coordinator "waiting to reschedule" queue ──────
+  // Open reschedule requests: scheduled appointments where the patient
+  // asked (via the public portal) for a different slot and a
+  // coordinator hasn't actioned it yet.
+  rescheduleQueue: async () =>
+    jsonOrThrow<{ appointments: PhysioAppointment[]; count: number }>(
+      await authFetch(`/api/physio/appointments/reschedule-queue`),
+    ),
+  // "Mark handled" — clears the reschedule request fields so the row
+  // drops out of the coordinator queue.
+  clearReschedule: async (id: number) =>
+    jsonOrThrow<PhysioAppointment>(
+      await authFetch(`/api/physio/appointments/${id}/clear-reschedule`, {
+        method: "POST",
+      }),
+    ),
+
   // ── Task #1139 — late check-in rollups ─────────────────────────
   /**
    * Aggregated late check-in data for the dashboard's "By therapist"
@@ -1407,6 +1424,14 @@ export interface PhysioAppointment {
   createdBy: number | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Task #1104 — set when a patient asks for a different slot via the
+   * public portal; cleared when a coordinator marks the request handled.
+   * Present on the reschedule-queue endpoint; absent (undefined) on
+   * endpoints that don't select these columns.
+   */
+  rescheduleRequestedAt?: string | null;
+  rescheduleRequestReason?: string | null;
   /**
    * Task #1140 — denormalised display names so list consumers
    * (e.g. the physio dashboard "late check-ins" drill-down) can show

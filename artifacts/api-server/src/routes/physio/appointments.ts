@@ -195,6 +195,85 @@ router.get(
   },
 );
 
+// ── GET /appointments/reschedule-queue ──────────────────────────────
+// Task #1104 — coordinator-facing "patients waiting to reschedule"
+// inbox. Reschedule requests from the public patient portal stamp
+// `reschedule_requested_at` on the scheduled appointment (and emit an
+// in-app `physio_reschedule_requested` notification). This endpoint
+// surfaces the open requests as a dedicated queue so a coordinator can
+// triage them from the dashboard instead of scrolling the generic
+// notifications drawer.
+//
+// "Open" == still `scheduled` AND `reschedule_requested_at IS NOT NULL`.
+// Cancelling/completing/rebooking the appointment elsewhere takes the
+// row out of the queue naturally. The "Mark handled" action
+// (POST /:id/clear-reschedule) nulls the request fields once a
+// coordinator has actioned it.
+//
+// MUST be declared before `GET /appointments/:id` so the literal path
+// segment isn't swallowed by the `:id` param matcher.
+router.get(
+  "/physio/appointments/reschedule-queue",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const scope = resolveRequestBranchScope(req);
+      const conds: any[] = [
+        eq(physioAppointmentsTable.orgId, orgId),
+        eq(physioAppointmentsTable.appointmentStatus, "scheduled"),
+        sql`${physioAppointmentsTable.rescheduleRequestedAt} IS NOT NULL`,
+      ];
+      const branchClause = branchScopeWhere(physioAppointmentsTable.branchId, scope);
+      if (branchClause) conds.push(branchClause);
+      const rows = await db
+        .select({
+          id: physioAppointmentsTable.id,
+          orgId: physioAppointmentsTable.orgId,
+          branchId: physioAppointmentsTable.branchId,
+          episodeId: physioAppointmentsTable.episodeId,
+          patientId: physioAppointmentsTable.patientId,
+          physioId: physioAppointmentsTable.physioId,
+          appointmentType: physioAppointmentsTable.appointmentType,
+          appointmentDate: physioAppointmentsTable.appointmentDate,
+          startTime: physioAppointmentsTable.startTime,
+          endTime: physioAppointmentsTable.endTime,
+          durationMinutes: physioAppointmentsTable.durationMinutes,
+          appointmentStatus: physioAppointmentsTable.appointmentStatus,
+          rescheduleRequestedAt: physioAppointmentsTable.rescheduleRequestedAt,
+          rescheduleRequestReason: physioAppointmentsTable.rescheduleRequestReason,
+          createdAt: physioAppointmentsTable.createdAt,
+          updatedAt: physioAppointmentsTable.updatedAt,
+          patientName: sql<
+            string | null
+          >`nullif(trim(concat(coalesce(${patientsTable.firstName}, ''), ' ', coalesce(${patientsTable.lastName}, ''))), '')`,
+          physioName: sql<
+            string | null
+          >`nullif(trim(coalesce(${authUsersTable.fullName}, ${authUsersTable.username}, '')), '')`,
+        })
+        .from(physioAppointmentsTable)
+        .leftJoin(
+          patientsTable,
+          eq(physioAppointmentsTable.patientId, patientsTable.id),
+        )
+        .leftJoin(
+          authUsersTable,
+          eq(physioAppointmentsTable.physioId, authUsersTable.id),
+        )
+        .where(and(...conds))
+        // Oldest request first so the longest-waiting patient is at the
+        // top of the coordinator's queue.
+        .orderBy(physioAppointmentsTable.rescheduleRequestedAt);
+      res.json({ appointments: rows, count: rows.length });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio reschedule queue list failed");
+      res.status(500).json({ code: "PHYSIO_RESCHEDULE_QUEUE_FAILED" });
+    }
+  },
+);
+
 // ── POST /appointments ──────────────────────────────────────────────
 const createBody = z
   .object({
@@ -503,6 +582,68 @@ router.post(
     } catch (err) {
       req.log?.error?.({ err }, "physio appointment cancel failed");
       res.status(500).json({ code: "PHYSIO_APPOINTMENT_CANCEL_FAILED" });
+    }
+  },
+);
+
+// ── POST /appointments/:id/clear-reschedule ─────────────────────────
+// Task #1104 — "Mark handled" action for the coordinator reschedule
+// queue. Clears `reschedule_requested_at` + `reschedule_request_reason`
+// so the request drops out of the queue once a coordinator has actioned
+// it (by rebooking, calling the patient, etc.). Branch-scope guarded
+// like PUT/cancel so a limited-branch user can't clear a sibling
+// branch's request by guessing the id.
+router.post(
+  "/physio/appointments/:id/clear-reschedule",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", null, "edit"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ code: "INVALID_ID" });
+        return;
+      }
+      const scope = resolveRequestBranchScope(req);
+      const findConds: any[] = [
+        eq(physioAppointmentsTable.id, id),
+        eq(physioAppointmentsTable.orgId, orgId),
+      ];
+      const branchFind = branchScopeWhere(physioAppointmentsTable.branchId, scope);
+      if (branchFind) findConds.push(branchFind);
+      const [target] = await db
+        .select({ id: physioAppointmentsTable.id })
+        .from(physioAppointmentsTable)
+        .where(and(...findConds))
+        .limit(1);
+      if (!target) {
+        res.status(404).json({ code: "NOT_FOUND" });
+        return;
+      }
+      const [row] = await db
+        .update(physioAppointmentsTable)
+        .set({
+          rescheduleRequestedAt: null,
+          rescheduleRequestReason: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(physioAppointmentsTable.id, target.id),
+            eq(physioAppointmentsTable.orgId, orgId),
+          ),
+        )
+        .returning();
+      if (!row) {
+        res.status(404).json({ code: "NOT_FOUND" });
+        return;
+      }
+      res.json(row);
+    } catch (err) {
+      req.log?.error?.({ err }, "physio appointment clear-reschedule failed");
+      res.status(500).json({ code: "PHYSIO_APPOINTMENT_CLEAR_RESCHEDULE_FAILED" });
     }
   },
 );

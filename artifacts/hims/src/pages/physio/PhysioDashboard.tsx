@@ -86,6 +86,10 @@ export default function PhysioDashboard() {
   const [queue, setQueue] = useState<PhysioReferral[]>([]);
   const [summary, setSummary] = useState<PhysioReportSummary | null>(null);
   const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
+  // Task #1104 — coordinator "patients waiting to reschedule" queue.
+  // Loaded alongside the rest of the dashboard; degrades gracefully
+  // (the card hides) if the fetch fails so it can never blank the page.
+  const [rescheduleQueue, setRescheduleQueue] = useState<PhysioAppointment[]>([]);
   const [upcomingReviews, setUpcomingReviews] = useState<PhysioUpcomingReview[]>([]);
   const [overdueReviews, setOverdueReviews] = useState<PhysioOverdueReview[]>([]);
   // Package usage + revenue rollup for the manager widget. Loaded
@@ -185,13 +189,18 @@ export default function PhysioDashboard() {
         // so a clinician returning from leave can also triage the
         // whole overdue batch from a dedicated card instead of
         // clicking through individual J4 emails.
-        const [r, sRes, aRes, rvRes, oRes, pkgRes] = await Promise.allSettled([
+        // Task #1104 — also pull the coordinator reschedule queue so a
+        // dedicated card can list patients waiting for a new slot. Same
+        // `allSettled` shape so a failure here can never blank the rest
+        // of the dashboard.
+        const [r, sRes, aRes, rvRes, oRes, pkgRes, rqRes] = await Promise.allSettled([
           physioApi.queueReferrals(),
           physioApi.reportSummary(),
           physioApi.listAppointments({ from: today, to: today, limit: 500 }),
           physioApi.upcomingReviews(10),
           physioApi.listOverdueReviews("me"),
           physioApi.packageStats(),
+          physioApi.rescheduleQueue(),
         ]);
         if (cancelled) return;
         if (r.status === "fulfilled") setQueue(r.value.referrals);
@@ -201,6 +210,7 @@ export default function PhysioDashboard() {
         if (rvRes.status === "fulfilled") setUpcomingReviews(rvRes.value.reviews);
         if (oRes.status === "fulfilled") setOverdueReviews(oRes.value.reviews);
         if (pkgRes.status === "fulfilled") setPackageStats(pkgRes.value);
+        if (rqRes.status === "fulfilled") setRescheduleQueue(rqRes.value.appointments);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -500,6 +510,14 @@ export default function PhysioDashboard() {
         </div>
       )}
 
+      <RescheduleQueueCard
+        rows={rescheduleQueue}
+        loading={loading}
+        onHandled={(id) =>
+          setRescheduleQueue((prev) => prev.filter((a) => a.id !== id))
+        }
+      />
+
       <div className="grid sm:grid-cols-3 gap-3 mb-6">
         <Link href="/physio/referrals">
           <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-referrals">
@@ -609,6 +627,157 @@ export default function PhysioDashboard() {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Task #1104 — format an ISO timestamp into a short, human "requested
+ * on" label for the reschedule queue. Falls back to an em-dash when the
+ * value is missing so the cell never renders "Invalid Date".
+ */
+function fmtRequestedOn(ts: string | null | undefined): string {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Task #1104 — "Patients waiting to reschedule" coordinator queue.
+ *
+ * Reschedule requests land in `physio_notifications_log` as in-app
+ * notifications, but coordinators previously had to scroll the generic
+ * notifications drawer to find them. This card lists every open request
+ * (scheduled appointments with a non-null `reschedule_requested_at`)
+ * with the patient name, the originally-booked slot, when they asked,
+ * the reason they gave, and a "Mark handled" action that clears the
+ * request so it drops out of the queue.
+ *
+ * The header shows a counter badge with the open count. The card hides
+ * itself entirely when the queue is empty (and not loading) so it never
+ * adds clutter to a clean dashboard.
+ */
+function RescheduleQueueCard({
+  rows,
+  loading,
+  onHandled,
+}: {
+  rows: PhysioAppointment[];
+  loading: boolean;
+  onHandled: (id: number) => void;
+}) {
+  const { toast } = useToast();
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const count = rows.length;
+
+  const handleMarkHandled = useCallback(
+    async (id: number) => {
+      setBusyId(id);
+      try {
+        await physioApi.clearReschedule(id);
+        onHandled(id);
+        toast({ title: "Reschedule request marked handled" });
+      } catch (err) {
+        toast({
+          title: "Couldn't mark handled",
+          description: (err as Error).message,
+          variant: "destructive",
+        });
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [onHandled, toast],
+  );
+
+  // Hide the card entirely when there's nothing to show and we're not
+  // still loading — keeps the dashboard tidy for orgs/branches with no
+  // open reschedule requests.
+  if (!loading && count === 0) return null;
+
+  return (
+    <div
+      className="rounded-md border bg-card mb-6"
+      data-testid="card-physio-reschedule-queue"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <CalendarClock className="h-4 w-4 text-emerald-600" />
+        <h2 className="text-sm font-medium">Patients waiting to reschedule</h2>
+        {count > 0 && (
+          <span
+            className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full bg-amber-100 text-amber-800 text-xs font-medium"
+            data-testid="badge-physio-reschedule-queue-count"
+          >
+            {count}
+          </span>
+        )}
+      </div>
+      {loading ? (
+        <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+      ) : (
+        <ul className="divide-y" data-testid="list-physio-reschedule-queue">
+          {rows.map((a) => (
+            <li
+              key={a.id}
+              className="px-4 py-2 flex items-center gap-3 flex-wrap"
+              data-testid={`row-physio-reschedule-${a.id}`}
+            >
+              <div className="min-w-[12ch]">
+                {a.patientName ? (
+                  <div>
+                    <div
+                      className="text-sm font-medium"
+                      data-testid={`text-physio-reschedule-patient-${a.id}`}
+                    >
+                      {a.patientName}
+                    </div>
+                    <div className="text-xs text-muted-foreground">#{a.patientId}</div>
+                  </div>
+                ) : (
+                  <span
+                    className="text-sm"
+                    data-testid={`text-physio-reschedule-patient-${a.id}`}
+                  >
+                    #{a.patientId}
+                  </span>
+                )}
+              </div>
+              <span className="text-xs text-muted-foreground font-mono">
+                {a.appointmentDate} {fmtShortTime(a.startTime)}
+              </span>
+              <span
+                className="text-sm text-muted-foreground truncate max-w-[36ch]"
+                data-testid={`text-physio-reschedule-reason-${a.id}`}
+              >
+                {a.rescheduleRequestReason || "No reason given"}
+              </span>
+              <span
+                className="ml-auto text-xs text-muted-foreground"
+                data-testid={`text-physio-reschedule-requested-${a.id}`}
+              >
+                Asked {fmtRequestedOn(a.rescheduleRequestedAt)}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2"
+                disabled={busyId === a.id}
+                onClick={() => handleMarkHandled(a.id)}
+                data-testid={`btn-physio-reschedule-handled-${a.id}`}
+              >
+                <Check className="h-3.5 w-3.5 mr-1" />
+                {busyId === a.id ? "Saving…" : "Mark handled"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
