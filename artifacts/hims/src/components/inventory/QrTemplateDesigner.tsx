@@ -146,6 +146,13 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
   const [nudgeAnnouncement, setNudgeAnnouncement] = useState("");
   const [isAltResizeMode, setIsAltResizeMode] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const undoStackRef = useRef<Array<{ id: string; prev: TemplateElement }>>([]);
+  const MAX_UNDO = 20;
+
+  const pushUndo = (el: TemplateElement) => {
+    undoStackRef.current.push({ id: el.id, prev: { ...el } });
+    if (undoStackRef.current.length > MAX_UNDO) undoStackRef.current.shift();
+  };
 
   useEffect(() => {
     if (!selectedElementId) {
@@ -258,6 +265,7 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
     const newX = parseFloat(Math.max(0, Math.min(el.x_mm + dx, template.label_width_mm - 5)).toFixed(1));
     const newY = parseFloat(Math.max(0, Math.min(el.y_mm + dy, template.label_height_mm - 3)).toFixed(1));
     if (newX === el.x_mm && newY === el.y_mm) return;
+    pushUndo(el);
     updateElement(id, { x_mm: newX, y_mm: newY });
     setNudgeAnnouncement(`${elementLabel(el)} at X ${newX.toFixed(1)}mm, Y ${newY.toFixed(1)}mm.`);
   };
@@ -274,6 +282,7 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
       const next = Math.max(10, Math.min(cur + delta, 35));
       if (next === cur) return;
       changes.size_mm = next;
+      pushUndo(el);
       updateElement(id, changes);
       setNudgeAnnouncement(`${elementLabel(el)} size ${next}mm.`);
       return;
@@ -298,6 +307,7 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
     }
 
     if (!announced) return;
+    pushUndo(el);
     updateElement(id, changes);
 
     const updatedEl = { ...el, ...changes };
@@ -308,7 +318,41 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
     setNudgeAnnouncement(parts.join(", ") + ".");
   };
 
+  const undoLast = (elId: string) => {
+    const last = undoStackRef.current.pop();
+    if (!last) {
+      setNudgeAnnouncement("Nothing to undo.");
+      return;
+    }
+    const el = elements.find((e) => e.id === last.id);
+    if (!el) {
+      setNudgeAnnouncement("Nothing to undo.");
+      return;
+    }
+    updateElement(last.id, {
+      x_mm: last.prev.x_mm,
+      y_mm: last.prev.y_mm,
+      size_mm: last.prev.size_mm,
+      width_mm: last.prev.width_mm,
+      height_mm: last.prev.height_mm,
+      line_width: last.prev.line_width,
+    });
+    setSelectedElementId(last.id);
+    const parts: string[] = [`Undo. ${elementLabel(el)}`, `X ${last.prev.x_mm.toFixed(1)}mm`, `Y ${last.prev.y_mm.toFixed(1)}mm`];
+    if (last.prev.size_mm !== undefined) parts.push(`size ${last.prev.size_mm}mm`);
+    if (last.prev.width_mm !== undefined) parts.push(`width ${last.prev.width_mm.toFixed(1)}mm`);
+    if (last.prev.height_mm !== undefined) parts.push(`height ${last.prev.height_mm.toFixed(1)}mm`);
+    if (last.prev.line_width !== undefined) parts.push(`thickness ${last.prev.line_width}mm`);
+    setNudgeAnnouncement(parts.join(", ") + ".");
+  };
+
   const handleElementKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, elId: string) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      undoLast(elId);
+      return;
+    }
     const step = e.shiftKey ? 5 : 1;
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, -step, 0); return; }
     if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, step, 0); return; }
@@ -330,9 +374,9 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
   const a11yProps = (el: TemplateElement) => ({
     tabIndex: 0,
     role: "button" as const,
-    "aria-label": `${elementLabel(el)} at X ${el.x_mm.toFixed(1)}mm, Y ${el.y_mm.toFixed(1)}mm. Arrow keys nudge 1mm, Shift+arrow 5mm. Alt+arrow resize 1mm, Shift+Alt+arrow 5mm. Escape to deselect.`,
+    "aria-label": `${elementLabel(el)} at X ${el.x_mm.toFixed(1)}mm, Y ${el.y_mm.toFixed(1)}mm. Arrow keys nudge 1mm, Shift+arrow 5mm. Alt+arrow resize 1mm, Shift+Alt+arrow 5mm. Control+Z to undo. Escape to deselect.`,
     "aria-pressed": el.id === selectedElementId,
-    "aria-keyshortcuts": "ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Shift+Alt+ArrowUp Shift+Alt+ArrowDown Shift+Alt+ArrowLeft Shift+Alt+ArrowRight Escape",
+    "aria-keyshortcuts": "ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Shift+Alt+ArrowUp Shift+Alt+ArrowDown Shift+Alt+ArrowLeft Shift+Alt+ArrowRight Control+Z Escape",
     onFocus: () => setSelectedElementId(el.id),
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => handleElementKeyDown(e, el.id),
     "data-testid": `qr-canvas-element-${el.id}`,

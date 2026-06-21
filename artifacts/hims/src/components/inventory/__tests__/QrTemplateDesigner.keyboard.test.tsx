@@ -273,3 +273,86 @@ describe("QrTemplateDesigner keyboard resize accessibility", () => {
     expect(liveRegion().textContent).toMatch(/QR Code size 21mm/);
   });
 });
+
+describe("QrTemplateDesigner keyboard undo (Ctrl+Z)", () => {
+  it("aria-keyshortcuts and aria-label advertise Control+Z undo", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    expect(qrEl.getAttribute("aria-keyshortcuts") || "").toContain("Control+Z");
+    expect(qrEl.getAttribute("aria-label") || "").toContain("Control+Z to undo");
+  });
+
+  it("Ctrl+Z reverts the last nudge and announces the undo", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 11\.0mm, Y 8\.0mm/);
+    fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true });
+    expect(liveRegion().textContent).toMatch(/Undo\. QR Code, X 10\.0mm, Y 8\.0mm/);
+  });
+
+  it("Meta+Z (mac) also reverts the last nudge", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowDown" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 10\.0mm, Y 9\.0mm/);
+    fireEvent.keyDown(qrEl, { key: "z", metaKey: true });
+    expect(liveRegion().textContent).toMatch(/Undo\. QR Code, X 10\.0mm, Y 8\.0mm/);
+  });
+
+  it("Ctrl+Z reverts the last resize, restoring the prior size", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code size 21mm/);
+    fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true });
+    expect(liveRegion().textContent).toMatch(/Undo\. QR Code, X 10\.0mm, Y 8\.0mm, size 20mm/);
+  });
+
+  it("multiple Ctrl+Z presses unwind operations in reverse order (at least 10 stored)", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    for (let i = 0; i < 12; i++) {
+      fireEvent.keyDown(qrEl, { key: "ArrowRight" });
+    }
+    expect(liveRegion().textContent).toMatch(/QR Code at X 22\.0mm, Y 8\.0mm/);
+    for (let i = 0; i < 11; i++) {
+      fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true });
+    }
+    expect(liveRegion().textContent).toMatch(/Undo\. QR Code, X 11\.0mm, Y 8\.0mm/);
+    fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true });
+    expect(liveRegion().textContent).toMatch(/Undo\. QR Code, X 10\.0mm, Y 8\.0mm/);
+  });
+
+  it("Ctrl+Z with an empty undo stack announces nothing to undo", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true });
+    expect(liveRegion().textContent).toMatch(/Nothing to undo/);
+  });
+
+  it("Ctrl+Shift+Z is not treated as undo (reserved for redo)", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 11\.0mm, Y 8\.0mm/);
+    fireEvent.keyDown(qrEl, { key: "z", ctrlKey: true, shiftKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 11\.0mm, Y 8\.0mm/);
+  });
+
+  it("divider undo restores width and thickness", () => {
+    renderDesigner();
+    const divEl = screen.getByTestId("qr-canvas-element-el_div");
+    divEl.focus();
+    fireEvent.keyDown(divEl, { key: "ArrowDown", altKey: true });
+    expect(liveRegion().textContent).toMatch(/thickness 0\.75mm/);
+    fireEvent.keyDown(divEl, { key: "z", ctrlKey: true });
+    expect(liveRegion().textContent).toMatch(/Undo\..*thickness 0\.5mm/);
+  });
+});
