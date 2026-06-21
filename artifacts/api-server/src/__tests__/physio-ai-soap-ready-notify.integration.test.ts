@@ -22,6 +22,13 @@
  *      is nobody to notify.
  *   4. Calling a non-SOAP function (e.g. generateTreatmentPlan) does
  *      NOT emit a `physio_ai_soap_ready` row.
+ *
+ * Task #1239 — the emit hook also honours BOTH per-(physio, episode)
+ * snoozes and the per-physio mute on `physio_ai_soap_ready` (via
+ * `getReviewSilenceReason`), so a therapist who parked the nudge on one
+ * episode, or muted the type org-wide, sees no row even on regenerate:
+ *   5. An active (physio, episode) snooze suppresses the row.
+ *   6. A per-physio mute on `physio_ai_soap_ready` suppresses the row.
  */
 import "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
@@ -32,6 +39,10 @@ import { sql } from "drizzle-orm";
 import { updatePhysioSettings } from "../services/physio/settings";
 import { buildPhysioEpisodeSoapDraftUrl } from "../services/physio/scheduler";
 import { renderForRow } from "../services/physio/notifications-dispatcher";
+import {
+  setNotificationMute,
+  snoozeReviewForPhysio,
+} from "../services/physio/snoozes";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1233${process.pid}`;
@@ -349,6 +360,65 @@ describe("Task #1233 — physio_ai_soap_ready emit", () => {
 
     await new Promise((r) => setTimeout(r, 200));
     expect(await fetchSoapReadyNotifs()).toEqual([]);
+  });
+
+  it("suppresses the nudge when the physio snoozed this episode", async () => {
+    const epId = await createEpisode(DOCTOR_ID);
+    const sId = await createSession(epId);
+
+    // Park the nudge on this one episode for the assigned physio.
+    await snoozeReviewForPhysio({
+      orgId: ORG_ID,
+      physioId: DOCTOR_ID,
+      episodeId: epId,
+      days: 3,
+      reason: "ignoring AI drafts here",
+    });
+
+    const res = await callGenerateSoap(epId, sId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(typeof res.body?.data?.subjective).toBe("string");
+
+    // Even a non-empty draft writes no audit row — the snooze is
+    // checked before the row is inserted.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await fetchSoapReadyNotifs()).toEqual([]);
+
+    await db.execute(
+      sql`DELETE FROM physio_review_snoozes WHERE org_id = ${ORG_ID};`,
+    );
+  });
+
+  it("suppresses the nudge when the physio muted physio_ai_soap_ready", async () => {
+    const epId = await createEpisode(DOCTOR_ID);
+    const sId = await createSession(epId);
+
+    // Blanket mute the type for this physio across every episode.
+    await setNotificationMute({
+      orgId: ORG_ID,
+      physioId: DOCTOR_ID,
+      notificationType: "physio_ai_soap_ready",
+      muted: true,
+    });
+
+    const res = await callGenerateSoap(epId, sId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(typeof res.body?.data?.subjective).toBe("string");
+
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await fetchSoapReadyNotifs()).toEqual([]);
+
+    // Clearing the mute restores the nudge on a fresh regenerate.
+    await setNotificationMute({
+      orgId: ORG_ID,
+      physioId: DOCTOR_ID,
+      notificationType: "physio_ai_soap_ready",
+      muted: false,
+    });
+    const res2 = await callGenerateSoap(epId, sId);
+    expect(res2.status).toBe(200);
+    await flushEmit();
+    expect(await fetchSoapReadyNotifs()).toHaveLength(1);
   });
 
   it("does not emit physio_ai_soap_ready for a different AI function", async () => {

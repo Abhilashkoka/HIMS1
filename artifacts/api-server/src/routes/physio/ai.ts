@@ -33,7 +33,7 @@ import {
   type PhysioNotificationChannel,
 } from "../../services/physio/notificationTypes";
 import { buildPhysioEpisodeSoapDraftUrl } from "../../services/physio/scheduler";
-import { isNotificationMuted } from "../../services/physio/snoozes";
+import { getReviewSilenceReason } from "../../services/physio/snoozes";
 
 const router = Router();
 
@@ -234,17 +234,22 @@ async function emitPhysioAiSoapReady(p: {
   const physioId = epRows[0]?.primary_physio_id ?? null;
   if (physioId == null) return;
 
-  // Task #1210 — honour the per-physio mute on `physio_ai_soap_ready`
-  // from their personal Notification preferences. Skip before the
-  // dupe check so a muted therapist sees no audit row at all (same
-  // semantics as the late-arrival mute in `routes/physio/sessions.ts`).
-  if (
-    await isNotificationMuted({
-      orgId: p.orgId,
-      physioId,
-      notificationType: "physio_ai_soap_ready",
-    })
-  ) {
+  // Honour BOTH silencing mechanisms before writing the row:
+  //   - the per-(physio, episode) snooze a therapist sets to park the
+  //     nudge on one episode they're intentionally ignoring, and
+  //   - the per-physio mute on `physio_ai_soap_ready` from their
+  //     personal Notification preferences (a blanket "never nudge me").
+  // `getReviewSilenceReason` checks the mute first (cheaper) then the
+  // active snooze, returning "muted" | "snoozed" | null. We skip before
+  // the dupe check so a silenced therapist sees no audit row at all
+  // (same semantics as the late-arrival mute in routes/physio/sessions.ts).
+  const silence = await getReviewSilenceReason({
+    orgId: p.orgId,
+    physioId,
+    episodeId: p.episodeId,
+    notificationType: "physio_ai_soap_ready",
+  });
+  if (silence) {
     return;
   }
 
