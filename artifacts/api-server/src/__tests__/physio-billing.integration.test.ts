@@ -85,11 +85,11 @@ async function seedFixtures(): Promise<void> {
             'other', '+19999991012', ${`p1012@test.local`}, 'active')
     ON CONFLICT (id) DO NOTHING;
   `);
-  // Make sure the org row exists so settings updates have a target.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id) VALUES (${ORG_ID})
-    ON CONFLICT (org_id) DO NOTHING;
-  `);
+  // No manual org_settings seeding: the per-org row is created on first
+  // use by updatePhysioSettings' `INSERT … ON CONFLICT (org_id)` upsert
+  // (the guarantee Task #1110 hardens), and the org_id column + unique
+  // index come from migration `0005_org_settings_org_id.sql`.
+  //
   // Org must have physio module enabled so the feature guard lets
   // requests through. Test fixtures don't go through the
   // settings-toggle UI so we flip it directly.

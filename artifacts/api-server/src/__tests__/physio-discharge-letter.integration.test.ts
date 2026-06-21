@@ -106,10 +106,10 @@ async function seedFixtures(): Promise<void> {
     ON CONFLICT (id) DO NOTHING;
   `);
 
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id) VALUES (${ORG_ID})
-    ON CONFLICT (org_id) DO NOTHING;
-  `);
+  // No manual org_settings seeding: the per-org row is created on first
+  // use by updatePhysioSettings' `INSERT … ON CONFLICT (org_id)` upsert
+  // (the guarantee Task #1110 hardens), and the org_id column + unique
+  // index come from migration `0005_org_settings_org_id.sql`.
   await updatePhysioSettings(ORG_ID, {
     physioModuleEnabled: true,
     actingUserId: USER_ID,
