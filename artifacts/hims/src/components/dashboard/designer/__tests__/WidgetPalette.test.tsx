@@ -111,6 +111,66 @@ describe("WidgetPalette item keyboard accessibility", () => {
   });
 });
 
+describe("WidgetPalette item one-click add", () => {
+  it("clicking the Add button calls onKeyboardAdd at the first free slot and announces", () => {
+    const { onKeyboardAdd } = renderPalette();
+    const addBtn = screen.getByTestId("palette-add-kpi_revenue");
+    fireEvent.click(addBtn);
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    expect(addedItem.widget_key).toBe("kpi_revenue");
+    expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
+  });
+
+  it("Enter key on a palette item does one-click add without entering pickup mode", () => {
+    const { onKeyboardAdd } = renderPalette();
+    const item = screen.getByTestId("palette-item-kpi_revenue");
+    fireEvent.keyDown(item, { key: "Enter" });
+    expect(item).toHaveAttribute("aria-pressed", "false");
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    expect(addedItem.widget_key).toBe("kpi_revenue");
+    expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
+  });
+
+  it("Space key still enters the pickup flow on a palette item", () => {
+    const { onKeyboardAdd } = renderPalette();
+    const item = screen.getByTestId("palette-item-kpi_revenue");
+    fireEvent.keyDown(item, { key: " " });
+    expect(item).toHaveAttribute("aria-pressed", "true");
+    expect(onKeyboardAdd).not.toHaveBeenCalled();
+    expect(liveRegion().textContent).toMatch(/Picked up Revenue KPI/i);
+  });
+
+  it("Add button has correct aria-label", () => {
+    renderPalette();
+    const addBtn = screen.getByTestId("palette-add-kpi_revenue");
+    expect(addBtn).toHaveAttribute("aria-label", "Add Revenue KPI to dashboard");
+  });
+
+  it("non-grabbed palette item aria-label mentions Enter to add and Space to pick up", () => {
+    renderPalette();
+    const item = screen.getByTestId("palette-item-kpi_revenue");
+    const label = item.getAttribute("aria-label") || "";
+    expect(label).toMatch(/Press Enter to add now/);
+    expect(label).toMatch(/Space to pick up and position/);
+  });
+
+  it("Enter while a palette item is grabbed drops at the chosen position (does not one-click add)", () => {
+    const { onKeyboardAdd } = renderPalette();
+    const item = screen.getByTestId("palette-item-kpi_revenue");
+    fireEvent.keyDown(item, { key: " " });
+    fireEvent.keyDown(item, { key: "ArrowRight" });
+    fireEvent.keyDown(item, { key: "Enter" });
+    expect(item).toHaveAttribute("aria-pressed", "false");
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [, position] = onKeyboardAdd.mock.calls[0];
+    expect(position).toEqual({ x: 1, y: 5, w: 4, h: 2 });
+  });
+});
+
 describe("WidgetPalette AI suggestion keyboard accessibility", () => {
   const SUGGESTIONS = [
     { widget_key: "kpi_revenue", reason: "Top metric for finance leads" },

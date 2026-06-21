@@ -50,9 +50,10 @@ interface PaletteItemProps {
   isKbGrabbed: boolean;
   kbDropLabel?: string;
   onGripKeyDown: (e: React.KeyboardEvent<HTMLDivElement>, item: any) => void;
+  onQuickAdd?: (item: any) => void;
 }
 
-function PaletteItem({ item, onDragStart, isKbGrabbed, kbDropLabel, onGripKeyDown }: PaletteItemProps) {
+function PaletteItem({ item, onDragStart, isKbGrabbed, kbDropLabel, onGripKeyDown, onQuickAdd }: PaletteItemProps) {
   const moduleColor = MODULE_COLORS[item.module_source] || MODULE_COLORS.cross_module;
   return (
     <div
@@ -76,7 +77,7 @@ function PaletteItem({ item, onDragStart, isKbGrabbed, kbDropLabel, onGripKeyDow
       aria-label={
         isKbGrabbed
           ? `${item.widget_name}, picked up.${kbDropLabel ? ` ${kbDropLabel}.` : ""} Use arrow keys to move, Space or Enter to drop, Escape to cancel.`
-          : `${item.widget_name}. Press Space to pick up and add to the dashboard.`
+          : `${item.widget_name}. Press Enter to add now, or Space to pick up and position.`
       }
       aria-pressed={isKbGrabbed}
       aria-roledescription="draggable widget"
@@ -94,6 +95,18 @@ function PaletteItem({ item, onDragStart, isKbGrabbed, kbDropLabel, onGripKeyDow
           <span className="text-[9px] text-gray-400">{item.default_width}x{item.default_height}</span>
         </div>
       </div>
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onQuickAdd?.(item);
+        }}
+        className="flex-shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 text-[9px] font-semibold text-blue-600 hover:text-white bg-blue-100 hover:bg-blue-600 px-1.5 py-0.5 rounded transition-all"
+        aria-label={`Add ${item.widget_name} to dashboard`}
+        data-testid={`palette-add-${item.widget_key}`}
+        tabIndex={-1}
+      >
+        Add
+      </button>
     </div>
   );
 }
@@ -250,7 +263,10 @@ export default function WidgetPalette({
     setKbDropPos(null);
   };
 
-  const handleAiSuggestionKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, item: any) => {
+  // Enter does a one-click add at the next free slot (when not in pickup
+  // mode); Space still enters the position-picking flow. Shared by both the
+  // main palette items and the AI suggestion cards.
+  const handleQuickAddKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, item: any) => {
     if (e.key === "Enter" && kbGrabbedKey === null) {
       e.preventDefault();
       e.stopPropagation();
@@ -315,7 +331,7 @@ export default function WidgetPalette({
                       e.dataTransfer.effectAllowed = "copy";
                       onDragStart?.(item);
                     }}
-                    onKeyDown={(e) => handleAiSuggestionKeyDown(e, item)}
+                    onKeyDown={(e) => handleQuickAddKeyDown(e, item)}
                     className={`flex items-center gap-2 bg-white rounded-lg p-1.5 border cursor-grab hover:border-purple-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
                       isGrabbed ? "border-purple-500 ring-2 ring-purple-500" : "border-purple-100"
                     }`}
@@ -388,7 +404,8 @@ export default function WidgetPalette({
                         onDragStart={onDragStart}
                         isKbGrabbed={kbGrabbedKey === item.widget_key}
                         kbDropLabel={dropLabel(item)}
-                        onGripKeyDown={handleItemKeyDown}
+                        onGripKeyDown={handleQuickAddKeyDown}
+                        onQuickAdd={handleQuickAdd}
                       />
                     </div>
                   ))}
