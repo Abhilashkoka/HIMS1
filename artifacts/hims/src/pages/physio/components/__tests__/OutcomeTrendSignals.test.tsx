@@ -65,11 +65,41 @@ describe("computeOutcomeTrendSignals", () => {
     });
   });
 
-  it("names the heuristic threshold when an instrument has no published MCID", () => {
-    // WOMAC has a known direction but no published MCID, so the
-    // generic 5%-of-max fallback applies (5% of 96 = 4.8). The chip
-    // message should call out the heuristic basis, not pretend an
-    // MCID exists.
+  it("uses WOMAC's published MCID rather than the generic 5%-of-max rule", () => {
+    // WOMAC's published MCID is 9.1 points (shared SCORE_MCIDS).
+    // A 10-point rise clears it, so the chip should cite the MCID
+    // rather than the old 5%-of-max heuristic.
+    const signals = computeOutcomeTrendSignals([
+      score({
+        id: 1,
+        scoreDate: "2026-04-01",
+        scoreName: "WOMAC",
+        rawScore: "20",
+        maxScore: "96",
+      }),
+      score({
+        id: 2,
+        scoreDate: "2026-04-15",
+        scoreName: "WOMAC",
+        rawScore: "30",
+        maxScore: "96",
+      }),
+    ]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      scoreName: "WOMAC",
+      kind: "regressed",
+      delta: 10,
+      thresholdSource: "mcid",
+      message: "WOMAC worsened by 10 since last reading (MCID 9.1)",
+    });
+    expect(signals[0].thresholdValue).toBeCloseTo(9.1, 5);
+  });
+
+  it("stays quiet on a WOMAC change below its published MCID", () => {
+    // A 6-point WOMAC rise sits under the 9.1-point MCID, so it
+    // should no longer trip a regression chip the way the old
+    // 5%-of-96 (= 4.8) heuristic would have.
     const signals = computeOutcomeTrendSignals([
       score({
         id: 1,
@@ -86,15 +116,7 @@ describe("computeOutcomeTrendSignals", () => {
         maxScore: "96",
       }),
     ]);
-    expect(signals).toHaveLength(1);
-    expect(signals[0]).toMatchObject({
-      scoreName: "WOMAC",
-      kind: "regressed",
-      delta: 6,
-      thresholdSource: "heuristic",
-      message: "WOMAC worsened by 6 since last reading (5% of max ≈ 4.8)",
-    });
-    expect(signals[0].thresholdValue).toBeCloseTo(4.8, 5);
+    expect(signals).toEqual([]);
   });
 
   it("does not flag a 1-point NPRS bump as a regression (below the 2-point MCID)", () => {
@@ -627,7 +649,7 @@ describe("<OutcomeTrendSignals />", () => {
     expect(note.textContent).toContain("(MCID 2)");
   });
 
-  it("tags a heuristic-backed chip with a distinct '5% of max' basis badge", () => {
+  it("tags a WOMAC chip with an MCID basis badge naming its published value", () => {
     render(
       <OutcomeTrendSignals
         scores={[
@@ -642,18 +664,16 @@ describe("<OutcomeTrendSignals />", () => {
             id: 2,
             scoreDate: "2026-04-15",
             scoreName: "WOMAC",
-            rawScore: "26",
+            rawScore: "30",
             maxScore: "96",
           }),
         ]}
       />,
     );
-    const badge = screen.getByTestId(
-      "outcome-trend-signal-basis-heuristic-WOMAC",
-    );
-    expect(badge.textContent).toBe("5% of max");
-    expect(badge.getAttribute("title")).toContain("no published MCID");
+    const badge = screen.getByTestId("outcome-trend-signal-basis-mcid-WOMAC");
+    expect(badge.textContent).toBe("MCID");
+    expect(badge.getAttribute("title")).toContain("published MCID of 9.1");
     const note = screen.getByTestId("outcome-trend-signal-regressed-WOMAC");
-    expect(note.textContent).toContain("5% of max ≈ 4.8");
+    expect(note.textContent).toContain("(MCID 9.1)");
   });
 });
