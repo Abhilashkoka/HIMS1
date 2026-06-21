@@ -5,6 +5,7 @@ import {
   physioApi,
   describePhysioSaveError,
   type PhysioDischargeAssessment,
+  type PhysioDischargeLetterSend,
   type PhysioEpisode,
   type PhysioSession,
   type PhysioOutcomeScore,
@@ -110,6 +111,70 @@ function Section({
   );
 }
 
+function formatSendDate(value: string): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
+function recipientLabel(r: { role: string; name: string | null; email: string }): string {
+  if (r.role === "patient") return r.name ? `patient (${r.name})` : "patient";
+  if (r.role === "referring_doctor") return r.name ?? "referring clinician";
+  return r.name ?? r.email;
+}
+
+// Compact audit strip showing who the discharge letter was emailed
+// to and when, e.g. "Emailed to patient on 5 May 2026, to Dr Patel on
+// 5 May 2026". Visible to anyone with view access to the discharge.
+function LetterSendHistory({ sends }: { sends: PhysioDischargeLetterSend[] }) {
+  if (sends.length === 0) return null;
+  return (
+    <div
+      className="rounded-md border bg-muted/40 px-4 py-2.5 text-xs space-y-1.5"
+      data-testid="physio-discharge-send-history"
+    >
+      <div className="font-medium text-muted-foreground flex items-center gap-1.5">
+        <Mail className="h-3.5 w-3.5" /> Email history
+      </div>
+      <ul className="space-y-1">
+        {sends.map((s) => {
+          const when = formatSendDate(s.sentAt);
+          const parts = (s.recipients ?? []).map(
+            (r) => `to ${recipientLabel(r)} on ${when}`,
+          );
+          const summary =
+            parts.length > 0
+              ? `Emailed ${parts.join(", ")}`
+              : `Emailed to ${(s.recipientEmails ?? []).join(", ") || "recipients"} on ${when}`;
+          return (
+            <li
+              key={s.id}
+              className={s.success ? "text-foreground" : "text-destructive"}
+              data-testid={`physio-discharge-send-${s.id}`}
+            >
+              {s.success ? (
+                <span>{summary}</span>
+              ) : (
+                <span>
+                  Failed to email on {when}
+                  {s.errorMessage ? ` — ${s.errorMessage}` : ""}
+                </span>
+              )}
+              {s.sentByName && (
+                <span className="text-muted-foreground"> · by {s.sentByName}</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 const REASONS: { value: DischargeReason; label: string }[] = [
   { value: "goals_met", label: "Goals met" },
   { value: "plateau", label: "Plateau" },
@@ -147,6 +212,7 @@ export default function PhysioDischarge() {
   const [emailExtras, setEmailExtras] = useState("");
   const [discharge, setDischarge] = useState<PhysioDischargeAssessment | null>(null);
   const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
+  const [letterSends, setLetterSends] = useState<PhysioDischargeLetterSend[]>([]);
 
   const [reason, setReason] = useState<DischargeReason>("goals_met");
   const [finalPainScore, setFinalPainScore] = useState("");
@@ -182,6 +248,15 @@ export default function PhysioDischarge() {
 
   const isLocked = discharge?.dischargeLetterSent === true;
 
+  const refreshLetterSends = useCallback(async (dischargeId: number) => {
+    try {
+      const { sends } = await physioApi.listDischargeLetterSends(dischargeId);
+      setLetterSends(sends);
+    } catch {
+      // non-fatal — the history strip is best-effort
+    }
+  }, []);
+
   const populateFromRow = useCallback((d: PhysioDischargeAssessment) => {
     setDischarge(d);
     if (d.dischargeLetterSent === true) setSigned(true);
@@ -214,11 +289,13 @@ export default function PhysioDischarge() {
           const d = await physioApi.getDischargeById(routeDischargeId);
           if (cancelled) return;
           populateFromRow(d);
+          void refreshLetterSends(d.id);
         } else {
           const r = await physioApi.getDischarge(episodeId);
           if (cancelled) return;
           if (r.discharge) {
             populateFromRow(r.discharge);
+            void refreshLetterSends(r.discharge.id);
             // Bookmark the canonical URL
             setLocation(`/physio/episodes/${episodeId}/discharge/${r.discharge.id}`, { replace: true });
           }
@@ -467,6 +544,7 @@ export default function PhysioDischarge() {
         description: `Sent to ${result.recipients.length} recipient${result.recipients.length === 1 ? "" : "s"}${missingNote}.`,
       });
       setEmailDialogOpen(false);
+      void refreshLetterSends(discharge.id);
     } catch (e) {
       const err = e as Error & { body?: { code?: string; missing?: string[]; email?: string; message?: string } };
       const code = err?.body?.code;
@@ -620,6 +698,8 @@ export default function PhysioDischarge() {
             )}
           </div>
         </div>
+
+        <LetterSendHistory sends={letterSends} />
 
         <Section
           id="summary"

@@ -593,6 +593,13 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+  // Audit trail of discharge-letter emails for a discharge, newest
+  // first. Visible to anyone with view access to the discharge so the
+  // PhysioDischarge screen can show who has already been emailed.
+  listDischargeLetterSends: async (id: number) =>
+    jsonOrThrow<{ sends: PhysioDischargeLetterSend[] }>(
+      await authFetch(`/api/physio/discharge/${id}/letter-sends`),
+    ),
 
   // ── Phase 8 — Outcome Scores ──────────────────────────────────
   listOutcomes: async (episodeId: number) =>
@@ -1765,6 +1772,29 @@ export interface PhysioDischargeAssessment {
   aiDischargeSummary: string | null;
   dischargeLetterSent: boolean;
   dischargeLetterSentAt: string | null;
+  createdAt: string;
+}
+
+export type DischargeLetterRecipientRole = "patient" | "referring_doctor" | "additional";
+export interface DischargeLetterRecipient {
+  role: DischargeLetterRecipientRole;
+  name: string | null;
+  email: string;
+}
+export interface PhysioDischargeLetterSend {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  dischargeId: number;
+  episodeId: number;
+  sentBy: number | null;
+  sentByName: string | null;
+  recipients: DischargeLetterRecipient[];
+  recipientEmails: string[] | null;
+  success: boolean;
+  errorMessage: string | null;
+  attachmentFilename: string | null;
+  sentAt: string;
   createdAt: string;
 }
 

@@ -19,13 +19,14 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import {
   physioDischargeAssessmentsTable,
+  physioDischargeLetterSendsTable,
   physioCareEpisodesTable,
   physioReferralsTable,
   patientsTable,
   doctorsTable,
   brandingSettingsTable,
 } from "@workspace/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
@@ -1221,18 +1222,34 @@ router.post(
         return;
       }
 
-      const recipients: string[] = [];
+      // Track recipients with their role so the audit trail can read
+      // back "to patient, to Dr Patel, to extra@x.com". A single
+      // address can serve more than one role (rare), but we dedupe the
+      // actual send list below by lowercased email.
+      const recipientRecords: {
+        role: "patient" | "referring_doctor" | "additional";
+        name: string | null;
+        email: string;
+      }[] = [];
       const missing: string[] = [];
 
       if (parsed.data.toPatient) {
         const email = loaded.ctx.patient?.email;
-        if (email && EMAIL_RE.test(email)) recipients.push(email);
-        else missing.push("patient");
+        if (email && EMAIL_RE.test(email)) {
+          const name = loaded.ctx.patient
+            ? `${loaded.ctx.patient.firstName} ${loaded.ctx.patient.lastName}`.trim()
+            : null;
+          recipientRecords.push({ role: "patient", name: name || null, email });
+        } else missing.push("patient");
       }
       if (parsed.data.toReferringDoctor) {
         const email = loaded.ctx.referringDoctor?.email;
-        if (email && EMAIL_RE.test(email)) recipients.push(email);
-        else missing.push("referring_doctor");
+        if (email && EMAIL_RE.test(email)) {
+          const name = loaded.ctx.referringDoctor
+            ? `Dr. ${loaded.ctx.referringDoctor.firstName} ${loaded.ctx.referringDoctor.lastName}`.trim()
+            : null;
+          recipientRecords.push({ role: "referring_doctor", name: name || null, email });
+        } else missing.push("referring_doctor");
       }
       for (const raw of parsed.data.additionalEmails ?? []) {
         const trimmed = raw.trim();
@@ -1241,21 +1258,23 @@ router.post(
           res.status(400).json({ code: "INVALID_EMAIL", email: trimmed });
           return;
         }
-        recipients.push(trimmed);
+        recipientRecords.push({ role: "additional", name: null, email: trimmed });
       }
 
-      if (missing.length > 0 && recipients.length === 0) {
+      if (missing.length > 0 && recipientRecords.length === 0) {
         res.status(422).json({ code: "MISSING_RECIPIENT_EMAIL", missing });
         return;
       }
-      if (recipients.length === 0) {
+      if (recipientRecords.length === 0) {
         res.status(400).json({ code: "NO_RECIPIENTS" });
         return;
       }
 
       // Dedupe — physios sometimes tick "patient" and also paste the
       // patient's email into the extra field.
-      const unique = Array.from(new Set(recipients.map((r) => r.toLowerCase())));
+      const unique = Array.from(
+        new Set(recipientRecords.map((r) => r.email.toLowerCase())),
+      );
 
       // Send a short plain-text intro inline and ship the formal
       // letter as a PDF attachment. Inline HTML letters get stripped
@@ -1269,26 +1288,110 @@ router.post(
         : `Patient #${loaded.ctx.discharge.patientId}`;
       const subject = `${loaded.ctx.brand.brandName}: Physiotherapy discharge letter — ${patientName}`;
 
-      const sent = await sendMail({
-        to: unique,
-        subject,
-        text,
-        attachments: [
-          {
-            filename,
-            content: pdfBuffer,
-            contentType: "application/pdf",
-          },
-        ],
-      });
+      // Record one audit row per send attempt (not per recipient), so
+      // the discharge screen can show who was emailed and when. We log
+      // failures too — a clinician needs to know an attempt was made.
+      // The audit write must never mask the real send outcome, so it is
+      // wrapped in its own try/catch.
+      const recordSend = async (
+        success: boolean,
+        errorMessage: string | null,
+      ) => {
+        try {
+          await db.insert(physioDischargeLetterSendsTable).values({
+            orgId,
+            branchId: ep.branchId ?? null,
+            dischargeId: loaded.ctx.discharge.id,
+            episodeId: loaded.ctx.discharge.episodeId,
+            sentBy: req.user?.userId ?? null,
+            sentByName: req.user?.username ?? null,
+            recipients: recipientRecords as any,
+            recipientEmails: unique,
+            success,
+            errorMessage,
+            attachmentFilename: filename,
+          } as any);
+        } catch (logErr) {
+          req.log?.error?.({ err: logErr }, "physio discharge send audit log failed");
+        }
+      };
+
+      let sent: boolean;
+      try {
+        sent = await sendMail({
+          to: unique,
+          subject,
+          text,
+          attachments: [
+            {
+              filename,
+              content: pdfBuffer,
+              contentType: "application/pdf",
+            },
+          ],
+        });
+      } catch (sendErr: any) {
+        await recordSend(false, String(sendErr?.message ?? sendErr ?? "send failed").slice(0, 1000));
+        throw sendErr;
+      }
       if (!sent) {
         res.status(503).json({ code: "EMAIL_NOT_CONFIGURED" });
         return;
       }
+      await recordSend(true, null);
       res.json({ sent: true, recipients: unique, missing, attachment: filename });
     } catch (err) {
       req.log?.error?.({ err }, "physio discharge email-letter failed");
       res.status(500).json({ code: "PHYSIO_DISCHARGE_EMAIL_FAILED" });
+    }
+  },
+);
+
+// Audit trail of discharge-letter emails for a discharge. Anyone with
+// view access to the discharge can read it (same RBAC + branch scope
+// as the discharge GET) so clinicians can see who has already been
+// emailed and avoid double-sending. Newest first.
+router.get(
+  "/physio/discharge/:id/letter-sends",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
+      const [existing] = await db
+        .select({
+          id: physioDischargeAssessmentsTable.id,
+          episodeId: physioDischargeAssessmentsTable.episodeId,
+        })
+        .from(physioDischargeAssessmentsTable)
+        .where(
+          and(
+            eq(physioDischargeAssessmentsTable.id, id),
+            eq(physioDischargeAssessmentsTable.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!existing) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      // Branch-scope guard via the parent episode.
+      const ep = await loadVisibleEpisode(req, existing.episodeId);
+      if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const sends = await db
+        .select()
+        .from(physioDischargeLetterSendsTable)
+        .where(
+          and(
+            eq(physioDischargeLetterSendsTable.dischargeId, id),
+            eq(physioDischargeLetterSendsTable.orgId, orgId),
+          ),
+        )
+        .orderBy(desc(physioDischargeLetterSendsTable.sentAt));
+      res.json({ sends });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio discharge letter-sends list failed");
+      res.status(500).json({ code: "PHYSIO_DISCHARGE_SENDS_FAILED" });
     }
   },
 );

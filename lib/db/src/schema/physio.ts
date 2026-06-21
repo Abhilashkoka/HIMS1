@@ -385,6 +385,43 @@ export const physioDischargeAssessmentsTable = pgTable(
 );
 
 /**
+ * physio_discharge_letter_sends — audit trail of every discharge
+ * letter email.
+ *
+ * One row per `email-letter` POST (not per recipient). `recipients`
+ * captures the structured breakdown so the UI can render lines like
+ * "Emailed to patient on 5 May 2026, to Dr Patel on 5 May 2026":
+ *   [{ role: "patient" | "referring_doctor" | "additional",
+ *      name: string | null, email: string }]
+ * Failed sends are recorded too (`success = false`, `errorMessage`
+ * populated) so clinicians can see an attempt was made and retried.
+ * Visible to anyone with view access to the parent discharge.
+ */
+export const physioDischargeLetterSendsTable = pgTable(
+  "physio_discharge_letter_sends",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    dischargeId: integer("discharge_id").notNull(),
+    episodeId: integer("episode_id").notNull(),
+    sentBy: integer("sent_by"),
+    sentByName: varchar("sent_by_name", { length: 200 }),
+    recipients: jsonb("recipients").notNull(),
+    recipientEmails: text("recipient_emails").array(),
+    success: boolean("success").notNull().default(true),
+    errorMessage: text("error_message"),
+    attachmentFilename: varchar("attachment_filename", { length: 255 }),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    dischargeIdx: index("physio_discharge_sends_discharge_idx").on(t.dischargeId),
+    orgBranchIdx: index("physio_discharge_sends_org_branch_idx").on(t.orgId, t.branchId),
+  }),
+);
+
+/**
  * physio_hep_programs — Phase 6.
  *
  * Versioned per episode (one row per version). At most one row per
