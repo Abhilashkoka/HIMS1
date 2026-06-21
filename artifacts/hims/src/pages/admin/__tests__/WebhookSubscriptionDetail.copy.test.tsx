@@ -574,6 +574,103 @@ describe("WebhookSubscriptionDetail — copy payload/response", () => {
     expect(headers).toContain("content-type: application/json");
   });
 
+  it("renders the formatted payload-size column for each delivery row", async () => {
+    const ROWS = [
+      { ...DELIVERY_ROW, id: 7, request_body_bytes: 23 },
+      { ...DELIVERY_ROW, id: 8, request_body_bytes: 2048 },
+      { ...DELIVERY_ROW, id: 9, request_body_bytes: 153_600 },
+      { ...DELIVERY_ROW, id: 10, request_body_bytes: null },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/42/deliveries") && url.includes("limit=")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: ROWS, nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+
+    // Column header is present
+    expect(await screen.findByTestId("th-payload-size")).toHaveTextContent("Payload size");
+
+    // Each row shows the 1024-based human-readable byte value
+    expect((await screen.findByTestId("cell-payload-size-7")).textContent).toBe("23 B");
+    expect(screen.getByTestId("cell-payload-size-8").textContent).toBe("2.00 KB");
+    expect(screen.getByTestId("cell-payload-size-9").textContent).toBe("150 KB");
+    // A row with no recorded byte count falls back to "0 B"
+    expect(screen.getByTestId("cell-payload-size-10").textContent).toBe("0 B");
+  });
+
+  it("cycles the sort icon and sends sort=size_desc / size_asc on header clicks", async () => {
+    const listUrls: string[] = [];
+    const ROWS = [
+      { ...DELIVERY_ROW, id: 7, request_body_bytes: 23 },
+      { ...DELIVERY_ROW, id: 8, request_body_bytes: 2048 },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/42/deliveries") && url.includes("limit=")) {
+          listUrls.push(url);
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: ROWS, nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+
+    const header = await screen.findByTestId("th-payload-size");
+
+    // Unsorted: neutral up/down icon, no sort param on the initial list query
+    await waitFor(() => expect(listUrls.length).toBeGreaterThan(0));
+    expect(header.querySelector(".lucide-arrow-up-down")).not.toBeNull();
+    expect(header.querySelector(".lucide-arrow-down")).toBeNull();
+    expect(header.querySelector(".lucide-arrow-up")).toBeNull();
+    expect(listUrls.every((u) => !u.includes("sort="))).toBe(true);
+
+    // First click → descending: down arrow + sort=size_desc
+    fireEvent.click(header);
+    await waitFor(() => {
+      expect(header.querySelector(".lucide-arrow-down")).not.toBeNull();
+    });
+    expect(header.querySelector(".lucide-arrow-up-down")).toBeNull();
+    await waitFor(() => {
+      expect(listUrls.some((u) => u.includes("sort=size_desc"))).toBe(true);
+    });
+
+    // Second click → ascending: up arrow + sort=size_asc
+    fireEvent.click(header);
+    await waitFor(() => {
+      expect(header.querySelector(".lucide-arrow-up")).not.toBeNull();
+    });
+    expect(header.querySelector(".lucide-arrow-down")).toBeNull();
+    await waitFor(() => {
+      expect(listUrls.some((u) => u.includes("sort=size_asc"))).toBe(true);
+    });
+
+    // Third click → back to unsorted: neutral icon, latest query drops sort
+    fireEvent.click(header);
+    await waitFor(() => {
+      expect(header.querySelector(".lucide-arrow-up-down")).not.toBeNull();
+    });
+    expect(header.querySelector(".lucide-arrow-up")).toBeNull();
+    await waitFor(() => {
+      expect(listUrls[listUrls.length - 1].includes("sort=")).toBe(false);
+    });
+  });
+
   it("disables the response Copy button when no response body was captured", async () => {
     const NO_RESP_DETAIL = {
       ...DELIVERY_DETAIL,
