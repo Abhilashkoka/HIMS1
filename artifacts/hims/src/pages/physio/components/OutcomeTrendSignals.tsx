@@ -105,6 +105,53 @@ function formatDelta(n: number): string {
   return n.toFixed(1);
 }
 
+const MONTH_ABBR = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+/**
+ * Deterministic "1 Feb 2026"-style label for a reading's timestamp.
+ * Uses UTC parts so the rendered date doesn't shift with the viewer's
+ * timezone (and stays stable in tests).
+ */
+function formatBaselineDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCDate()} ${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+/**
+ * How long before the latest reading the baseline was taken, phrased
+ * as "N days/weeks/months ago". This is the clinical signal: a small
+ * drift across many weeks reads very differently from the same drift
+ * across a few days, so we surface the span the regression unfolded
+ * over rather than just the magnitude.
+ */
+function formatBaselineAge(baselineMs: number, latestMs: number): string {
+  const days = Math.max(0, Math.round((latestMs - baselineMs) / MS_PER_DAY));
+  if (days < 14) {
+    return days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+  const weeks = Math.round(days / 7);
+  if (weeks < 9) {
+    return `${weeks} weeks ago`;
+  }
+  const months = Math.round(days / 30);
+  return months === 1 ? "1 month ago" : `${months} months ago`;
+}
+
 /**
  * Human-readable reference to the threshold that tripped a signal,
  * naming the published MCID value when one applies or the generic
@@ -216,23 +263,31 @@ export function computeOutcomeTrendSignals(
     // Skipped when the latest step already fired a regression so we
     // don't double-flag the same instrument.
     if (!regressedFlagged) {
-      const baselineDelta =
-        latest.changeFromBaseline != null
-          ? latest.changeFromBaseline
-          : latest.value - readings[0].value;
+      // When the backend supplies changeFromBaseline the true baseline
+      // reading may sit outside this slice, so we can't name its date.
+      // Otherwise the earliest reading IS the baseline and we surface
+      // both its date and how long ago it was taken.
+      const usingBackendBaseline = latest.changeFromBaseline != null;
+      const baseline = readings[0];
+      const baselineDelta = usingBackendBaseline
+        ? latest.changeFromBaseline!
+        : latest.value - baseline.value;
       const worsenedFromBaseline =
         direction === "lower_better"
           ? baselineDelta >= threshold.value
           : -baselineDelta >= threshold.value;
       if (worsenedFromBaseline) {
         const magnitude = Math.abs(baselineDelta);
+        const message = usingBackendBaseline
+          ? `${name} is ${formatDelta(magnitude)} worse than baseline (${thresholdRef})`
+          : `${name} is ${formatDelta(magnitude)} worse than baseline of ${formatBaselineDate(baseline.date)}, ${formatBaselineAge(baseline.date, latest.date)} (${thresholdRef})`;
         signals.push({
           scoreName: name,
           kind: "baseline_regression",
           delta: magnitude,
           thresholdValue: threshold.value,
           thresholdSource: threshold.source,
-          message: `${name} is ${formatDelta(magnitude)} worse than baseline (${thresholdRef})`,
+          message,
         });
       }
     }

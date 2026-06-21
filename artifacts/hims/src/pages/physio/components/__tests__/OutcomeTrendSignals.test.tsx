@@ -279,6 +279,63 @@ describe("computeOutcomeTrendSignals", () => {
         delta: 12,
         thresholdValue: 10,
         thresholdSource: "mcid",
+        // Baseline reading was 1 Feb 2026; the latest is 15 Mar 2026,
+        // so the drift has unfolded over ~6 weeks. The chip names both
+        // the baseline date and how long ago it was taken.
+        message:
+          "ODI is 12 worse than baseline of 1 Feb 2026, 6 weeks ago (MCID 10)",
+      });
+    });
+
+    it("names the baseline date and age across a longer 5-month drift", () => {
+      // Per-step climbs of 3 stay under ODI's MCID of 10, so only the
+      // cumulative baseline drift fires. The baseline reading is 1 Jan
+      // 2026 and the latest is ~5 months later, so the chip surfaces a
+      // months-scale age rather than weeks.
+      const signals = computeOutcomeTrendSignals([
+        score({ id: 1, scoreDate: "2026-01-01", scoreName: "ODI", rawScore: "10", maxScore: "100" }),
+        score({ id: 2, scoreDate: "2026-02-15", scoreName: "ODI", rawScore: "11", maxScore: "100" }),
+        score({ id: 3, scoreDate: "2026-04-01", scoreName: "ODI", rawScore: "16", maxScore: "100" }),
+        score({ id: 4, scoreDate: "2026-06-01", scoreName: "ODI", rawScore: "22", maxScore: "100" }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        scoreName: "ODI",
+        kind: "baseline_regression",
+        delta: 12,
+        message:
+          "ODI is 12 worse than baseline of 1 Jan 2026, 5 months ago (MCID 10)",
+      });
+    });
+
+    it("does not break (and omits the date) with only two readings via backend baseline", () => {
+      // The minimal two-reading case where the backend supplies the
+      // baseline. The true baseline reading isn't in this slice, so we
+      // can't name its date — the chip falls back to the dateless copy
+      // and the new date/age code path stays inert.
+      const signals = computeOutcomeTrendSignals([
+        score({
+          id: 1,
+          scoreDate: "2026-03-01",
+          scoreName: "ODI",
+          rawScore: "20",
+          maxScore: "100",
+          changeFromBaseline: "10",
+        }),
+        score({
+          id: 2,
+          scoreDate: "2026-03-15",
+          scoreName: "ODI",
+          rawScore: "22",
+          maxScore: "100",
+          changeFromBaseline: "12",
+        }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        scoreName: "ODI",
+        kind: "baseline_regression",
+        delta: 12,
         message: "ODI is 12 worse than baseline (MCID 10)",
       });
     });
