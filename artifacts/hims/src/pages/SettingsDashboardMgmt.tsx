@@ -10,6 +10,8 @@ import WidgetPalette from "@/components/dashboard/designer/WidgetPalette";
 import ConfigPanel from "@/components/dashboard/designer/ConfigPanel";
 import DesignerToolbar from "@/components/dashboard/designer/DesignerToolbar";
 import { UndoRedoManager } from "@/components/dashboard/designer/UndoRedoManager";
+import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import PersonaliseMode from "@/components/dashboard/personalisation/PersonaliseMode";
 import RealtimeDashboardRenderer from "@/components/dashboard/RealtimeDashboardRenderer";
 import WidgetBuilder from "@/components/dashboard/WidgetBuilder";
@@ -209,6 +211,7 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
   const { data: dashboardData, reload } = useFetch<any>(`/api/dashboards/${dashboardId}`, [dashboardId]);
   const { data: widgetLib } = useFetch<any[]>("/api/dashboards/widget-library");
   const { accessToken } = useAuth();
+  const { toast } = useToast();
 
   const [dashboard, setDashboard] = useState<any>(null);
   const [widgets, setWidgets] = useState<any[]>([]);
@@ -302,7 +305,19 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
     pushHistory(newWidgets);
   }, [widgets, pushHistory]);
 
-  const handleDropFromPalette = useCallback(async (libraryItem: any, position: { x: number; y: number; w: number; h: number }) => {
+  const handleUndoQuickAdd = useCallback(async (widget: any) => {
+    if (!accessToken || !widget) return;
+    try {
+      await apiFetch(`/api/dashboards/${dashboardId}/widgets/${widget.id}`, accessToken, { method: "DELETE" });
+    } catch (e) { console.error("Undo add failed", e); }
+    let nextWidgets: any[] = [];
+    setWidgets(prev => { nextWidgets = prev.filter(w => w.id !== widget.id); return nextWidgets; });
+    setSelectedWidgetId(prev => (prev === widget.id ? null : prev));
+    setWidgetData(prev => { const next = { ...prev }; delete next[widget.id]; return next; });
+    pushHistory(nextWidgets);
+  }, [accessToken, dashboardId, pushHistory]);
+
+  const handleDropFromPalette = useCallback(async (libraryItem: any, position: { x: number; y: number; w: number; h: number }, opts?: { quickAdd?: boolean }) => {
     setDroppingItem(undefined);
     if (!accessToken) return;
     try {
@@ -317,6 +332,17 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
       setWidgets(newWidgets);
       setSelectedWidgetId(newWidget.id);
       pushHistory(newWidgets);
+      if (opts?.quickAdd) {
+        toast({
+          title: `Added ${libraryItem.widget_name}`,
+          duration: 5000,
+          action: (
+            <ToastAction altText={`Undo adding ${libraryItem.widget_name}`} onClick={() => handleUndoQuickAdd(newWidget)}>
+              Undo
+            </ToastAction>
+          ),
+        });
+      }
       try {
         const dataRes = await apiFetch("/api/dashboards/data/widget", accessToken, {
           method: "POST", body: JSON.stringify({ widget_key: newWidget.widget_key, filters: {} }),
@@ -324,7 +350,7 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
         setWidgetData(prev => ({ ...prev, [newWidget.id]: dataRes }));
       } catch {}
     } catch (e) { console.error("Drop failed", e); }
-  }, [widgets, dashboardId, pushHistory, accessToken]);
+  }, [widgets, dashboardId, pushHistory, accessToken, toast, handleUndoQuickAdd]);
 
   const handleConfigChange = useCallback(async (widgetId: number, newConfig: any, extraFields: any = {}) => {
     const newWidgets = widgets.map(w => w.id === widgetId ? { ...w, config: newConfig, ...extraFields } : w);

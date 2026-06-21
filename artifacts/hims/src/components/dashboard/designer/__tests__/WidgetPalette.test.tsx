@@ -186,9 +186,10 @@ describe("WidgetPalette AI suggestion one-click add", () => {
     const addBtn = screen.getByTestId("ai-suggestion-add-kpi_revenue");
     fireEvent.click(addBtn);
     expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
-    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    const [addedItem, position, opts] = onKeyboardAdd.mock.calls[0];
     expect(addedItem.widget_key).toBe("kpi_revenue");
     expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(opts).toEqual({ quickAdd: true });
     expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
   });
 
@@ -198,10 +199,22 @@ describe("WidgetPalette AI suggestion one-click add", () => {
     fireEvent.keyDown(card, { key: "Enter" });
     expect(card).toHaveAttribute("aria-pressed", "false");
     expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
-    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    const [addedItem, position, opts] = onKeyboardAdd.mock.calls[0];
     expect(addedItem.widget_key).toBe("kpi_revenue");
     expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(opts).toEqual({ quickAdd: true });
     expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
+  });
+
+  it("positioned Space-drop does NOT flag quickAdd (so no undo toast fires)", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: " " });
+    fireEvent.keyDown(card, { key: "ArrowRight" });
+    fireEvent.keyDown(card, { key: " " });
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const opts = onKeyboardAdd.mock.calls[0][2];
+    expect(opts?.quickAdd).toBeFalsy();
   });
 
   it("Space key still enters pickup mode on an AI suggestion card", () => {

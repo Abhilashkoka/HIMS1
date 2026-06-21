@@ -105,7 +105,7 @@ interface WidgetPaletteProps {
   onAiSuggest?: () => void;
   aiSuggestions?: any[];
   currentRole?: string;
-  onKeyboardAdd?: (item: any, position: { x: number; y: number; w: number; h: number }) => void;
+  onKeyboardAdd?: (item: any, position: { x: number; y: number; w: number; h: number }, opts?: { quickAdd?: boolean }) => void;
   gridCols?: number;
   getInitialDropY?: () => number;
 }
@@ -244,7 +244,7 @@ export default function WidgetPalette({
     const w = item.default_width || 4;
     const h = item.default_height || 2;
     const initialY = getInitialDropY ? getInitialDropY() : 0;
-    onKeyboardAdd?.(item, { x: 0, y: initialY, w, h });
+    onKeyboardAdd?.(item, { x: 0, y: initialY, w, h }, { quickAdd: true });
     setAnnouncement(`Added ${item.widget_name} at column 1, row ${initialY + 1}.`);
     setKbGrabbedKey(null);
     setKbDropPos(null);
