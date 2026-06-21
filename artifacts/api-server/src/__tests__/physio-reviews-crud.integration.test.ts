@@ -192,10 +192,50 @@ async function insertSessionNote(args: {
   `);
 }
 
+async function createReferral(branchId: number, patientId: number): Promise<number> {
+  const r = await db.execute<{ id: number }>(sql`
+    INSERT INTO physio_referrals
+      (org_id, branch_id, patient_id, referral_source, referring_doctor_id, referral_status)
+    VALUES
+      (${ORG_ID}, ${branchId}, ${patientId}, 'opd', ${DOCTOR_ID}, 'in_progress')
+    RETURNING id
+  `);
+  return r.rows[0]!.id;
+}
+
+async function createEpisodeWithReferral(
+  branchId: number,
+  patientId: number,
+  referralId: number,
+): Promise<number> {
+  const r = await db.execute<{ id: number }>(sql`
+    INSERT INTO physio_care_episodes
+      (org_id, branch_id, patient_id, referral_id, episode_type, episode_status, start_date, primary_physio_id)
+    VALUES
+      (${ORG_ID}, ${branchId}, ${patientId}, ${referralId}, 'outpatient', 'active', CURRENT_DATE, ${DOCTOR_ID})
+    RETURNING id
+  `);
+  return r.rows[0]!.id;
+}
+
+async function countFlaggedNotifications(episodeId: number): Promise<number> {
+  const r = await db.execute<{ n: string }>(sql`
+    SELECT COUNT(*)::text AS n FROM physio_notifications_log
+     WHERE org_id = ${ORG_ID}
+       AND episode_id = ${episodeId}
+       AND notification_type = 'physio_review_flagged'
+       AND recipient_type = 'doctor'
+       AND recipient_id = ${DOCTOR_ID}
+  `);
+  return Number(r.rows[0]!.n);
+}
+
 async function clearOrgState(): Promise<void> {
+  await db.execute(sql`DELETE FROM physio_notifications_log WHERE org_id = ${ORG_ID};`);
   await db.execute(sql`DELETE FROM physio_progress_reviews WHERE org_id = ${ORG_ID};`);
   await db.execute(sql`DELETE FROM physio_session_notes WHERE org_id = ${ORG_ID};`);
   await db.execute(sql`DELETE FROM physio_care_episodes WHERE org_id = ${ORG_ID};`);
+  await db.execute(sql`DELETE FROM physio_referrals WHERE org_id = ${ORG_ID};`);
 }
 
 beforeAll(async () => {
@@ -479,6 +519,76 @@ describe("Task #1151 — POST /api/physio/reviews", () => {
       .send({ episodeId: 9_999_999, clinicalDecision: "continue" });
     expect(res.status).toBe(404);
     expect(res.body.code).toBe("EPISODE_NOT_FOUND");
+  });
+});
+
+describe("Task #1162 — referring-doctor notification on flagged review", () => {
+  it("does NOT notify the referring doctor or set the flag on a `continue` review", async () => {
+    const referralId = await createReferral(BRANCH_A, PATIENT_A);
+    const epId = await createEpisodeWithReferral(BRANCH_A, PATIENT_A, referralId);
+
+    const res = await request()
+      .post(`/api/physio/reviews`)
+      .set("Authorization", `Bearer ${branchAToken}`)
+      .send({ episodeId: epId, clinicalDecision: "continue" });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.referringDoctorNotified).toBe(false);
+
+    expect(await countFlaggedNotifications(epId)).toBe(0);
+  });
+
+  it("notifies the referring doctor and sets the flag on a `refer_back` review", async () => {
+    const referralId = await createReferral(BRANCH_A, PATIENT_A);
+    const epId = await createEpisodeWithReferral(BRANCH_A, PATIENT_A, referralId);
+
+    const res = await request()
+      .post(`/api/physio/reviews`)
+      .set("Authorization", `Bearer ${branchAToken}`)
+      .send({ episodeId: epId, clinicalDecision: "refer_back" });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    // Flag flipped automatically because a referring doctor was found
+    // and the dispatch row was recorded.
+    expect(res.body.referringDoctorNotified).toBe(true);
+
+    // Exactly one audit row was queued for the referring doctor.
+    expect(await countFlaggedNotifications(epId)).toBe(1);
+
+    // Persisted, not just echoed.
+    const row = await db.execute<{ referring_doctor_notified: boolean }>(sql`
+      SELECT referring_doctor_notified FROM physio_progress_reviews WHERE id = ${Number(res.body.id)}
+    `);
+    expect(row.rows[0]!.referring_doctor_notified).toBe(true);
+  });
+
+  it("notifies the referring doctor when the AI trajectory is `deteriorating` even on a `continue` decision", async () => {
+    const referralId = await createReferral(BRANCH_A, PATIENT_A);
+    const epId = await createEpisodeWithReferral(BRANCH_A, PATIENT_A, referralId);
+
+    const res = await request()
+      .post(`/api/physio/reviews`)
+      .set("Authorization", `Bearer ${branchAToken}`)
+      .send({
+        episodeId: epId,
+        clinicalDecision: "continue",
+        aiTrajectory: "deteriorating",
+      });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.referringDoctorNotified).toBe(true);
+    expect(await countFlaggedNotifications(epId)).toBe(1);
+  });
+
+  it("does NOT set the flag on `refer_back` when the episode has no referring doctor", async () => {
+    // Episode without a referral → no referring doctor to close the
+    // loop with, so nothing is dispatched and the flag stays false.
+    const epId = await createEpisode(BRANCH_A, PATIENT_A);
+
+    const res = await request()
+      .post(`/api/physio/reviews`)
+      .set("Authorization", `Bearer ${branchAToken}`)
+      .send({ episodeId: epId, clinicalDecision: "refer_back" });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.referringDoctorNotified).toBe(false);
+    expect(await countFlaggedNotifications(epId)).toBe(0);
   });
 });
 

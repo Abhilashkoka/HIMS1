@@ -19,9 +19,15 @@
  * reclaim window are flipped back to `queued` at the start of each
  * batch.
  */
-import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import {
+  db,
+  physioCareEpisodesTable,
+  physioReferralsTable,
+  patientsTable,
+} from "@workspace/db";
+import { and, eq, sql } from "drizzle-orm";
 import { sendMail, isEmailConfigured } from "../email";
+import { recordPhysioEvent } from "./notificationTypes";
 import { getSmsProvider } from "../vc/sms-provider";
 import { getWhatsAppProvider } from "../vc/notifications-dispatcher";
 import type {
@@ -133,6 +139,12 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
       return {
         subject: "Physio progress report — patient update",
         intro: "Your patient's physiotherapy progress report is attached.",
+      };
+    case "physio_review_flagged":
+      return {
+        subject: "Physio review flagged — your patient needs attention",
+        intro:
+          "A physiotherapy progress review has flagged a concern for a patient you referred.",
       };
     case "physio_plan_consent_required":
       return {
@@ -563,6 +575,116 @@ async function dispatchOne(row: QueuedRow): Promise<{ sent: boolean; error?: str
   const err = `unsupported channel: ${row.channel}`;
   await markFailed(row.id, err);
   return { sent: false, error: err };
+}
+
+/**
+ * Task #1162 — close the referral loop when a progress review flags a
+ * concern.
+ *
+ * Called by `POST /api/physio/reviews` when the saved review carries a
+ * `refer_back` clinical decision or a worsening (`deteriorating`) AI
+ * trajectory. Resolves the episode's referring doctor — episode →
+ * originating referral → `referring_doctor_id` → doctor — and queues a
+ * `physio_review_flagged` notification through the same dispatcher seam
+ * every other physio comm uses (email, per the registry).
+ *
+ * Returns `{ notified, doctorId }` so the caller can flip the review's
+ * `referring_doctor_notified` flag ONLY when a doctor was actually
+ * notified. Best-effort: resolution / record failures are swallowed and
+ * logged here so a notification hiccup can never break the clinical
+ * write that triggered it.
+ */
+export async function notifyReferringDoctorOfFlaggedReview(args: {
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  reviewId: number;
+  trigger: "refer_back" | "deteriorating";
+  trajectoryDetail?: string | null;
+}): Promise<{ notified: boolean; doctorId: number | null }> {
+  try {
+    // episode → referral. No referral on the episode means there is no
+    // referring doctor to close the loop with (e.g. a self/walk-in
+    // episode), so there is nothing to dispatch.
+    const [episode] = await db
+      .select({ referralId: physioCareEpisodesTable.referralId })
+      .from(physioCareEpisodesTable)
+      .where(
+        and(
+          eq(physioCareEpisodesTable.id, args.episodeId),
+          eq(physioCareEpisodesTable.orgId, args.orgId),
+        ),
+      )
+      .limit(1);
+    if (!episode?.referralId) return { notified: false, doctorId: null };
+
+    const [ref] = await db
+      .select({ referringDoctorId: physioReferralsTable.referringDoctorId })
+      .from(physioReferralsTable)
+      .where(
+        and(
+          eq(physioReferralsTable.id, episode.referralId),
+          eq(physioReferralsTable.orgId, args.orgId),
+        ),
+      )
+      .limit(1);
+    if (!ref?.referringDoctorId) return { notified: false, doctorId: null };
+
+    const doctorId = ref.referringDoctorId;
+
+    // Patient name / MRN for the email body — best-effort context only.
+    const [patient] = await db
+      .select({
+        firstName: patientsTable.firstName,
+        lastName: patientsTable.lastName,
+        mrn: patientsTable.mrn,
+      })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, args.patientId))
+      .limit(1);
+    const patientName = patient
+      ? `${patient.firstName ?? ""} ${patient.lastName ?? ""}`.trim()
+      : "";
+
+    const reason =
+      args.trigger === "refer_back"
+        ? "The physiotherapist has decided to refer this patient back to you."
+        : "The patient's physiotherapy trajectory is worsening.";
+    const detail =
+      [
+        patientName
+          ? `Patient: ${patientName}${
+              patient?.mrn ? ` (MRN ${patient.mrn})` : ""
+            }`
+          : null,
+        args.trajectoryDetail?.trim() ? args.trajectoryDetail.trim() : null,
+      ]
+        .filter((s): s is string => !!s)
+        .join(" — ") || null;
+
+    await recordPhysioEvent("physio_review_flagged", {
+      orgId: args.orgId,
+      episodeId: args.episodeId,
+      recipientType: "doctor",
+      recipientId: doctorId,
+      message: reason,
+      payload: {
+        reason,
+        ...(detail ? { detail } : {}),
+        link: `/physio/episodes/${args.episodeId}`,
+        reviewId: args.reviewId,
+        trigger: args.trigger,
+      },
+    });
+    return { notified: true, doctorId };
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "[physio/notifications] referring-doctor flag dispatch failed",
+      e,
+    );
+    return { notified: false, doctorId: null };
+  }
 }
 
 export interface PhysioDispatchResult {

@@ -27,6 +27,7 @@ import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { getPhysioSettings } from "../../services/physio/settings";
 import { selectOverdueReviewsForOrg } from "../../services/physio/scheduler";
+import { notifyReferringDoctorOfFlaggedReview } from "../../services/physio/notifications-dispatcher";
 
 const router = Router();
 
@@ -309,7 +310,7 @@ router.post(
       // transaction so we never end up in a partial state where, say,
       // the placeholder is removed but the new completed row failed
       // to insert.
-      const row = await db.transaction(async (tx) => {
+      let row = await db.transaction(async (tx) => {
         // Compute "sessions since last review" for the badge / kpi.
         // Done inside the tx so a concurrent insert can't shift the
         // count between read and write.
@@ -389,6 +390,43 @@ router.post(
 
         return inserted;
       });
+
+      // Task #1162 — close the referral loop. When the review is saved
+      // with a `refer_back` clinical decision OR a worsening AI
+      // trajectory (`deteriorating`), notify the episode's referring
+      // doctor through the physio notifications dispatcher and flip the
+      // `referring_doctor_notified` flag so the UI badge stays accurate.
+      // Done AFTER the transaction commits (we never want to dispatch
+      // for an uncommitted review) and kept best-effort so a
+      // notification failure can't 500 the clinical write.
+      const worseningTrajectory = parsed.data.aiTrajectory === "deteriorating";
+      if (decision === "refer_back" || worseningTrajectory) {
+        try {
+          const { notified } = await notifyReferringDoctorOfFlaggedReview({
+            orgId: ep.orgId,
+            episodeId: ep.id,
+            patientId: ep.patientId,
+            reviewId: row.id,
+            trigger: decision === "refer_back" ? "refer_back" : "deteriorating",
+            trajectoryDetail: parsed.data.aiTrajectoryDetail ?? null,
+          });
+          if (notified && !row.referringDoctorNotified) {
+            const [updated] = await db
+              .update(physioProgressReviewsTable)
+              .set({ referringDoctorNotified: true })
+              .where(
+                and(
+                  eq(physioProgressReviewsTable.id, row.id),
+                  eq(physioProgressReviewsTable.orgId, ep.orgId),
+                ),
+              )
+              .returning();
+            if (updated) row = updated;
+          }
+        } catch (e) {
+          req.log?.warn?.({ err: e }, "physio referring-doctor notify failed");
+        }
+      }
 
       res.status(201).json(row);
     } catch (err) {

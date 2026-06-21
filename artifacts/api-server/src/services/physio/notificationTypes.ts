@@ -78,6 +78,12 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   // patient's check-in crosses the configured grace window so they
   // can re-plan the slot instead of finding out at the waiting room.
   "physio_late_arrival",
+  // Task #1162: closes the referral loop when a progress review flags a
+  // concern — dispatched to the originating referring doctor when the
+  // clinical decision is `refer_back` or the AI trajectory is worsening
+  // (`deteriorating`), so the doctor hears about the flagged case
+  // without a manual hand-off.
+  "physio_review_flagged",
   // Task #1199: a queued offline log POST arrived with a HEP version
   // older than the live programme. The server drops the row (replaying
   // it would post yesterday's exercise IDs against today's programme)
@@ -171,6 +177,14 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // marks the push row `skipped` ("no push subscriptions") so the
   // in-app + whatsapp channels still ship cleanly.
   { type: "physio_late_arrival",          channels: ["in_app", "whatsapp", "push"], recipient: "physio",     label: "Patient running late" },
+  // Task #1162 — referral-loop closure. Emailed to the originating
+  // referring doctor when a progress review is saved with a
+  // `refer_back` clinical decision or a worsening AI trajectory.
+  // Email only (mirrors the other doctor-facing physio comms —
+  // discharge letter + progress report — which the referring doctor
+  // receives the same way); the in-app physio bell only consumes
+  // rows addressed to physio users, so a doctor would never see one.
+  { type: "physio_review_flagged",        channels: ["email"],             recipient: "doctor",     label: "Progress review flagged" },
   // Task #1199 — patient-facing email when the server drops a queued
   // offline log because the HEP was re-published. Email only because
   // the title of the loop-closing notification is exactly that, and
