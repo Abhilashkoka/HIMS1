@@ -845,5 +845,62 @@ describe("Physio notifications dispatcher", () => {
       expect(res.body.channels).toBeDefined();
       expect(res.body.channels.in_app.sent).toBeGreaterThan(0);
     });
+
+    it("GET /api/physio/notifications/summary sums scheduler snooze/mute counts into the silenced chip (Task #1252)", async () => {
+      // The silenced chip is fed by the scheduler's audit JSON in
+      // `physio_ai_logs` (ai_function='scheduler:<job>'), NOT by
+      // `physio_notifications_log` — the scheduler never queues a row
+      // when it snoozes/mutes a reminder. Clear any scheduler audit
+      // rows for this org first so the assertions below are exact.
+      await db.execute(sql`
+        DELETE FROM physio_ai_logs
+         WHERE org_id = ${ORG} AND ai_function LIKE 'scheduler:%'
+      `);
+
+      // Seed two scheduler ticks 2 hours in the past (inside the 24h
+      // window, outside a 1h window) with known snooze/mute counters.
+      // Totals across the two rows: snoozed = 3 + 5 = 8, muted = 2 + 1 = 3.
+      const tick1 = JSON.stringify({ skippedSnoozed: 3, skippedMuted: 2 });
+      const tick2 = JSON.stringify({ skippedSnoozed: 5, skippedMuted: 1 });
+      await db.execute(sql`
+        INSERT INTO physio_ai_logs
+          (org_id, ai_function, model_used, endpoint_called, latency_ms,
+           success, response_preview, created_at)
+        VALUES
+          (${ORG}, 'scheduler:physio_review_due', 'scheduler',
+           'inproc:scheduler', 0, TRUE, ${tick1}, NOW() - INTERVAL '2 hours'),
+          (${ORG}, 'scheduler:physio_review_due', 'scheduler',
+           'inproc:scheduler', 0, TRUE, ${tick2}, NOW() - INTERVAL '2 hours')
+      `);
+
+      try {
+        // Window covers both ticks → counters sum across rows.
+        const res = await request(app)
+          .get("/api/physio/notifications/summary?lookbackHours=24")
+          .set("Authorization", authHeader());
+        expect(res.status).toBe(200);
+        expect(res.body.silenced).toBeDefined();
+        expect(res.body.silenced.snoozed).toBe(8);
+        expect(res.body.silenced.muted).toBe(3);
+        // total rolls up snoozed + muted + unspecified silences.
+        expect(res.body.silenced.total).toBe(11);
+
+        // A lookback window that ends before the seeded ticks (they are
+        // 2h old) must report zero — the chip should not surface stale
+        // silences from outside the window.
+        const resNarrow = await request(app)
+          .get("/api/physio/notifications/summary?lookbackHours=1")
+          .set("Authorization", authHeader());
+        expect(resNarrow.status).toBe(200);
+        expect(resNarrow.body.silenced.snoozed).toBe(0);
+        expect(resNarrow.body.silenced.muted).toBe(0);
+        expect(resNarrow.body.silenced.total).toBe(0);
+      } finally {
+        await db.execute(sql`
+          DELETE FROM physio_ai_logs
+           WHERE org_id = ${ORG} AND ai_function LIKE 'scheduler:%'
+        `);
+      }
+    });
   });
 });
