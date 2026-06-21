@@ -59,6 +59,7 @@ function Probe({ pollMs }: { pollMs: number }) {
       <span data-testid="probe-unread">{inbox.unreadCount}</span>
       <span data-testid="probe-rows">{inbox.rows.length}</span>
       <span data-testid="probe-error">{inbox.error ?? ""}</span>
+      <span data-testid="probe-stale">{inbox.sseStale ? "true" : "false"}</span>
       <button data-testid="probe-mark-all" onClick={() => void inbox.markAllRead()}>
         all
       </button>
@@ -287,5 +288,77 @@ describe("useInbox()", () => {
     await waitFor(() => {
       expect(getByTestId("probe-error").textContent).toBe("network down");
     });
+  });
+
+  it("Task #1241: flags the stream stale a few seconds after SSE drops, and clears it on reconnect", async () => {
+    vi.useFakeTimers();
+    notifApi.listInbox.mockResolvedValue({ rows: [], unreadCount: 0, limit: 20 });
+
+    const { getByTestId } = render(<Probe pollMs={60_000} />);
+
+    // Flush the initial REST fetch + EventSource construction.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const es = MockEventSource.instances[0]!;
+
+    // Channel comes up — the hint is cleared (no flash on connect).
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+    expect(getByTestId("probe-stale").textContent).toBe("false");
+
+    // Socket drops. The hint is debounced — still not shown after only
+    // a couple of seconds so a brief blip doesn't flicker the bell.
+    await act(async () => {
+      es.fail();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(getByTestId("probe-stale").textContent).toBe("false");
+
+    // Once the stream has been down past the debounce window, the
+    // bell is flagged stale.
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(getByTestId("probe-stale").textContent).toBe("true");
+
+    // Reconnect clears the hint immediately.
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+    expect(getByTestId("probe-stale").textContent).toBe("false");
+  });
+
+  it("Task #1241: a momentary drop that reconnects within the debounce never flashes the hint", async () => {
+    vi.useFakeTimers();
+    notifApi.listInbox.mockResolvedValue({ rows: [], unreadCount: 0, limit: 20 });
+
+    const { getByTestId } = render(<Probe pollMs={60_000} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const es = MockEventSource.instances[0]!;
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+
+    // Drop, then reconnect before the debounce elapses.
+    await act(async () => {
+      es.fail();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+    // Even past the original window, the hint stayed down.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(getByTestId("probe-stale").textContent).toBe("false");
   });
 });

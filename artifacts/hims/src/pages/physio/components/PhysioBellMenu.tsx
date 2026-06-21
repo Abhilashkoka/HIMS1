@@ -18,12 +18,17 @@ import { useInbox, PhysioInboxRowItem } from "./PhysioInbox";
  */
 export function PhysioBellMenu() {
   const [open, setOpen] = useState(false);
-  const { rows, unreadCount, error, markRead, markAllRead } = useInbox({
-    limit: 20,
-  });
+  const { rows, unreadCount, error, sseStale, markRead, markAllRead } =
+    useInbox({
+      limit: 20,
+    });
 
   const hasUnread = unreadCount > 0;
   const badgeLabel = unreadCount > 99 ? "99+" : String(unreadCount);
+  // Task #1241 — when the realtime stream has been down for more than
+  // a few seconds, hint that we're back on slower polling so a
+  // clinician knows to refresh manually if something looks urgent.
+  const offlineHint = "Live updates paused — retrying";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -32,13 +37,17 @@ export function PhysioBellMenu() {
           type="button"
           aria-label={
             hasUnread
-              ? `Notifications, ${unreadCount} unread`
-              : "Notifications"
+              ? `Notifications, ${unreadCount} unread${
+                  sseStale ? `. ${offlineHint}` : ""
+                }`
+              : `Notifications${sseStale ? `. ${offlineHint}` : ""}`
           }
+          title={sseStale ? offlineHint : undefined}
           aria-haspopup="dialog"
           aria-expanded={open}
           data-testid="btn-physio-bell"
           data-unread-count={unreadCount}
+          data-sse-stale={sseStale ? "true" : "false"}
           className="relative inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
         >
           <Bell className="h-4 w-4" />
@@ -49,6 +58,13 @@ export function PhysioBellMenu() {
             >
               {badgeLabel}
             </span>
+          )}
+          {sseStale && (
+            <span
+              className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-slate-400 ring-2 ring-background"
+              data-testid="dot-physio-bell-offline"
+              aria-hidden="true"
+            />
           )}
         </button>
       </PopoverTrigger>

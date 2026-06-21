@@ -16,6 +16,14 @@ export type PhysioInboxState = {
   unreadCount: number;
   error: string | null;
   loading: boolean;
+  /**
+   * `true` once the realtime SSE stream has been disconnected for
+   * more than a few seconds (Task #1241). Consumers use this to show
+   * a subtle "live updates paused" hint so a clinician knows they're
+   * temporarily back on the slower ~30 s polling path. Stays `false`
+   * during the brief initial connect and during momentary reconnects.
+   */
+  sseStale: boolean;
 };
 
 export type PhysioInboxApi = PhysioInboxState & {
@@ -54,6 +62,7 @@ export function useInbox(
   const [unreadCount, setUnreadCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sseStale, setSseStale] = useState(false);
   const cancelledRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -77,6 +86,27 @@ export function useInbox(
     let timer: ReturnType<typeof setInterval> | null = null;
     let es: EventSource | null = null;
     let sseConnected = false;
+    // Task #1241 — debounce the "live updates paused" hint so a brief
+    // socket blip (or the normal ~1 s initial connect) never flashes
+    // it. Only after the stream has been down for STALE_AFTER_MS do we
+    // flag the bell as stale.
+    const STALE_AFTER_MS = 4_000;
+    let staleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armStaleTimer = () => {
+      if (staleTimer != null) return;
+      staleTimer = setTimeout(() => {
+        staleTimer = null;
+        if (cancelledRef.current) return;
+        setSseStale(true);
+      }, STALE_AFTER_MS);
+    };
+    const clearStale = () => {
+      if (staleTimer != null) {
+        clearTimeout(staleTimer);
+        staleTimer = null;
+      }
+      if (!cancelledRef.current) setSseStale(false);
+    };
     const startPolling = () => {
       if (timer != null) return;
       timer = setInterval(() => {
@@ -95,6 +125,10 @@ export function useInbox(
     // the moment the server confirms the channel is live, and an
     // `error` event re-arms it if the socket later drops.
     startPolling();
+    // We begin disconnected; arm the countdown so the hint appears if
+    // the stream never comes up (e.g. polling-only path below). It's
+    // cancelled the moment `inbox_ready` lands.
+    armStaleTimer();
     const token =
       typeof window !== "undefined"
         ? window.localStorage.getItem("hims_access_token")
@@ -111,6 +145,7 @@ export function useInbox(
         es.addEventListener("inbox_ready", (ev) => {
           if (cancelledRef.current) return;
           sseConnected = true;
+          clearStale();
           stopPolling();
           // Reconcile in case rows landed between the initial REST
           // fetch and the first SSE frame.
@@ -160,12 +195,17 @@ export function useInbox(
           // to polling so the badge still moves on the original ~30 s
           // cadence. We deliberately don't surface the error — the
           // last-good badge is more useful than a red banner here.
+          // We do, however, arm the debounced "live updates paused"
+          // hint (Task #1241) so a clinician knows latency is higher;
+          // it's cleared again as soon as `inbox_ready` fires.
           sseConnected = false;
           startPolling();
+          armStaleTimer();
         };
       } catch {
         // EventSource construction blew up (e.g., CSP) — fall back to
-        // the polling-only path silently.
+        // the polling-only path silently. The stale timer armed above
+        // will surface the hint after the debounce.
         es = null;
       }
     }
@@ -231,7 +271,16 @@ export function useInbox(
     }
   }, [refresh, recipientType]);
 
-  return { rows, unreadCount, error, loading, refresh, markRead, markAllRead };
+  return {
+    rows,
+    unreadCount,
+    error,
+    loading,
+    sseStale,
+    refresh,
+    markRead,
+    markAllRead,
+  };
 }
 
 export function inboxRowLabel(type: string): string {
