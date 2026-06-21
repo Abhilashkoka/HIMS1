@@ -3,8 +3,9 @@ import { Link } from "wouter";
 import { useListPatients, useCreatePatient, getListPatientsQueryKey, useRequestAbhaAadhaarOtp, useVerifyAbhaAadhaarOtp, useCreateAbhaHealthId } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Search, Plus, MoreHorizontal, Activity, FileText, Sparkles } from "lucide-react";
+import { Search, Plus, MoreHorizontal, Activity, FileText, Sparkles, Upload } from "lucide-react";
 import { validateAadhaar, validateAbhaId } from "@workspace/shared";
+import { PatientBulkImportDialog } from "@/components/PatientBulkImportDialog";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -257,6 +258,7 @@ export default function Patients() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [newPatient, setNewPatient] = useState({ ...initialNewPatient });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [abhaModalOpen, setAbhaModalOpen] = useState(false);
@@ -372,6 +374,9 @@ export default function Patients() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => setBulkImportOpen(true)} data-testid="button-bulk-import">
+            <Upload className="mr-2 h-4 w-4" /> Bulk import
+          </Button>
           <Button onClick={() => setDialogOpen(true)}>
             <Plus className="mr-2 h-4 w-4" /> Add Patient
           </Button>
@@ -603,6 +608,8 @@ export default function Patients() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <PatientBulkImportDialog open={bulkImportOpen} onOpenChange={setBulkImportOpen} />
 
       <AbhaGenerationModal
         open={abhaModalOpen}
