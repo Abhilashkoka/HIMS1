@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Dialog,
   DialogContent,
@@ -53,6 +53,14 @@ export function ConflictDiffDialog({
   onSaveMerged,
 }: ConflictDiffDialogProps) {
   const anyDiff = fields.some((f) => f.mine !== f.theirs);
+  const [announcement, setAnnouncement] = useState("");
+  const announceChoice = (label: string, next: ConflictMergeChoice) => {
+    setAnnouncement(
+      next === "theirs"
+        ? `${label}: now using the other tab's value.`
+        : `${label}: now using your edit.`,
+    );
+  };
   return (
     <Dialog
       open={open}
@@ -71,6 +79,14 @@ export function ConflictDiffDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <div
+          aria-live="polite"
+          role="status"
+          className="sr-only"
+          data-testid={`${testIdPrefix}-toggle-status`}
+        >
+          {announcement}
+        </div>
+        <div
           className="rounded-md border border-input"
           data-testid={`${testIdPrefix}-diff`}
         >
@@ -85,6 +101,7 @@ export function ConflictDiffDialog({
               mergeChoices[f.key] === "theirs" ? "theirs" : "mine";
             const setChoice = (next: ConflictMergeChoice) => {
               onMergeChoicesChange({ ...mergeChoices, [f.key]: next });
+              announceChoice(f.label, next);
             };
             return (
               <div
@@ -182,6 +199,9 @@ export function ConflictDiffDialog({
                     if (f.mine !== f.theirs) next[f.key] = "mine";
                   }
                   onMergeChoicesChange(next);
+                  setAnnouncement(
+                    "All differing rows now using your edit.",
+                  );
                 }}
                 data-testid={`button-${testIdPrefix}-reset-mine`}
                 title="Set every differing row back to your edit. Rows where both sides agree are left untouched."
@@ -198,6 +218,9 @@ export function ConflictDiffDialog({
                     if (f.mine !== f.theirs) next[f.key] = "theirs";
                   }
                   onMergeChoicesChange(next);
+                  setAnnouncement(
+                    "All differing rows now using the other tab's value.",
+                  );
                 }}
                 data-testid={`button-${testIdPrefix}-reset-theirs`}
                 title="Set every differing row to the other tab's value. Rows where both sides agree are left untouched."

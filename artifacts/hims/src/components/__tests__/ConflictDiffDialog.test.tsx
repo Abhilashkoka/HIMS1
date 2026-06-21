@@ -153,6 +153,51 @@ describe("ConflictDiffDialog", () => {
     });
   });
 
+  describe("toggle announcements (aria-live)", () => {
+    it("renders an aria-live polite status region that is empty initially", () => {
+      renderDialog();
+      const status = screen.getByTestId(`${PREFIX}-toggle-status`);
+      expect(status).toHaveAttribute("aria-live", "polite");
+      expect(status).toHaveTextContent("");
+    });
+
+    it("announces the field label and chosen side when a 'theirs' cell is clicked", async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      await user.click(screen.getByTestId(`${PREFIX}-theirs-sort`));
+      expect(screen.getByTestId(`${PREFIX}-toggle-status`)).toHaveTextContent(
+        "Sort: now using the other tab's value.",
+      );
+    });
+
+    it("announces the field label and chosen side when switching back to 'mine'", async () => {
+      const user = userEvent.setup();
+      renderDialog({ mergeChoices: { sort: "theirs" } });
+      await user.click(screen.getByTestId(`${PREFIX}-mine-sort`));
+      expect(screen.getByTestId(`${PREFIX}-toggle-status`)).toHaveTextContent(
+        "Sort: now using your edit.",
+      );
+    });
+
+    it("announces a bulk reset to mine", async () => {
+      const user = userEvent.setup();
+      renderDialog({ showBulkReset: true });
+      await user.click(screen.getByTestId(`button-${PREFIX}-reset-mine`));
+      expect(screen.getByTestId(`${PREFIX}-toggle-status`)).toHaveTextContent(
+        "All differing rows now using your edit.",
+      );
+    });
+
+    it("announces a bulk reset to theirs", async () => {
+      const user = userEvent.setup();
+      renderDialog({ showBulkReset: true });
+      await user.click(screen.getByTestId(`button-${PREFIX}-reset-theirs`));
+      expect(screen.getByTestId(`${PREFIX}-toggle-status`)).toHaveTextContent(
+        "All differing rows now using the other tab's value.",
+      );
+    });
+  });
+
   describe("bulk reset", () => {
     it("is hidden by default (showBulkReset not set)", () => {
       renderDialog();
