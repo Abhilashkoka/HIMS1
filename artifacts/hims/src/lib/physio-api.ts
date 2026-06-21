@@ -800,6 +800,12 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+  acknowledgeIpdOrderAlert: async (orderId: number, alertId: number) =>
+    jsonOrThrow<{ alert: PhysioIpdSurgeonAlert; alreadyAcknowledged: boolean }>(
+      await authFetch(`/api/physio/ipd-orders/${orderId}/alerts/${alertId}/ack`, {
+        method: "POST",
+      }),
+    ),
 
   // ── Phase 13 — Appointments ─────────────────────────────────────
   listAppointments: async (

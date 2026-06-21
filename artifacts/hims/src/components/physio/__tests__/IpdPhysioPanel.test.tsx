@@ -18,6 +18,10 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: toastSpy }),
 }));
 
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ hasRole: () => true }),
+}));
+
 // IpdPhysioPanel uses `<Link>` from wouter for the Open shortcut.
 // Replace it with a plain anchor so we don't need a Router context.
 vi.mock("wouter", async () => {

@@ -31,6 +31,7 @@ import { and, asc, desc, eq, or, isNull } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
+import { recordPhysioEvent } from "../../services/physio/notificationTypes";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -485,6 +486,69 @@ router.post(
     } catch (err) {
       req.log?.error?.({ err }, "physio ipd-orders alert create failed");
       res.status(500).json({ code: "PHYSIO_IPD_ALERT_CREATE_FAILED" });
+    }
+  },
+);
+
+// ── POST /ipd-orders/:id/alerts/:alertId/ack ─────────────────────
+// Surgeon (or admin) acknowledges an open surgeon alert from the bed
+// record / IPD orders page. Idempotent: re-acknowledging a row returns
+// it unchanged. On first acknowledgement, notify the physio who raised
+// the alert so their open-alert queue clears.
+router.post(
+  "/physio/ipd-orders/:id/alerts/:alertId/ack",
+  requireAuth,
+  requireRbac("physio", "physio_ipd", null, "edit"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const id = Number(req.params.id);
+      const alertId = Number(req.params.alertId);
+      if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
+      if (!Number.isFinite(alertId) || alertId <= 0) { res.status(400).json({ code: "INVALID_ALERT_ID" }); return; }
+      const order = await loadVisibleOrder(req, id);
+      if (!order) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const orgId = getOrgId(req);
+      const [existing] = await db
+        .select()
+        .from(physioIpdSurgeonAlertsTable)
+        .where(
+          and(
+            eq(physioIpdSurgeonAlertsTable.id, alertId),
+            eq(physioIpdSurgeonAlertsTable.ipdOrderId, id),
+            eq(physioIpdSurgeonAlertsTable.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!existing) { res.status(404).json({ code: "ALERT_NOT_FOUND" }); return; }
+      if (existing.acknowledgedAt) {
+        res.json({ alert: existing, alreadyAcknowledged: true });
+        return;
+      }
+      const now = new Date();
+      const [row] = await db
+        .update(physioIpdSurgeonAlertsTable)
+        .set({ acknowledgedAt: now, acknowledgedBy: req.user?.userId ?? null } as any)
+        .where(eq(physioIpdSurgeonAlertsTable.id, alertId))
+        .returning();
+      // Notify the physio who raised the alert so their queue clears.
+      if (row?.raisedBy) {
+        try {
+          await recordPhysioEvent("physio_ipd_alert_acknowledged", {
+            orgId,
+            recipientType: "physio",
+            recipientId: row.raisedBy,
+            message: `Surgeon acknowledged the ${row.urgency} alert for admission #${row.ipdAdmissionId}.`,
+            payload: { ipdOrderId: id, alertId, acknowledgedBy: req.user?.userId ?? null },
+          });
+        } catch (e) {
+          req.log?.warn?.({ e }, "physio ipd alert ack notify failed");
+        }
+      }
+      res.json({ alert: row, alreadyAcknowledged: false });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio ipd-orders alert ack failed");
+      res.status(500).json({ code: "PHYSIO_IPD_ALERT_ACK_FAILED" });
     }
   },
 );

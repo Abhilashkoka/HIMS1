@@ -4,6 +4,7 @@ import { format } from "date-fns";
 import {
   Activity,
   AlertTriangle,
+  Check,
   ChevronRight,
   Loader2,
   RefreshCw,
@@ -31,6 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   physioApi,
   type PhysioAlertUrgency,
@@ -557,6 +559,8 @@ function SurgeonAlertHistoryCard({
   onChanged: () => Promise<void>;
 }) {
   const { toast } = useToast();
+  const { hasRole } = useAuth();
+  const canAcknowledge = hasRole("doctor", "medical_director");
   const [open, setOpen] = useState(false);
   const [urgency, setUrgency] = useState<PhysioAlertUrgency>("high");
   const [concern, setConcern] = useState("");
@@ -564,6 +568,20 @@ function SurgeonAlertHistoryCard({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiModelUsed, setAiModelUsed] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [ackingId, setAckingId] = useState<number | null>(null);
+
+  const acknowledgeAlert = async (alertId: number) => {
+    setAckingId(alertId);
+    try {
+      await physioApi.acknowledgeIpdOrderAlert(order.id, alertId);
+      toast({ title: "Alert acknowledged" });
+      await onChanged();
+    } catch (e) {
+      toast({ title: "Could not acknowledge alert", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setAckingId(null);
+    }
+  };
 
   const reset = () => {
     setUrgency("high");
@@ -658,6 +676,23 @@ function SurgeonAlertHistoryCard({
                     <Badge variant="outline" className="text-[10px] border-emerald-300 bg-emerald-50 text-emerald-700">
                       Acknowledged
                     </Badge>
+                  )}
+                  {!a.acknowledgedAt && canAcknowledge && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="ml-auto h-6 px-2 text-[10px]"
+                      onClick={() => acknowledgeAlert(a.id)}
+                      disabled={ackingId === a.id}
+                      data-testid={`button-ack-alert-${a.id}`}
+                    >
+                      {ackingId === a.id ? (
+                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                      ) : (
+                        <Check className="h-3 w-3 mr-1" />
+                      )}
+                      Acknowledge
+                    </Button>
                   )}
                 </div>
                 {a.concern && <div className="font-medium">{a.concern}</div>}

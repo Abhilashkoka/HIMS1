@@ -58,6 +58,10 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_ai_soap_ready",
   "physio_noshow_risk_high",
   "physio_ipd_surgeon_alert",
+  // Task #1074: fired back to the physio who raised an IPD surgeon
+  // alert once the surgeon acknowledges it from the bed record, so the
+  // physio's open-alert queue clears without a manual refresh.
+  "physio_ipd_alert_acknowledged",
   "physio_ipd_phase_approval",
   "physio_ipd_to_opd_transition",
   "physio_progress_report",
@@ -130,6 +134,7 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_ai_soap_ready",         channels: ["in_app"],            recipient: "physio",     label: "AI SOAP draft ready" },
   { type: "physio_noshow_risk_high",      channels: ["in_app"],            recipient: "coordinator",label: "High no-show risk patient" },
   { type: "physio_ipd_surgeon_alert",     channels: ["in_app", "sms"],     recipient: "surgeon",    label: "IPD physio alert" },
+  { type: "physio_ipd_alert_acknowledged",channels: ["in_app"],            recipient: "physio",     label: "IPD alert acknowledged" },
   { type: "physio_ipd_phase_approval",    channels: ["in_app"],            recipient: "surgeon",    label: "IPD phase approval needed" },
   { type: "physio_ipd_to_opd_transition", channels: ["whatsapp", "email"], recipient: "patient",    label: "IPD → OPD physio transition" },
   { type: "physio_progress_report",       channels: ["email"],             recipient: "doctor",     label: "Progress report" },

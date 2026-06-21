@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardList,
@@ -17,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import {
   physioApi,
@@ -97,7 +99,10 @@ export function IpdPhysioPanel({
 }: IpdPhysioPanelProps) {
   void patientName;
   const { toast } = useToast();
+  const { hasRole } = useAuth();
+  const canAcknowledge = hasRole("doctor", "medical_director");
   const [data, setData] = useState<PhysioIpdOrderDetail | null>(null);
+  const [ackingId, setAckingId] = useState<number | null>(null);
   const [referral, setReferral] = useState<PhysioReferral | null>(null);
   const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
   const [sessions, setSessions] = useState<PhysioSession[]>([]);
@@ -161,6 +166,24 @@ export function IpdPhysioPanel({
     if (Number.isFinite(admissionId)) void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [admissionId, patientId]);
+
+  const acknowledgeAlert = async (alertId: number) => {
+    if (!data?.order) return;
+    setAckingId(alertId);
+    try {
+      await physioApi.acknowledgeIpdOrderAlert(data.order.id, alertId);
+      toast({ title: "Alert acknowledged" });
+      await reload();
+    } catch (e) {
+      toast({
+        title: "Could not acknowledge alert",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setAckingId(null);
+    }
+  };
 
   const order = data?.order ?? null;
   const phases = data?.phases ?? [];
@@ -488,6 +511,23 @@ export function IpdPhysioPanel({
                       <Badge variant="outline" className="text-[10px] border-emerald-300 bg-emerald-50 text-emerald-700">
                         Acknowledged
                       </Badge>
+                    )}
+                    {!a.acknowledgedAt && canAcknowledge && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="ml-auto h-6 px-2 text-[10px]"
+                        onClick={() => acknowledgeAlert(a.id)}
+                        disabled={ackingId === a.id}
+                        data-testid={`button-ack-alert-${a.id}`}
+                      >
+                        {ackingId === a.id ? (
+                          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                        ) : (
+                          <Check className="h-3 w-3 mr-1" />
+                        )}
+                        Acknowledge
+                      </Button>
                     )}
                   </div>
                   {a.concern && (

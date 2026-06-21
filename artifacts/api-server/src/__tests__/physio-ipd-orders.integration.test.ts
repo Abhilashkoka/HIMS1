@@ -407,6 +407,58 @@ describe("Task #1076 — physio IPD rehab orders", () => {
       expect(res.status).toBe(404);
       expect(res.body.code).toBe("NOT_FOUND");
     });
+
+    it("POST /:id/alerts/:alertId/ack acknowledges an open alert and is idempotent", async () => {
+      const { id } = await createOrder("physio");
+      const raised = await request()
+        .post(`/api/physio/ipd-orders/${id}/alerts`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ urgency: "high", message: "Surgeon review requested." });
+      expect(raised.status).toBe(201);
+      const alertId = Number(raised.body.id);
+
+      const ack = await request()
+        .post(`/api/physio/ipd-orders/${id}/alerts/${alertId}/ack`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(ack.status, JSON.stringify(ack.body)).toBe(200);
+      expect(ack.body.alreadyAcknowledged).toBe(false);
+      expect(ack.body.alert.acknowledgedAt).toBeTruthy();
+      expect(Number(ack.body.alert.acknowledgedBy)).toBe(USER_ID);
+
+      // The alert row should now be acknowledged in the list view.
+      const list = await request()
+        .get(`/api/physio/ipd-orders/${id}/alerts`)
+        .set("Authorization", `Bearer ${token}`);
+      const updated = list.body.alerts.find(
+        (a: { id: number }) => Number(a.id) === alertId,
+      );
+      expect(updated.acknowledgedAt).toBeTruthy();
+
+      // Re-acknowledging is idempotent — returns the row unchanged.
+      const ackAgain = await request()
+        .post(`/api/physio/ipd-orders/${id}/alerts/${alertId}/ack`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(ackAgain.status).toBe(200);
+      expect(ackAgain.body.alreadyAcknowledged).toBe(true);
+      expect(Number(ackAgain.body.alert.id)).toBe(alertId);
+    });
+
+    it("returns 404 ALERT_NOT_FOUND when acknowledging an unknown alert id", async () => {
+      const { id } = await createOrder("physio");
+      const res = await request()
+        .post(`/api/physio/ipd-orders/${id}/alerts/9999999/ack`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("ALERT_NOT_FOUND");
+    });
+
+    it("returns 404 NOT_FOUND when acknowledging against an unknown order id", async () => {
+      const res = await request()
+        .post(`/api/physio/ipd-orders/9999999/alerts/1/ack`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("NOT_FOUND");
+    });
   });
 
   describe("GET /by-admission/:admissionId", () => {
