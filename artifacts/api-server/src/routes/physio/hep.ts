@@ -36,6 +36,7 @@ import { getSmsProvider } from "../../services/vc/sms-provider";
 import { getWhatsAppProvider } from "../../services/vc/notifications-dispatcher";
 import { publicBaseUrl } from "../../services/vc/booking-notifications-dispatcher";
 import { recordPhysioNotification } from "../../services/physio/notificationTypes";
+import { logAuditTrail } from "../../lib/audit-logger";
 
 const router = Router();
 
@@ -257,6 +258,14 @@ router.get(
 );
 
 // ── PUT /hep/:id ─────────────────────────────────────────────────
+// In-place edit of an *active, not-yet-sent* HEP. Header-only edits
+// have always been allowed here; this also accepts an optional
+// `exercises` array which, when present, atomically replaces the
+// line items in place WITHOUT bumping the version (that is what the
+// POST /hep create endpoint is for). The exercise replacement is
+// gated on `sent_to_patient = false` — once a patient has the link
+// for a version, any change must publish a fresh version so the
+// patient's portal and the version history stay honest.
 const updateBody = z
   .object({
     hepName: z.string().max(200).optional(),
@@ -264,6 +273,7 @@ const updateBody = z
     validUntil: z.string().optional(),
     overallFrequency: z.string().max(80).optional(),
     specialInstructions: z.string().optional(),
+    exercises: z.array(exerciseInput).max(50).optional(),
   })
   .strict();
 
@@ -287,6 +297,7 @@ router.put(
           id: physioHepProgramsTable.id,
           episodeId: physioHepProgramsTable.episodeId,
           hepStatus: physioHepProgramsTable.hepStatus,
+          sentToPatient: physioHepProgramsTable.sentToPatient,
         })
         .from(physioHepProgramsTable)
         .where(
@@ -303,20 +314,87 @@ router.put(
       }
       const ep = await loadVisibleEpisode(req, existing.episodeId);
       if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+
+      const exercises = parsed.data.exercises;
+      // Editing the exercise list in place is only allowed while the
+      // HEP has not yet been sent to the patient. Once sent, the
+      // therapist must publish a new version (POST /hep) so the
+      // patient never sees their plan silently change underneath them.
+      if (exercises !== undefined && existing.sentToPatient) {
+        res.status(409).json({
+          code: "HEP_ALREADY_SENT",
+          message: "exercises can only be edited in place before the HEP is sent — publish a new version instead",
+        });
+        return;
+      }
+
       const patch: Record<string, unknown> = { updatedAt: new Date() };
       for (const [k, v] of Object.entries(parsed.data)) {
+        if (k === "exercises") continue;
         if (v !== undefined) patch[k] = v;
       }
-      const [row] = await db
-        .update(physioHepProgramsTable)
-        .set(patch as any)
-        .where(
-          and(
-            eq(physioHepProgramsTable.id, id),
-            eq(physioHepProgramsTable.orgId, orgId),
-          ),
-        )
-        .returning();
+
+      const row = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(physioHepProgramsTable)
+          .set(patch as any)
+          .where(
+            and(
+              eq(physioHepProgramsTable.id, id),
+              eq(physioHepProgramsTable.orgId, orgId),
+            ),
+          )
+          .returning();
+        if (exercises !== undefined) {
+          await tx
+            .delete(physioHepExercisesTable)
+            .where(eq(physioHepExercisesTable.hepId, id));
+          if (exercises.length > 0) {
+            await tx.insert(physioHepExercisesTable).values(
+              exercises.map((e, idx) => ({
+                hepId: id,
+                exerciseLibraryId: e.exerciseLibraryId,
+                exerciseName: e.exerciseName,
+                description: e.description,
+                sets: e.sets,
+                reps: e.reps,
+                holdSeconds: e.holdSeconds,
+                frequencyPerDay: e.frequencyPerDay,
+                restBetweenSets: e.restBetweenSets,
+                bodyPosition: e.bodyPosition,
+                equipmentNeeded: e.equipmentNeeded,
+                imageUrl: e.imageUrl,
+                videoUrl: e.videoUrl,
+                therapistNotes: e.therapistNotes,
+                painLimit: e.painLimit,
+                displayOrder: e.displayOrder ?? idx,
+              } as any)),
+            );
+          }
+        }
+        return updated;
+      });
+
+      // Audit the in-place exercise replacement so the version history
+      // staying flat doesn't hide what changed: a single row records
+      // who swapped the line items and how many remain.
+      if (exercises !== undefined) {
+        await logAuditTrail(req, {
+          entityType: "physio_hep",
+          entityId: id,
+          action: "update",
+          fieldName: "exercises",
+          newValue: `${exercises.length} exercise(s)`,
+          changeReason: "in-place HEP exercise edit (no version bump)",
+          metadata: {
+            branchId: ep.branchId,
+            patientId: ep.patientId,
+            episodeId: ep.id,
+            exerciseCount: exercises.length,
+          },
+        });
+      }
+
       res.json(row);
     } catch (err) {
       req.log?.error?.({ err }, "physio hep update failed");

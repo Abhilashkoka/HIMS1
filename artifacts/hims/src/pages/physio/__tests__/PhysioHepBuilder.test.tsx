@@ -3,10 +3,13 @@ import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/re
 
 // Task #1083 — lock down the Phase 6 HEP Builder page so the payload
 // shape stays correct: never server-controlled hepStatus / hepVersion
-// / portalToken, the exercises array always carries displayOrder, and
-// every save (even an "edit") goes through createHep — the server
-// supersedes the prior version atomically. Sending uses sendHep after
-// save when the page has no saved hep yet.
+// / portalToken, the exercises array always carries displayOrder.
+//
+// Task #1078 — "Save draft" now edits an existing, active, not-yet-sent
+// HEP IN PLACE (updateHep / PUT) without bumping the version. A brand
+// new HEP, or one that has already been sent, still goes through
+// createHep (POST) which supersedes the prior active version. The
+// explicit "Publish new version" button always creates a fresh version.
 
 const toastSpy = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({
@@ -87,6 +90,7 @@ const EXISTING_HEP = {
   specialInstructions: "Stop if sharp pain.",
   hepVersion: 2,
   hepStatus: "active",
+  sentToPatient: false,
   portalToken: "55.deadbeef",
   createdAt: "2026-04-20T10:00:00.000Z",
   exercises: [
@@ -183,8 +187,8 @@ describe("Task #1083: <PhysioHepBuilder /> — edit flow", () => {
     api.getHep.mockResolvedValue(EXISTING_HEP);
   });
 
-  it("Saving an existing HEP still calls createHep (never updateHep) — the server supersedes", async () => {
-    api.createHep.mockResolvedValue({ ...EXISTING_HEP, id: 56, hepVersion: 3 });
+  it("Task #1078: Save draft on an active, unsent HEP edits in place via updateHep (no version bump)", async () => {
+    api.updateHep.mockResolvedValue({ ...EXISTING_HEP });
 
     render(<PhysioHepBuilder />);
     await waitFor(() =>
@@ -194,28 +198,87 @@ describe("Task #1083: <PhysioHepBuilder /> — edit flow", () => {
 
     fireEvent.click(screen.getByTestId("button-hep-save"));
 
-    await waitFor(() => expect(api.createHep).toHaveBeenCalledTimes(1));
-    expect(api.updateHep).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.updateHep).toHaveBeenCalledTimes(1));
+    // In-place edit — the create endpoint must NOT be touched, so the
+    // version is not bumped and the row is not redirected away.
+    expect(api.createHep).not.toHaveBeenCalled();
 
-    const body = api.createHep.mock.calls[0][0] as Record<string, unknown>;
-    expect(body.episodeId).toBe(EPISODE_ID);
+    const [id, body] = api.updateHep.mock.calls[0] as [number, Record<string, unknown>];
+    expect(id).toBe(EXISTING_HEP.id);
+    // The PUT /hep/:id schema is strict and rejects `episodeId` (a
+    // create-only field) — the builder must strip it from the in-place
+    // update payload or the request 400s.
+    expect(body).not.toHaveProperty("episodeId");
     expect(body.hepName).toBe("Knee post-op week 1");
     const exercises = body.exercises as Array<Record<string, unknown>>;
     expect(exercises).toHaveLength(1);
     expect(exercises[0].exerciseName).toBe("Quad set");
     expect(exercises[0].displayOrder).toBe(1);
     // The server hep id must never be echoed back inside the exercise
-    // body — the create endpoint mints fresh rows.
+    // body — the server re-mints the exercise rows.
     expect(exercises[0]).not.toHaveProperty("id");
     expect(exercises[0]).not.toHaveProperty("hepId");
 
     expect(body).not.toHaveProperty("hepStatus");
     expect(body).not.toHaveProperty("hepVersion");
     expect(body).not.toHaveProperty("portalToken");
+
+    // In-place save stays on the same HEP — no redirect.
+    expect(setLocationSpy).not.toHaveBeenCalled();
   });
 
-  it("Send action calls sendHep on the existing HEP without re-saving", async () => {
-    api.sendHep.mockResolvedValue({ ...EXISTING_HEP, hepStatus: "sent" });
+  it("Task #1078: Publish new version on an active, unsent HEP calls createHep (bumps the version)", async () => {
+    api.createHep.mockResolvedValue({ ...EXISTING_HEP, id: 56, hepVersion: 3 });
+
+    render(<PhysioHepBuilder />);
+    await waitFor(() =>
+      expect(screen.getByTestId("input-hep-name"))
+        .toHaveValue("Knee post-op week 1"),
+    );
+
+    fireEvent.click(screen.getByTestId("button-hep-publish"));
+
+    await waitFor(() => expect(api.createHep).toHaveBeenCalledTimes(1));
+    expect(api.updateHep).not.toHaveBeenCalled();
+
+    const body = api.createHep.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.episodeId).toBe(EPISODE_ID);
+    const exercises = body.exercises as Array<Record<string, unknown>>;
+    expect(exercises[0].exerciseName).toBe("Quad set");
+    expect(body).not.toHaveProperty("hepVersion");
+
+    // Publishing mints a new id, so the page redirects to it.
+    await waitFor(() => {
+      expect(setLocationSpy).toHaveBeenCalledWith(
+        `/physio/episodes/${EPISODE_ID}/hep/56`,
+        { replace: true },
+      );
+    });
+  });
+
+  it("Task #1078: Save draft on an already-sent HEP creates a new version (createHep, no updateHep)", async () => {
+    mockParams = { episodeId: String(EPISODE_ID), hepId: "55" };
+    api.getHep.mockResolvedValue({ ...EXISTING_HEP, sentToPatient: true });
+    api.createHep.mockResolvedValue({ ...EXISTING_HEP, id: 57, hepVersion: 3, sentToPatient: false });
+
+    render(<PhysioHepBuilder />);
+    await waitFor(() =>
+      expect(screen.getByTestId("input-hep-name"))
+        .toHaveValue("Knee post-op week 1"),
+    );
+
+    // The in-place "Publish new version" button is hidden once sent.
+    expect(screen.queryByTestId("button-hep-publish")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("button-hep-save"));
+
+    await waitFor(() => expect(api.createHep).toHaveBeenCalledTimes(1));
+    expect(api.updateHep).not.toHaveBeenCalled();
+  });
+
+  it("Task #1078: Send on an active, unsent HEP persists edits in place first, then sends", async () => {
+    api.updateHep.mockResolvedValue({ ...EXISTING_HEP });
+    api.sendHep.mockResolvedValue({ ...EXISTING_HEP, sentToPatient: true });
 
     render(<PhysioHepBuilder />);
     await waitFor(() =>
@@ -225,8 +288,9 @@ describe("Task #1083: <PhysioHepBuilder /> — edit flow", () => {
 
     fireEvent.click(screen.getByTestId("button-hep-send"));
 
+    // Persist edits in place (no version bump) before dispatching.
+    await waitFor(() => expect(api.updateHep).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(api.sendHep).toHaveBeenCalledWith(EXISTING_HEP.id));
-    // No save was needed because the page already had a saved hep.
     expect(api.createHep).not.toHaveBeenCalled();
   });
 });

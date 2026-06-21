@@ -367,25 +367,35 @@ export default function PhysioHepBuilder() {
     })),
   });
 
+  // A draft can be edited in place (no version bump) only while it is
+  // an existing, active HEP that hasn't been sent to the patient yet.
+  // Brand-new HEPs and already-sent ones always go through the create
+  // endpoint, which mints a fresh version.
+  const canEditInPlace = Boolean(hep && hep.hepStatus === "active" && !hep.sentToPatient);
+
+  // ── Save draft (in-place PUT, no version bump) ────────────────
   const save = async (): Promise<PhysioHep | null> => {
     if (drafts.length === 0) {
       toast({ title: "Add at least one exercise", variant: "destructive" });
       return null;
     }
+    // Falls back to creating a new version when there is nothing to
+    // edit in place (new HEP, superseded, or already sent).
+    if (!hep || !canEditInPlace) {
+      return publish();
+    }
     setSaving(true);
     try {
-      const payload = buildPayload();
-      // Each save creates a new HEP version on the server (the
-      // create endpoint atomically supersedes the previous active
-      // version), so editing an existing HEP and saving produces a
-      // fresh row with bumped `hepVersion`. We then redirect to the
-      // new id so subsequent "Send" actions target the latest one.
-      const result = await physioApi.createHep(payload);
-      setHep(result);
-      toast({
-        title: hep ? `HEP saved as v${result.hepVersion}` : "HEP created",
-      });
-      setLocation(`/physio/episodes/${episodeId}/hep/${result.id}`, { replace: true });
+      // The PUT /hep/:id schema is strict and only accepts header
+      // fields + the optional `exercises` array — `episodeId` is a
+      // create-only field, so strip it or the request 400s.
+      const { episodeId: _omit, ...payload } = buildPayload();
+      void _omit;
+      // In-place edit: replaces the header + exercise list on the
+      // same row, keeping the version number unchanged.
+      const result = await physioApi.updateHep(hep.id, payload);
+      setHep((prev) => (prev ? { ...prev, ...result } : result));
+      toast({ title: `Draft saved (v${result.hepVersion} unchanged)` });
       return result;
     } catch (e) {
       toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
@@ -395,12 +405,49 @@ export default function PhysioHepBuilder() {
     }
   };
 
+  // ── Publish new version (POST, supersedes the active version) ──
+  const publish = async (): Promise<PhysioHep | null> => {
+    if (drafts.length === 0) {
+      toast({ title: "Add at least one exercise", variant: "destructive" });
+      return null;
+    }
+    setSaving(true);
+    try {
+      const payload = buildPayload();
+      // The create endpoint atomically supersedes the previous active
+      // version, so this produces a fresh row with a bumped
+      // `hepVersion`. We then redirect to the new id so subsequent
+      // "Send" actions target the latest one.
+      const result = await physioApi.createHep(payload);
+      setHep(result);
+      toast({
+        title: hep ? `Published HEP v${result.hepVersion}` : "HEP created",
+      });
+      setLocation(`/physio/episodes/${episodeId}/hep/${result.id}`, { replace: true });
+      return result;
+    } catch (e) {
+      toast({ title: "Publish failed", description: (e as Error).message, variant: "destructive" });
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const send = async (mode: "send" | "resend" = "send") => {
     let target = hep;
-    if (!target) {
-      target = await save();
+    // For a resend the row is already persisted and sent; just re-fire
+    // the link. Otherwise persist the current drafts first: an unsent,
+    // active HEP edits in place (no version bump); anything else mints
+    // a new version via the create endpoint.
+    if (mode !== "resend") {
+      if (!target) {
+        target = await publish();
+      } else if (canEditInPlace) {
+        target = await save();
+      }
       if (!target) return;
     }
+    if (!target) return;
     setSending(true);
     try {
       const updated = await physioApi.sendHep(target.id);
@@ -631,9 +678,25 @@ export default function PhysioHepBuilder() {
           onClick={() => void save()}
           disabled={saving}
           data-testid="button-hep-save"
+          title={
+            canEditInPlace
+              ? "Save your edits on this version without bumping the version number"
+              : "Saves as a brand-new version (v1 for a new HEP, or a fresh version once this one has been sent)"
+          }
         >
           <Save className="h-4 w-4 mr-1" /> {saving ? "Saving…" : "Save draft"}
         </Button>
+        {canEditInPlace && (
+          <Button
+            variant="outline"
+            onClick={() => void publish()}
+            disabled={saving}
+            data-testid="button-hep-publish"
+            title="Supersede this version and create a new one — use this for substantive changes you want tracked in the version history"
+          >
+            <Save className="h-4 w-4 mr-1" /> Publish new version
+          </Button>
+        )}
         <Button
           onClick={() => void send("send")}
           disabled={sending || saving}
