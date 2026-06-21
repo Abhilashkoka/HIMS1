@@ -156,6 +156,21 @@ export const physioApi = {
     const res = await authFetch(`/api/physio/referrals/queue`);
     return jsonOrThrow<{ referrals: PhysioReferral[] }>(res);
   },
+  // Referral counts per UI source tab, server-side aggregated so the
+  // queue tabs stay accurate under pagination (the list only fetches
+  // the visible page). Accepts the same status/urgency filters as the
+  // list so the counts track the active status filter.
+  referralSourceCounts: async (
+    params: Record<string, string | number | undefined> = {},
+  ) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const q = qs.toString();
+    const res = await authFetch(`/api/physio/referrals/source-counts${q ? `?${q}` : ""}`);
+    return jsonOrThrow<{ counts: { all: number; opd: number; ipd: number; walk_in: number } }>(res);
+  },
   getReferral: async (id: number) =>
     jsonOrThrow<PhysioReferral>(await authFetch(`/api/physio/referrals/${id}`)),
   createReferral: async (body: Record<string, unknown>) =>

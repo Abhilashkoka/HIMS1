@@ -32,6 +32,37 @@ const STATUSES = [
 ] as const;
 const WB_STATUSES = ["NWB", "PWB", "WBAT", "FWB", "NA"] as const;
 
+// UI-facing source groups for the referral queue tabs. The "walk_in"
+// group folds the two ad-hoc sources (self-referral + external) into
+// one tab, matching the PhysioReferrals page. Kept separate from the
+// raw `source` enum so API consumers can still filter by exact source.
+const SOURCE_GROUPS = ["all", "opd", "ipd", "walk_in"] as const;
+type SourceGroup = (typeof SOURCE_GROUPS)[number];
+
+/** Map a UI source group to the concrete `referral_source` values it covers. */
+function sourcesForGroup(group: SourceGroup): readonly (typeof REFERRAL_SOURCES)[number][] {
+  switch (group) {
+    case "opd":
+      return ["opd"];
+    case "ipd":
+      return ["ipd"];
+    case "walk_in":
+      return ["self", "external"];
+    default:
+      return REFERRAL_SOURCES;
+  }
+}
+
+/** Build the SQL predicate for a source group (null for "all" / no filter). */
+function sourceGroupClause(group: SourceGroup | undefined) {
+  if (!group || group === "all") return null;
+  const sources = sourcesForGroup(group);
+  return sql`${physioReferralsTable.referralSource} IN (${sql.join(
+    sources.map((s) => sql`${s}`),
+    sql`, `,
+  )})`;
+}
+
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
   if (!Number.isFinite(id) || id <= 0) throw Object.assign(new Error("missing orgId"), { status: 401 });
@@ -103,10 +134,70 @@ router.get(
   },
 );
 
+// ── GET /referrals/source-counts ────────────────────────────────────
+// Returns referral counts per UI source tab (all/opd/ipd/walk_in),
+// honouring the same status/urgency/patient/physio filters as the list
+// endpoint. Computed with a single grouped aggregate so the queue tabs
+// stay accurate even when the list itself is paginated (only the visible
+// page is fetched, but the counts reflect every matching row).
+const countsQuery = z.object({
+  status: z.enum(STATUSES).optional(),
+  urgency: z.enum(URGENCIES).optional(),
+  patientId: z.coerce.number().int().positive().optional(),
+  assignedPhysioId: z.coerce.number().int().positive().optional(),
+});
+
+router.get(
+  "/physio/referrals/source-counts",
+  requireAuth,
+  requireRbac("physio", "physio_referrals", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const scope = resolveRequestBranchScope(req);
+      const q = countsQuery.safeParse(req.query);
+      if (!q.success) {
+        res.status(400).json({ code: "INVALID_QUERY", details: q.error.format() });
+        return;
+      }
+      const conds: any[] = [eq(physioReferralsTable.orgId, orgId)];
+      const branchClause = branchScopeWhere(physioReferralsTable.branchId, scope);
+      if (branchClause) conds.push(branchClause);
+      if (q.data.status) conds.push(eq(physioReferralsTable.referralStatus, q.data.status));
+      if (q.data.urgency) conds.push(eq(physioReferralsTable.urgency, q.data.urgency));
+      if (q.data.patientId) conds.push(eq(physioReferralsTable.patientId, q.data.patientId));
+      if (q.data.assignedPhysioId)
+        conds.push(eq(physioReferralsTable.assignedPhysioId, q.data.assignedPhysioId));
+      const grouped = await db
+        .select({
+          source: physioReferralsTable.referralSource,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(physioReferralsTable)
+        .where(and(...conds))
+        .groupBy(physioReferralsTable.referralSource);
+      const counts = { all: 0, opd: 0, ipd: 0, walk_in: 0 };
+      for (const row of grouped) {
+        const n = Number(row.count) || 0;
+        counts.all += n;
+        if (row.source === "opd") counts.opd += n;
+        else if (row.source === "ipd") counts.ipd += n;
+        else if (row.source === "self" || row.source === "external") counts.walk_in += n;
+      }
+      res.json({ counts });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio referrals source-counts failed");
+      res.status(500).json({ code: "PHYSIO_REFERRALS_SOURCE_COUNTS_FAILED" });
+    }
+  },
+);
+
 // ── GET /referrals ──────────────────────────────────────────────────
 const listQuery = z.object({
   status: z.enum(STATUSES).optional(),
   source: z.enum(REFERRAL_SOURCES).optional(),
+  sourceGroup: z.enum(SOURCE_GROUPS).optional(),
   urgency: z.enum(URGENCIES).optional(),
   patientId: z.coerce.number().int().positive().optional(),
   assignedPhysioId: z.coerce.number().int().positive().optional(),
@@ -133,6 +224,8 @@ router.get(
       if (branchClause) conds.push(branchClause);
       if (q.data.status) conds.push(eq(physioReferralsTable.referralStatus, q.data.status));
       if (q.data.source) conds.push(eq(physioReferralsTable.referralSource, q.data.source));
+      const groupClause = sourceGroupClause(q.data.sourceGroup);
+      if (groupClause) conds.push(groupClause);
       if (q.data.urgency) conds.push(eq(physioReferralsTable.urgency, q.data.urgency));
       if (q.data.patientId) conds.push(eq(physioReferralsTable.patientId, q.data.patientId));
       if (q.data.assignedPhysioId)

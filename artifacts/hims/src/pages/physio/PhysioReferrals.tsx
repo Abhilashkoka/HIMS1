@@ -70,13 +70,22 @@ export default function PhysioReferrals() {
     referralReason: "",
   });
 
+  const [tabCounts, setTabCounts] = useState({ all: 0, opd: 0, ipd: 0, walk_in: 0 });
+
   const reload = async () => {
     setLoading(true);
     try {
       const params: Record<string, string> = {};
       if (statusFilter !== "all") params.status = statusFilter;
-      const r = await physioApi.listReferrals(params);
-      setRows(r.referrals);
+      if (sourceTab !== "all") params.sourceGroup = sourceTab;
+      const countParams: Record<string, string> = {};
+      if (statusFilter !== "all") countParams.status = statusFilter;
+      const [list, countsRes] = await Promise.all([
+        physioApi.listReferrals(params),
+        physioApi.referralSourceCounts(countParams),
+      ]);
+      setRows(list.referrals);
+      setTabCounts(countsRes.counts);
     } catch (e) {
       toast({ title: "Could not load referrals", description: (e as Error).message, variant: "destructive" });
     } finally {
@@ -87,25 +96,17 @@ export default function PhysioReferrals() {
   useEffect(() => {
     void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+  }, [statusFilter, sourceTab]);
 
-  const filtered = useMemo(() => {
-    let list = rows;
-    if (sourceTab === "opd") list = list.filter((r) => r.referralSource === "opd");
-    else if (sourceTab === "ipd") list = list.filter((r) => r.referralSource === "ipd");
-    else if (sourceTab === "walk_in") list = list.filter((r) => r.referralSource === "self" || r.referralSource === "external");
-    return [...list].sort((a, b) => (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9));
-  }, [rows, sourceTab]);
-
-  const tabCounts = useMemo(() => {
-    const counts = { all: rows.length, opd: 0, ipd: 0, walk_in: 0 };
-    for (const r of rows) {
-      if (r.referralSource === "opd") counts.opd++;
-      else if (r.referralSource === "ipd") counts.ipd++;
-      else if (r.referralSource === "self" || r.referralSource === "external") counts.walk_in++;
-    }
-    return counts;
-  }, [rows]);
+  // Source filtering now happens server-side (via sourceGroup); we only
+  // keep the client-side urgency ordering here.
+  const filtered = useMemo(
+    () =>
+      [...rows].sort(
+        (a, b) => (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9),
+      ),
+    [rows],
+  );
 
   const submit = async () => {
     const pid = Number(form.patientId);
