@@ -67,6 +67,90 @@ router.get(
   },
 );
 
+/**
+ * GET /physio/packages/stats — manager rollup for the dashboard widget.
+ *
+ * Surfaces the operational value of the package records:
+ *   • activePackages   — count of status='active' packages (org-scoped)
+ *   • expiringSoon     — active packages whose valid_until lands in the
+ *                        next 14 days (NULL expiry never counts)
+ *   • sessionsOwed     — Σ(total_sessions − sessions_used) over active
+ *                        packages (clamped at 0 so an over-consumed
+ *                        package can't go negative)
+ *   • revenueThisMonth — Σ net_amount of physio_session + physio_package
+ *                        bills with bill_date in the current calendar
+ *                        month (cancelled/draft bills excluded)
+ *   • packages         — the active packages, soonest-expiring first
+ *                        (NULL expiry sorts last) for the drill-down list
+ *
+ * Org-scoped only, matching the rest of this router (the package list
+ * endpoint is not branch-scoped, so the stats stay consistent with the
+ * data the same screen already shows).
+ */
+router.get(
+  "/physio/packages/stats",
+  requireAuth,
+  requireRbac("physio", "physio_settings", "physio_module", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+
+      const pkgAggRes = await db.execute(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE status='active')                          AS active_packages,
+          COUNT(*) FILTER (
+            WHERE status='active' AND valid_until IS NOT NULL
+              AND valid_until BETWEEN CURRENT_DATE AND CURRENT_DATE + 14
+          )                                                                AS expiring_soon,
+          COALESCE(
+            SUM(GREATEST(total_sessions - sessions_used, 0))
+              FILTER (WHERE status='active'),
+            0
+          )                                                                AS sessions_owed
+        FROM physio_billing_packages
+        WHERE org_id = ${orgId}
+      `);
+      const pkgAgg = (pkgAggRes.rows as Array<Record<string, unknown>>)[0] ?? {};
+
+      const revAggRes = await db.execute(sql`
+        SELECT COALESCE(SUM(net_amount), 0)::float AS revenue
+        FROM patient_bills
+        WHERE org_id = ${orgId}
+          AND bill_type IN ('physio_session', 'physio_package')
+          AND is_cancelled = FALSE
+          AND is_draft = FALSE
+          AND bill_date >= date_trunc('month', now())
+          AND bill_date < date_trunc('month', now()) + interval '1 month'
+      `);
+      const revAgg = (revAggRes.rows as Array<Record<string, unknown>>)[0] ?? {};
+
+      const packages = await db
+        .select()
+        .from(physioBillingPackagesTable)
+        .where(
+          and(
+            eq(physioBillingPackagesTable.orgId, orgId),
+            eq(physioBillingPackagesTable.status, "active"),
+          ),
+        )
+        .orderBy(sql`${physioBillingPackagesTable.validUntil} ASC NULLS LAST`);
+
+      res.json({
+        activePackages: Number(pkgAgg.active_packages ?? 0),
+        expiringSoon: Number(pkgAgg.expiring_soon ?? 0),
+        sessionsOwed: Number(pkgAgg.sessions_owed ?? 0),
+        revenueThisMonth: Number(revAgg.revenue ?? 0),
+        packages,
+      });
+    } catch (err: any) {
+      const status = err?.status ?? 500;
+      if (status >= 500) req.log?.error?.({ err }, "physio package stats failed");
+      res.status(status).json({ code: "PHYSIO_PACKAGE_STATS_FAILED" });
+    }
+  },
+);
+
 router.get(
   "/physio/packages/patient/:patientId",
   requireAuth,

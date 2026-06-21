@@ -861,6 +861,18 @@ export const physioApi = {
       await authFetch(`/api/physio/reports/late-checkins${q ? `?${q}` : ""}`),
     );
   },
+
+  // ── Section 11 — Billing packages rollup ────────────────────────
+  /**
+   * Manager rollup for the dashboard's package-usage widget:
+   * active-package count, packages expiring in the next 14 days, total
+   * sessions still owed, current-month physio revenue, plus the active
+   * packages (soonest-expiring first) for the drill-down list.
+   */
+  packageStats: async () =>
+    jsonOrThrow<PhysioPackageStats>(
+      await authFetch(`/api/physio/packages/stats`),
+    ),
 };
 
 // ── Module settings ─────────────────────────────────────────────
@@ -1297,6 +1309,44 @@ export interface PhysioReportHep {
 export interface PhysioReportPerformance {
   period: { from: string; to: string };
   byPhysio: { physioId: number; sessionsTotal: number; sessionsAttended: number; episodes: number; attendanceRate: number; avgPain: number }[];
+}
+/**
+ * Section 11 — a physio billing package row as returned by the
+ * package endpoints. Mirrors `physio_billing_packages`. Numeric money
+ * columns arrive as strings (Postgres `numeric`); `validUntil` is a
+ * `YYYY-MM-DD` date string or null (no expiry).
+ */
+export interface PhysioBillingPackage {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  patientId: number;
+  episodeId: number | null;
+  packageName: string;
+  sessionType: string;
+  totalSessions: number;
+  sessionsUsed: number;
+  priceAmount: string;
+  gstRate: string;
+  currency: string;
+  status: string;
+  validUntil: string | null;
+  packageBillId: number | null;
+  createdBy: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+/**
+ * Manager rollup returned by `GET /api/physio/packages/stats` — the
+ * KPI numbers plus the active packages (soonest-expiring first) for the
+ * drill-down list.
+ */
+export interface PhysioPackageStats {
+  activePackages: number;
+  expiringSoon: number;
+  sessionsOwed: number;
+  revenueThisMonth: number;
+  packages: PhysioBillingPackage[];
 }
 export interface PhysioReportAiWeekly {
   period: { from: string; to: string };

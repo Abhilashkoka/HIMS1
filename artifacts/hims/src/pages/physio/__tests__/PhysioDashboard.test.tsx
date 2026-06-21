@@ -51,6 +51,7 @@ const { api } = vi.hoisted(() => ({
     createReview: vi.fn(),
     rescheduleReview: vi.fn(),
     lateCheckinSummary: vi.fn(),
+    packageStats: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -123,6 +124,15 @@ beforeEach(() => {
     range: { from: "2026-05-05", to: "2026-05-05" },
     trend: { from: "2026-04-22", to: "2026-05-05", byDay: [] },
     byTherapist: [],
+  });
+  // Default to an empty package rollup so existing tests don't have to
+  // care; the Task #1073 block overrides this for the widget assertions.
+  api.packageStats.mockResolvedValue({
+    activePackages: 0,
+    expiringSoon: 0,
+    sessionsOwed: 0,
+    revenueThisMonth: 0,
+    packages: [],
   });
   api.listAppointments.mockResolvedValue({
     appointments: [
@@ -1111,5 +1121,128 @@ describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on ov
     expect(
       screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
     ).toContain("2 overdue reviews");
+  });
+});
+
+// Task #1073 — package usage + revenue widget. Lets managers spot
+// underused / near-expiry packages at a glance. The widget shows four
+// KPIs (active packages, expiring ≤14d, sessions owed, revenue this
+// month) plus a drill-down list of active packages, soonest-expiring
+// first.
+function pkg(overrides: Partial<{
+  id: number;
+  patientId: number;
+  packageName: string;
+  sessionType: string;
+  totalSessions: number;
+  sessionsUsed: number;
+  validUntil: string | null;
+  currency: string;
+}>) {
+  return {
+    id: overrides.id ?? 1,
+    orgId: 1,
+    branchId: null,
+    patientId: overrides.patientId ?? 100,
+    episodeId: null,
+    packageName: overrides.packageName ?? "10-session rehab",
+    sessionType: overrides.sessionType ?? "treatment_session",
+    totalSessions: overrides.totalSessions ?? 10,
+    sessionsUsed: overrides.sessionsUsed ?? 0,
+    priceAmount: "10000.00",
+    gstRate: "18.00",
+    currency: overrides.currency ?? "INR",
+    status: "active",
+    validUntil: overrides.validUntil ?? null,
+    packageBillId: null,
+    createdBy: null,
+    createdAt: "2026-05-01T00:00:00Z",
+    updatedAt: "2026-05-01T00:00:00Z",
+  };
+}
+
+describe("Task #1073: <PhysioDashboard /> — package usage & revenue widget", () => {
+  it("renders the four KPIs with formatted revenue", async () => {
+    api.packageStats.mockResolvedValue({
+      activePackages: 6,
+      expiringSoon: 2,
+      sessionsOwed: 31,
+      revenueThisMonth: 125000,
+      packages: [pkg({ id: 1 })],
+    });
+    render(<PhysioDashboard />);
+
+    expect(
+      (await screen.findByTestId("kpi-physio-dashboard-packages-active")).textContent,
+    ).toContain("6");
+    expect(
+      screen.getByTestId("kpi-physio-dashboard-packages-expiring").textContent,
+    ).toContain("2");
+    expect(
+      screen.getByTestId("kpi-physio-dashboard-packages-sessions-owed").textContent,
+    ).toContain("31");
+    // Revenue is rendered as a localized currency amount — assert the
+    // raw figure is present (currency symbol/format may vary by locale).
+    expect(
+      screen.getByTestId("kpi-physio-dashboard-packages-revenue").textContent,
+    ).toMatch(/125,?000/);
+  });
+
+  it("lists active packages with remaining sessions and an expiry badge", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const inFiveDays = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    api.packageStats.mockResolvedValue({
+      activePackages: 1,
+      expiringSoon: 1,
+      sessionsOwed: 6,
+      revenueThisMonth: 0,
+      packages: [
+        pkg({
+          id: 42,
+          patientId: 777,
+          packageName: "Post-op knee block",
+          totalSessions: 10,
+          sessionsUsed: 4,
+          validUntil: inFiveDays,
+        }),
+      ],
+    });
+    render(<PhysioDashboard />);
+
+    const row = await screen.findByTestId("row-physio-dashboard-package-42");
+    expect(row.textContent).toContain("Post-op knee block");
+    expect(row.textContent).toContain("#777");
+    // 10 total − 4 used = 6 remaining.
+    expect(
+      screen.getByTestId("text-physio-dashboard-package-sessions-42").textContent,
+    ).toContain("6 / 10 left");
+    // Within 14 days → an amber "expiring soon" badge with a day count.
+    const badge = screen.getByTestId("badge-physio-dashboard-package-expiry-42");
+    expect(badge.textContent).toContain(inFiveDays);
+    expect(badge.className).toContain("amber");
+    // Sanity: `today` is before the expiry so the row isn't flagged expired.
+    expect(badge.textContent).not.toContain("expired");
+    expect(today < inFiveDays).toBe(true);
+  });
+
+  it("shows an empty state when there are no active packages", async () => {
+    render(<PhysioDashboard />); // default mock: empty packages
+    expect(
+      await screen.findByTestId("text-physio-dashboard-packages-empty"),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the widget entirely if the package stats fetch fails", async () => {
+    api.packageStats.mockRejectedValue(new Error("boom"));
+    render(<PhysioDashboard />);
+
+    // The rest of the dashboard still renders (KPI bar driven by
+    // reportSummary), but the package card never appears.
+    await screen.findByTestId("kpi-physio-dashboard-attendance");
+    expect(
+      screen.queryByTestId("card-physio-dashboard-packages"),
+    ).toBeNull();
   });
 });

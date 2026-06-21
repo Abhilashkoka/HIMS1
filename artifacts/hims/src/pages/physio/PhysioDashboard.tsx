@@ -11,6 +11,7 @@ import {
   Clock,
   CalendarClock,
   CalendarDays,
+  Package,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import {
   type PhysioLateCheckinSummary,
   type PhysioLateCheckinTherapistRow,
   type PhysioOverdueReview,
+  type PhysioPackageStats,
   type PhysioReferral,
   type PhysioReportSummary,
   type PhysioUpcomingReview,
@@ -86,6 +88,10 @@ export default function PhysioDashboard() {
   const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
   const [upcomingReviews, setUpcomingReviews] = useState<PhysioUpcomingReview[]>([]);
   const [overdueReviews, setOverdueReviews] = useState<PhysioOverdueReview[]>([]);
+  // Package usage + revenue rollup for the manager widget. Loaded
+  // alongside the rest of the dashboard and degrades gracefully (the
+  // card hides) if the fetch fails so it can never blank the page.
+  const [packageStats, setPackageStats] = useState<PhysioPackageStats | null>(null);
   // Task #1172 — managers can pivot the "Reviews due" card off their
   // own caseload onto another physio's queue (or the org-wide picture).
   // Default stays "me" so non-managers and the initial render keep the
@@ -179,12 +185,13 @@ export default function PhysioDashboard() {
         // so a clinician returning from leave can also triage the
         // whole overdue batch from a dedicated card instead of
         // clicking through individual J4 emails.
-        const [r, sRes, aRes, rvRes, oRes] = await Promise.allSettled([
+        const [r, sRes, aRes, rvRes, oRes, pkgRes] = await Promise.allSettled([
           physioApi.queueReferrals(),
           physioApi.reportSummary(),
           physioApi.listAppointments({ from: today, to: today, limit: 500 }),
           physioApi.upcomingReviews(10),
           physioApi.listOverdueReviews("me"),
+          physioApi.packageStats(),
         ]);
         if (cancelled) return;
         if (r.status === "fulfilled") setQueue(r.value.referrals);
@@ -193,6 +200,7 @@ export default function PhysioDashboard() {
         if (aRes.status === "fulfilled") setTodaysAppts(aRes.value.appointments);
         if (rvRes.status === "fulfilled") setUpcomingReviews(rvRes.value.reviews);
         if (oRes.status === "fulfilled") setOverdueReviews(oRes.value.reviews);
+        if (pkgRes.status === "fulfilled") setPackageStats(pkgRes.value);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -553,6 +561,8 @@ export default function PhysioDashboard() {
           setOverdueReviews((prev) => prev.filter((r) => r.id !== id))
         }
       />
+
+      <PackageUsageCard stats={packageStats} loading={loading} today={today} />
 
       <div className="rounded-md border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between">
@@ -1293,6 +1303,186 @@ function InboxCard({
             />
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Format a money amount (currency arrives per-package; we use the
+ * first active package's currency, defaulting to INR) using the
+ * browser locale. Falls back to a plain number if Intl chokes on an
+ * unusual currency code.
+ */
+function fmtMoney(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount);
+  } catch {
+    return `${currency} ${Math.round(amount).toLocaleString()}`;
+  }
+}
+
+/** Days between two YYYY-MM-DD dates (b − a), UTC-stable. */
+function daysBetween(a: string, b: string): number {
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  return Math.round(
+    (Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000,
+  );
+}
+
+/**
+ * Package usage + revenue widget for managers. Surfaces four KPIs
+ * (active packages, expiring within 14 days, sessions still owed,
+ * revenue this month) and a drill-down list of active packages sorted
+ * soonest-expiring first so a manager can spot underused or near-expiry
+ * packages at a glance. Hidden entirely when the stats fetch failed
+ * (stats === null after loading) so it can never blank the dashboard.
+ */
+function PackageUsageCard({
+  stats,
+  loading,
+  today,
+}: {
+  stats: PhysioPackageStats | null;
+  loading: boolean;
+  today: string;
+}) {
+  const currency = stats?.packages.find((p) => p.currency)?.currency ?? "INR";
+
+  if (loading) {
+    return (
+      <div
+        className="rounded-md border bg-card mb-6"
+        data-testid="card-physio-dashboard-packages"
+      >
+        <div className="px-4 py-3 border-b flex items-center gap-2">
+          <Package className="h-4 w-4 text-emerald-600" />
+          <h2 className="text-sm font-medium">Package usage &amp; revenue</h2>
+        </div>
+        <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+      </div>
+    );
+  }
+
+  // Stats failed to load — degrade gracefully by hiding the card rather
+  // than showing a broken/empty widget.
+  if (!stats) return null;
+
+  return (
+    <div
+      className="rounded-md border bg-card mb-6"
+      data-testid="card-physio-dashboard-packages"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <Package className="h-4 w-4 text-emerald-600" />
+        <h2 className="text-sm font-medium">Package usage &amp; revenue</h2>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4">
+        <DashKpi
+          label="Active packages"
+          value={stats.activePackages}
+          testid="kpi-physio-dashboard-packages-active"
+        />
+        <DashKpi
+          label="Expiring ≤14 days"
+          value={stats.expiringSoon}
+          testid="kpi-physio-dashboard-packages-expiring"
+        />
+        <DashKpi
+          label="Sessions owed"
+          value={stats.sessionsOwed}
+          testid="kpi-physio-dashboard-packages-sessions-owed"
+        />
+        <DashKpi
+          label="Revenue this month"
+          value={fmtMoney(stats.revenueThisMonth, currency)}
+          testid="kpi-physio-dashboard-packages-revenue"
+        />
+      </div>
+      {stats.packages.length === 0 ? (
+        <div
+          className="px-4 pb-4 text-sm text-muted-foreground"
+          data-testid="text-physio-dashboard-packages-empty"
+        >
+          No active packages. Sold packages will appear here.
+        </div>
+      ) : (
+        <div className="overflow-x-auto border-t">
+          <table
+            className="w-full text-sm"
+            data-testid="table-physio-dashboard-packages"
+          >
+            <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide">
+              <tr>
+                <th className="px-4 py-2">Package</th>
+                <th className="px-4 py-2">Patient</th>
+                <th className="px-4 py-2 text-right w-28">Sessions</th>
+                <th className="px-4 py-2 text-right w-36">Expires</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stats.packages.map((p) => {
+                const remaining = Math.max(p.totalSessions - p.sessionsUsed, 0);
+                const daysLeft =
+                  p.validUntil != null ? daysBetween(today, p.validUntil) : null;
+                const expiringSoon =
+                  daysLeft != null && daysLeft >= 0 && daysLeft <= 14;
+                const expired = daysLeft != null && daysLeft < 0;
+                return (
+                  <tr
+                    key={p.id}
+                    className="border-t"
+                    data-testid={`row-physio-dashboard-package-${p.id}`}
+                  >
+                    <td className="px-4 py-2">
+                      <div className="font-medium">{p.packageName}</div>
+                      <div className="text-xs text-muted-foreground capitalize">
+                        {p.sessionType.replace(/_/g, " ")}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2">#{p.patientId}</td>
+                    <td className="px-4 py-2 text-right">
+                      <span data-testid={`text-physio-dashboard-package-sessions-${p.id}`}>
+                        {remaining} / {p.totalSessions} left
+                      </span>
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      {p.validUntil == null ? (
+                        <span className="text-muted-foreground">No expiry</span>
+                      ) : (
+                        <span
+                          className={
+                            "px-2 py-0.5 rounded text-xs " +
+                            (expired
+                              ? "bg-red-100 text-red-800"
+                              : expiringSoon
+                                ? "bg-amber-100 text-amber-800"
+                                : "text-muted-foreground")
+                          }
+                          data-testid={`badge-physio-dashboard-package-expiry-${p.id}`}
+                        >
+                          {p.validUntil}
+                          {expired
+                            ? " · expired"
+                            : daysLeft === 0
+                              ? " · today"
+                              : expiringSoon
+                                ? ` · ${daysLeft}d`
+                                : ""}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
