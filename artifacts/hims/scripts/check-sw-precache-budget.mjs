@@ -24,11 +24,12 @@
  *
  *   1. Walks `dist/public/` recursively (i.e. the freshly-emitted
  *      Vite build output that the SW precaches against).
- *   2. Picks the files that match the SW's `globPatterns` (mirrored
- *      from `artifacts/hims/vite.config.ts` — see SW_PRECACHE_GLOBS
- *      below). The matching is glob-against-relative-path so the
- *      list stays in lockstep with what `vite-plugin-pwa` actually
- *      stamps into `self.__WB_MANIFEST`.
+ *   2. Picks the files that match the SW's `globPatterns` (imported
+ *      from the shared `scripts/sw-precache-globs.mjs` source of
+ *      truth — the same list `vite.config.ts` feeds to
+ *      `vite-plugin-pwa`). The matching is glob-against-relative-path
+ *      so it tracks exactly what `vite-plugin-pwa` stamps into
+ *      `self.__WB_MANIFEST`.
  *   3. Computes the raw, gzip, and brotli size of each file and the
  *      sum across them.
  *   4. Fails (exit code 1) if either the raw total exceeds
@@ -48,9 +49,10 @@
  * Updating the budget — when an intentional change pushes the SW
  * precache over the budget (new vendor pinned for offline, new
  * portal page, dependency upgrade, …), bump RAW_BUDGET_BYTES /
- * GZIP_BUDGET_BYTES below AND update the matching note next to the
- * `globPatterns` block in `artifacts/hims/vite.config.ts` so the SW
- * precache list and this budget stay in sync.
+ * GZIP_BUDGET_BYTES below. The precache glob list itself lives in
+ * the shared `scripts/sw-precache-globs.mjs` (imported here and by
+ * `vite.config.ts` + `check-sw-precache-graph.mjs`), so editing it
+ * there updates every consumer at once.
  *
  * Exit codes:
  *   0 — under budget
@@ -67,6 +69,7 @@ import {
   brotliCompressSync,
   constants as zlibConstants,
 } from "node:zlib";
+import { SW_PRECACHE_GLOBS } from "./sw-precache-globs.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -108,34 +111,12 @@ const RAW_BUDGET_BYTES = envNumber("SW_PRECACHE_RAW_BUDGET_BYTES", 1536 * 1024);
 const GZIP_BUDGET_BYTES = envNumber("SW_PRECACHE_GZIP_BUDGET_BYTES", 500 * 1024);
 const SOFT_WARN_RATIO = envNumber("SW_PRECACHE_SOFT_WARN_RATIO", 0.8);
 
-// Mirror of the `globPatterns` array in `artifacts/hims/vite.config.ts`
-// (`VitePWA({ injectManifest: { globPatterns } })`). Keep these two
-// lists in lockstep — `vite-plugin-pwa` uses these globs to decide
-// what gets stamped into `self.__WB_MANIFEST` (and therefore what
-// the service worker downloads on install), and this script uses
-// them to total what that download will weigh.
-const SW_PRECACHE_GLOBS = [
-  "index.html",
-  "manifest.json",
-  "favicon.svg",
-  "assets/index-*.css",
-  "assets/index-*.js",
-  "assets/react-vendor-*.js",
-  "assets/query-vendor-*.js",
-  "assets/router-vendor-*.js",
-  "assets/radix-vendor-*.js",
-  "assets/icons-vendor-*.js",
-  "assets/style-utils-vendor-*.js",
-  // i18n-vendor is statically referenced by the entry chunk
-  // (`src/main.tsx` does `import "./i18n";`); without precaching it
-  // an offline reload boots the SW shell but fails to fetch
-  // `i18n-vendor-*.js`, the React app never mounts, and the
-  // `portal-hep-offline-fresh-device*` specs go red. Keep this in
-  // lockstep with the matching glob in `artifacts/hims/vite.config.ts`
-  // (Task #1225).
-  "assets/i18n-vendor-*.js",
-  "assets/portal-*.js",
-];
+// `SW_PRECACHE_GLOBS` is the single source of truth imported from
+// `./sw-precache-globs.mjs` (shared with `vite.config.ts` and
+// `check-sw-precache-graph.mjs`) — `vite-plugin-pwa` uses these globs
+// to decide what gets stamped into `self.__WB_MANIFEST` (and
+// therefore what the service worker downloads on install), and this
+// script uses them to total what that download will weigh.
 
 function safeStat(p) {
   try {
@@ -230,7 +211,7 @@ function main() {
       console.error(`  - ${g.glob}`);
     }
     console.error(
-      "Update SW_PRECACHE_GLOBS in this script and the matching `globPatterns` block in artifacts/hims/vite.config.ts.",
+      "Update the shared SW_PRECACHE_GLOBS list in artifacts/hims/scripts/sw-precache-globs.mjs (consumed here, by vite.config.ts, and by check-sw-precache-graph.mjs).",
     );
     process.exit(2);
   }

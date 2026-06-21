@@ -4,6 +4,10 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 import { VitePWA } from "vite-plugin-pwa";
+// Single source of truth for the SW precache glob list, shared with
+// `scripts/check-sw-precache-budget.mjs` and
+// `scripts/check-sw-precache-graph.mjs`.
+import { SW_PRECACHE_GLOBS } from "./scripts/sw-precache-globs.mjs";
 
 // PORT is only required for the dev/preview server, NOT for `vite build`.
 // Throwing here at module top-level breaks production builds (publishing
@@ -74,11 +78,17 @@ export default defineConfig({
     // 80% of its hard budget (~1228.8 KB raw / 400 KB gzipped) so
     // admins see the precache creeping up before a chunky upgrade
     // actually breaks the build — keep SOFT_WARN_RATIO in lockstep
-    // with the hard budget. If you add a glob below or intentionally
-    // bump the precache size, update RAW_BUDGET_BYTES /
-    // GZIP_BUDGET_BYTES (and SOFT_WARN_RATIO if you want a different
-    // soft threshold) in that script AND the SW_PRECACHE_GLOBS
-    // mirror so the two stay in lockstep.
+    // with the hard budget. If you intentionally bump the precache
+    // size, update RAW_BUDGET_BYTES / GZIP_BUDGET_BYTES (and
+    // SOFT_WARN_RATIO if you want a different soft threshold) in that
+    // script.
+    //
+    // The precache glob list itself lives in
+    // `scripts/sw-precache-globs.mjs` (the single source of truth) and
+    // is imported below as `SW_PRECACHE_GLOBS`. Both
+    // `check-sw-precache-budget.mjs` and `check-sw-precache-graph.mjs`
+    // import the same module, so a glob added there is automatically
+    // picked up everywhere — there is no lockstep list to maintain.
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",
@@ -86,34 +96,7 @@ export default defineConfig({
       injectRegister: false,
       manifest: false,
       injectManifest: {
-        globPatterns: [
-          "index.html",
-          "manifest.json",
-          "favicon.svg",
-          "assets/index-*.css",
-          "assets/index-*.js",
-          "assets/react-vendor-*.js",
-          "assets/query-vendor-*.js",
-          "assets/router-vendor-*.js",
-          // Portal pages render Button/Label/Slider/Textarea/Badge
-          // (which wrap radix primitives) and lucide icons; both
-          // vendor chunks must be precached so the patient portal
-          // boots offline as well as online.
-          "assets/radix-vendor-*.js",
-          "assets/icons-vendor-*.js",
-          "assets/style-utils-vendor-*.js",
-          // i18n is statically imported by `src/main.tsx` (`import "./i18n";`),
-          // so the entry chunk references `i18n-vendor` synchronously. If
-          // this glob is dropped, an offline reload still serves
-          // `/index.html` from the precache but the browser fails to
-          // fetch `assets/i18n-vendor-*.js`, the entry never finishes
-          // evaluating, React never mounts and the patient sees a blank
-          // page — exactly the regression the
-          // `portal-hep-offline-fresh-device*` Playwright specs guard
-          // against (Task #1225).
-          "assets/i18n-vendor-*.js",
-          "assets/portal-*.js",
-        ],
+        globPatterns: SW_PRECACHE_GLOBS,
       },
       devOptions: { enabled: false },
     }),

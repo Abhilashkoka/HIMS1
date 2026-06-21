@@ -40,11 +40,11 @@
  *      missing one only breaks the page that triggers them, not the
  *      shell.
  *   3. Fails (exit code 1) if any chunk in that transitive graph is
- *      not matched by the SW precache `globPatterns` mirror below.
- *      The error message names the offending chunk and which chunk
- *      pulled it in, so it's obvious whether to (a) add a glob to
- *      the SW precache list (and the `check-sw-precache-budget.mjs`
- *      mirror) or (b) convert the offending source `import` into a
+ *      not matched by the SW precache `globPatterns` (imported from
+ *      the shared `scripts/sw-precache-globs.mjs`). The error message
+ *      names the offending chunk and which chunk pulled it in, so
+ *      it's obvious whether to (a) add a glob to that shared precache
+ *      list or (b) convert the offending source `import` into a
  *      dynamic `await import(...)` so it stops riding inside the
  *      entry's static graph.
  *
@@ -58,12 +58,14 @@
  * statically referenced `jspdf-vendor` which the SW had never
  * downloaded.
  *
- * Mirror of `globPatterns` — keep `SW_PRECACHE_GLOBS` below in
- * lockstep with the same list in:
+ * Precache glob list — `SW_PRECACHE_GLOBS` is imported from the
+ * shared single source of truth in
+ * `artifacts/hims/scripts/sw-precache-globs.mjs`, which is also
+ * consumed by:
  *   - `artifacts/hims/vite.config.ts`
  *     (`VitePWA({ injectManifest: { globPatterns } })`)
  *   - `artifacts/hims/scripts/check-sw-precache-budget.mjs`
- *     (`SW_PRECACHE_GLOBS`)
+ * Edit the list there once and every consumer picks it up.
  *
  * Exit codes:
  *   0 — entry chunk's transitive static import graph is fully
@@ -76,6 +78,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SW_PRECACHE_GLOBS } from "./sw-precache-globs.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -87,24 +90,9 @@ const DIST = process.env.SW_PRECACHE_GRAPH_DIST_DIR
   ? resolve(process.env.SW_PRECACHE_GRAPH_DIST_DIR)
   : resolve(ROOT, "dist", "public");
 
-// Mirror of the `globPatterns` array in `artifacts/hims/vite.config.ts`
-// (`VitePWA({ injectManifest: { globPatterns } })`) — see the file
-// header for the keep-in-sync rule.
-const SW_PRECACHE_GLOBS = [
-  "index.html",
-  "manifest.json",
-  "favicon.svg",
-  "assets/index-*.css",
-  "assets/index-*.js",
-  "assets/react-vendor-*.js",
-  "assets/query-vendor-*.js",
-  "assets/router-vendor-*.js",
-  "assets/radix-vendor-*.js",
-  "assets/icons-vendor-*.js",
-  "assets/style-utils-vendor-*.js",
-  "assets/i18n-vendor-*.js",
-  "assets/portal-*.js",
-];
+// `SW_PRECACHE_GLOBS` is the single source of truth imported from
+// `./sw-precache-globs.mjs` (shared with `vite.config.ts` and
+// `check-sw-precache-budget.mjs`) — see the file header.
 
 function safeStat(p) {
   try {
@@ -293,7 +281,7 @@ function main() {
       "  1. Convert the offending source `import` to a dynamic `await import(...)` so it stops riding inside the entry's static graph (preferred — keeps the precache small).",
     );
     console.error(
-      "  2. Add a matching glob to `globPatterns` in artifacts/hims/vite.config.ts AND to `SW_PRECACHE_GLOBS` in this script AND in artifacts/hims/scripts/check-sw-precache-budget.mjs (and confirm the new asset still fits under that script's raw/gzip budget).",
+      "  2. Add a matching glob to the shared SW_PRECACHE_GLOBS list in artifacts/hims/scripts/sw-precache-globs.mjs (picked up by vite.config.ts, this script, and check-sw-precache-budget.mjs — confirm the new asset still fits under that script's raw/gzip budget).",
     );
     process.exit(1);
   }
