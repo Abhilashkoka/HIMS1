@@ -52,6 +52,7 @@ import {
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   getOrgRedactionKeySet,
   ALLOWED_DELIVERY_DATE_FIELDS,
+  ALLOWED_DELIVERY_SORTS,
   getDeliveryBodyRetentionStats,
   getSignedAtBackfillStatus,
   getTopBytesHeldSubscriptions,
@@ -2655,7 +2656,7 @@ router.get(
     const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
     const cursor = typeof req.query.cursor === "string" ? Number(req.query.cursor) : undefined;
     const sortRaw = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "";
-    const sort = (["size_asc", "size_desc"] as const).find((s) => s === sortRaw) ?? undefined;
+    const sort = ALLOWED_DELIVERY_SORTS.find((s) => s === sortRaw) ?? undefined;
     const offset = typeof req.query.offset === "string" ? Number(req.query.offset) : undefined;
     // Task #824: only rows where HIMS dropped one or more response
     // headers. Same truthy vocabulary as the flat deliveries route.

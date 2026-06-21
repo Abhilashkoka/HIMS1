@@ -1816,6 +1816,41 @@ const ALLOWED_DELIVERY_STATUSES = new Set([
   "pending", "retry", "failed", "delivered", "sending", "cancelled",
 ]);
 
+// Server-side sort vocabulary for the deliveries table. The default
+// (no `sort`) keeps the historical newest-first `ORDER BY id DESC`,
+// which also drives the cheap id-based keyset pagination. Every entry
+// here is an explicit column sort that CANNOT ride that keyset (the
+// ordering column isn't the cursor), so these all fall back to
+// OFFSET-based paging — same trade-off the payload-size sort (#905)
+// already made. Each ORDER BY appends `id` as a deterministic
+// tiebreaker so equal-keyed rows (same status, same event type, same
+// second) page stably.
+//   - size_*   : payload bytes (request_body_bytes), NULLs treated as 0
+//   - status_* : delivery status string
+//   - event_*  : event_type string
+//   - date_*   : created_at; date_asc surfaces oldest-first, the inverse
+//                of the default view
+const DELIVERY_SORT_ORDER: Readonly<Record<string, SQL>> = {
+  size_asc: sql`ORDER BY COALESCE(request_body_bytes, 0) ASC, id DESC`,
+  size_desc: sql`ORDER BY COALESCE(request_body_bytes, 0) DESC, id DESC`,
+  status_asc: sql`ORDER BY status ASC, id DESC`,
+  status_desc: sql`ORDER BY status DESC, id DESC`,
+  event_asc: sql`ORDER BY event_type ASC, id DESC`,
+  event_desc: sql`ORDER BY event_type DESC, id DESC`,
+  date_asc: sql`ORDER BY created_at ASC, id ASC`,
+  date_desc: sql`ORDER BY created_at DESC, id DESC`,
+};
+
+// Public allow-list of accepted `sort` values, exported so the route
+// layer validates against exactly the keys the service understands.
+export const ALLOWED_DELIVERY_SORTS = [
+  "size_asc", "size_desc",
+  "status_asc", "status_desc",
+  "event_asc", "event_desc",
+  "date_asc", "date_desc",
+] as const;
+export type DeliverySort = (typeof ALLOWED_DELIVERY_SORTS)[number];
+
 // Task #248: shared allow-list for `dateField` on the deliveries
 // list/CSV/SSE filters. Kept as a tuple-typed constant so the
 // route's 400 response can echo the exact vocabulary. The values
@@ -1878,24 +1913,24 @@ export async function listDeliveriesForSubscription(
   const untilClause = until ? sql`AND ${dateCol} <= ${until.toISOString()}::timestamptz` : sql``;
 
   const sortKey = typeof opts.sort === "string" ? opts.sort.trim().toLowerCase() : "";
-  const useSizeSort = sortKey === "size_asc" || sortKey === "size_desc";
+  // Any recognised explicit sort uses OFFSET-based paging; only the
+  // default (no sort) rides the cheap id-based keyset cursor.
+  const customOrder = Object.prototype.hasOwnProperty.call(DELIVERY_SORT_ORDER, sortKey)
+    ? DELIVERY_SORT_ORDER[sortKey]
+    : null;
+  const useOffsetSort = customOrder !== null;
 
   const cursorN = Number(opts.cursor);
-  const cursorClause = !useSizeSort && Number.isInteger(cursorN) && cursorN > 0
+  const cursorClause = !useOffsetSort && Number.isInteger(cursorN) && cursorN > 0
     ? sql`AND id < ${cursorN}`
     : sql``;
 
   const offsetVal = typeof opts.offset === "number" && opts.offset > 0 ? opts.offset : 0;
-  const offsetClause = useSizeSort && offsetVal > 0
+  const offsetClause = useOffsetSort && offsetVal > 0
     ? sql`OFFSET ${offsetVal}`
     : sql``;
 
-  const orderClause =
-    sortKey === "size_asc"
-      ? sql`ORDER BY COALESCE(request_body_bytes, 0) ASC, id DESC`
-      : sortKey === "size_desc"
-        ? sql`ORDER BY COALESCE(request_body_bytes, 0) DESC, id DESC`
-        : sql`ORDER BY id DESC`;
+  const orderClause = customOrder ?? sql`ORDER BY id DESC`;
 
   const rowsRes = await db.execute(sql`
     SELECT id, subscription_id, event_id, event_type, status,
@@ -1922,7 +1957,7 @@ export async function listDeliveriesForSubscription(
   let nextCursor: number | null = null;
   if (rows.length > lim) {
     rows.pop();
-    nextCursor = useSizeSort
+    nextCursor = useOffsetSort
       ? (offsetVal + lim)
       : (rows[rows.length - 1]?.id ?? null);
   }

@@ -235,6 +235,19 @@ const DATE_FIELD_OPTIONS = [
 type DateFieldOption = (typeof DATE_FIELD_OPTIONS)[number]["value"];
 const DEFAULT_DATE_FIELD: DateFieldOption = "created_at";
 
+// Sortable deliveries-table columns and the `sort` query values they
+// map to. Each column cycles desc -> asc -> unsorted; only one column
+// sorts at a time. "" is the server default (newest-first). Mirrors
+// the backend ALLOWED_DELIVERY_SORTS allow-list in
+// services/public-api/webhooks.ts — keep the two in sync.
+type DeliverySortColumn = "date" | "event" | "status" | "size";
+type DeliverySort =
+  | ""
+  | "date_asc" | "date_desc"
+  | "event_asc" | "event_desc"
+  | "status_asc" | "status_desc"
+  | "size_asc" | "size_desc";
+
 const PAGE_SIZE = 50;
 // Above this many matching rows, the Download CSV button warns the
 // admin (icon + tooltip) that the export may take a while to stream.
@@ -392,7 +405,35 @@ export default function WebhookSubscriptionDetail() {
   // asks "which deliveries actually landed in this window".
   const [dateField, setDateField] = useState<DateFieldOption>(DEFAULT_DATE_FIELD);
 
-  const [sizeSort, setSizeSort] = useState<"" | "size_asc" | "size_desc">("");
+  // Server-side sort for the deliveries table. "" is the default
+  // (newest-first, id-keyset paginated). Every other value is an
+  // explicit column sort that the backend serves with OFFSET paging.
+  // Only one column sorts at a time; clicking a new column replaces
+  // whatever was active.
+  const [sort, setSort] = useState<DeliverySort>("");
+
+  // Clicking a sortable header cycles that column desc -> asc ->
+  // unsorted, and resets to page 1. Clicking a different column starts
+  // it at desc (clearing the previous column's sort).
+  const cycleSort = (col: DeliverySortColumn) => {
+    setSort((prev) => {
+      const desc = `${col}_desc` as DeliverySort;
+      const asc = `${col}_asc` as DeliverySort;
+      return prev === desc ? asc : prev === asc ? "" : desc;
+    });
+    resetPaging();
+  };
+
+  // Direction arrow for a sortable column header: filled down/up when
+  // this column is the active sort, faint two-way arrow otherwise.
+  const sortIndicator = (col: DeliverySortColumn) =>
+    sort === `${col}_desc` ? (
+      <ArrowDown className="h-3 w-3" />
+    ) : sort === `${col}_asc` ? (
+      <ArrowUp className="h-3 w-3" />
+    ) : (
+      <ArrowUpDown className="h-3 w-3 opacity-40" />
+    );
 
   // Cursor stack — push the current page's nextCursor when paging forward,
   // pop when going back. Bottom of the stack (cursor=undefined) is page 1.
@@ -421,15 +462,15 @@ export default function WebhookSubscriptionDetail() {
   const queryParams = useMemo(() => {
     const p = new URLSearchParams(filterParams);
     p.set("limit", String(PAGE_SIZE));
-    if (sizeSort) {
-      p.set("sort", sizeSort);
+    if (sort) {
+      p.set("sort", sort);
       const offset = (cursors.length - 1) * PAGE_SIZE;
       if (offset > 0) p.set("offset", String(offset));
     } else {
       if (cursor != null) p.set("cursor", String(cursor));
     }
     return p.toString();
-  }, [filterParams, cursor, sizeSort, cursors.length]);
+  }, [filterParams, cursor, sort, cursors.length]);
 
   const detail = useQuery<{
     subscription: Subscription; rows: Delivery[]; nextCursor: number | null;
@@ -656,13 +697,13 @@ export default function WebhookSubscriptionDetail() {
     setSince("");
     setUntil("");
     setDateField(DEFAULT_DATE_FIELD);
-    setSizeSort("");
+    setSort("");
     resetPaging();
   }
 
   const hasActiveFilters = !!(
     status || eventType.trim() || since || until ||
-    dateField !== DEFAULT_DATE_FIELD || sizeSort
+    dateField !== DEFAULT_DATE_FIELD || sort
   );
   const pageNumber = cursors.length;
 
@@ -1068,31 +1109,47 @@ export default function WebhookSubscriptionDetail() {
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
                     <tr>
-                      <th className="text-left font-medium px-4 py-2">When</th>
-                      <th className="text-left font-medium px-4 py-2">Event type</th>
+                      <th
+                        className="text-left font-medium px-4 py-2 cursor-pointer select-none hover:text-foreground"
+                        onClick={() => cycleSort("date")}
+                        data-testid="th-when"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          When
+                          {sortIndicator("date")}
+                        </span>
+                      </th>
+                      <th
+                        className="text-left font-medium px-4 py-2 cursor-pointer select-none hover:text-foreground"
+                        onClick={() => cycleSort("event")}
+                        data-testid="th-event-type"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          Event type
+                          {sortIndicator("event")}
+                        </span>
+                      </th>
                       <th className="text-left font-medium px-4 py-2">Event id</th>
-                      <th className="text-left font-medium px-4 py-2">Status</th>
+                      <th
+                        className="text-left font-medium px-4 py-2 cursor-pointer select-none hover:text-foreground"
+                        onClick={() => cycleSort("status")}
+                        data-testid="th-status"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          Status
+                          {sortIndicator("status")}
+                        </span>
+                      </th>
                       <th className="text-right font-medium px-4 py-2">Attempts</th>
                       <th className="text-right font-medium px-4 py-2">HTTP</th>
                       <th
                         className="text-right font-medium px-4 py-2 cursor-pointer select-none hover:text-foreground"
-                        onClick={() => {
-                          setSizeSort((prev) =>
-                            prev === "" ? "size_desc" : prev === "size_desc" ? "size_asc" : "",
-                          );
-                          resetPaging();
-                        }}
+                        onClick={() => cycleSort("size")}
                         data-testid="th-payload-size"
                       >
                         <span className="inline-flex items-center gap-1 justify-end">
                           Payload size
-                          {sizeSort === "size_desc" ? (
-                            <ArrowDown className="h-3 w-3" />
-                          ) : sizeSort === "size_asc" ? (
-                            <ArrowUp className="h-3 w-3" />
-                          ) : (
-                            <ArrowUpDown className="h-3 w-3 opacity-40" />
-                          )}
+                          {sortIndicator("size")}
                         </span>
                       </th>
                       <th className="text-left font-medium px-4 py-2">Next attempt</th>
