@@ -912,50 +912,80 @@ export const PHYSIO_BILLING_RATE_KEYS: (keyof PhysioBillingRates)[] = [
 export type PhysioOutcomeScoreConfig = Record<string, string[]>;
 
 /**
- * Aliases admins may type into the per-specialty outcome-score config
- * (free-text). Mapped to the canonical `OutcomeScoreName` codes used
- * by the assessment + tracker dropdowns so the filter still works
- * even when admins enter friendly labels like "Oswestry".
+ * Curated list of the canonical outcome instruments admins can enable
+ * per specialty, paired with a friendly label for the Settings
+ * multi-select. This is the single source of truth that drives the
+ * Settings picker — there is no longer a free-text input, so admins
+ * can only enable instruments the assessment + tracker dropdowns
+ * actually understand. "other" is handled separately (custom labels),
+ * so it is intentionally excluded here.
  */
-const INSTRUMENT_ALIASES: Record<string, OutcomeScoreName> = {
-  nprs: "NPRS",
-  "numeric pain rating scale": "NPRS",
-  vas: "NPRS",
-  koos: "KOOS",
-  "knee injury and osteoarthritis outcome score": "KOOS",
-  hoos: "HOOS",
-  "hip disability and osteoarthritis outcome score": "HOOS",
-  oks: "OKS",
-  "oxford knee score": "OKS",
-  dash: "DASH",
-  "disabilities of the arm shoulder and hand": "DASH",
-  "quick dash": "DASH",
-  ndi: "NDI",
-  "neck disability index": "NDI",
-  odi: "ODI",
-  oswestry: "ODI",
-  "oswestry disability index": "ODI",
-  lefs: "LEFS",
-  "lower extremity functional scale": "LEFS",
-  tug: "TUG",
-  "timed up and go": "TUG",
-  bbs: "BBS",
-  "berg balance": "BBS",
-  "berg balance scale": "BBS",
-  womac: "WOMAC",
-  barthel: "Barthel",
-  "barthel index": "Barthel",
-  mas: "MAS",
-  "modified ashworth scale": "MAS",
-  "modified ashworth": "MAS",
-  psfs: "PSFS",
-  "patient specific functional scale": "PSFS",
-  other: "other",
-};
+export const OUTCOME_INSTRUMENT_OPTIONS: ReadonlyArray<{
+  code: Exclude<OutcomeScoreName, "other">;
+  label: string;
+}> = [
+  { code: "NPRS", label: "Numeric Pain Rating Scale (NPRS)" },
+  { code: "KOOS", label: "Knee Injury & Osteoarthritis Outcome Score (KOOS)" },
+  { code: "HOOS", label: "Hip Disability & Osteoarthritis Outcome Score (HOOS)" },
+  { code: "OKS", label: "Oxford Knee Score (OKS)" },
+  { code: "WOMAC", label: "WOMAC Osteoarthritis Index (WOMAC)" },
+  { code: "DASH", label: "Disabilities of Arm, Shoulder & Hand (DASH)" },
+  { code: "NDI", label: "Neck Disability Index (NDI)" },
+  { code: "ODI", label: "Oswestry Disability Index (ODI)" },
+  { code: "LEFS", label: "Lower Extremity Functional Scale (LEFS)" },
+  { code: "TUG", label: "Timed Up and Go (TUG)" },
+  { code: "BBS", label: "Berg Balance Scale (BBS)" },
+  { code: "Barthel", label: "Barthel Index (Barthel)" },
+  { code: "MAS", label: "Modified Ashworth Scale (MAS)" },
+  { code: "PSFS", label: "Patient-Specific Functional Scale (PSFS)" },
+];
 
+/** Canonical instrument codes, indexed lowercase for tolerant lookup. */
+const CANONICAL_INSTRUMENTS: OutcomeScoreName[] = [
+  "NPRS", "KOOS", "OKS", "DASH", "NDI", "ODI", "LEFS", "TUG", "BBS",
+  "HOOS", "WOMAC", "Barthel", "MAS", "PSFS", "other",
+];
+const CANONICAL_BY_LOWER = new Map<string, OutcomeScoreName>(
+  CANONICAL_INSTRUMENTS.map((n) => [n.toLowerCase(), n]),
+);
+
+/**
+ * Custom (admin-named) instruments are stored as `other:<display name>`
+ * so they round-trip a human label while still collapsing to the
+ * canonical `other` code for the assessment + tracker dropdowns.
+ */
+export const CUSTOM_INSTRUMENT_PREFIX = "other:";
+
+/** True when a stored config entry is a custom `other:<label>` value. */
+export function isCustomInstrument(raw: string): boolean {
+  return raw.trim().toLowerCase().startsWith(CUSTOM_INSTRUMENT_PREFIX);
+}
+
+/** Encode an admin-entered display name as a custom instrument value. */
+export function formatCustomInstrument(label: string): string {
+  return `${CUSTOM_INSTRUMENT_PREFIX}${label.trim()}`;
+}
+
+/** Extract the display name from a custom `other:<label>` config entry. */
+export function customInstrumentLabel(raw: string): string {
+  const trimmed = raw.trim();
+  const idx = trimmed.indexOf(":");
+  return idx === -1 ? trimmed : trimmed.slice(idx + 1).trim();
+}
+
+/**
+ * Map a stored config entry to its canonical `OutcomeScoreName`.
+ *
+ * The Settings UI now only emits canonical codes (e.g. `NPRS`) and
+ * custom `other:<label>` values, so this is a straightforward lookup —
+ * the previous free-text alias map is gone. Custom entries collapse to
+ * `other`; anything else that is not a recognised canonical code
+ * returns `null` (and is therefore ignored by the dropdown filter).
+ */
 function normaliseInstrument(raw: string): OutcomeScoreName | null {
-  const key = raw.trim().toLowerCase().replace(/[-_/]+/g, " ").replace(/\s+/g, " ");
-  return INSTRUMENT_ALIASES[key] ?? null;
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase().startsWith(CUSTOM_INSTRUMENT_PREFIX)) return "other";
+  return CANONICAL_BY_LOWER.get(trimmed.toLowerCase()) ?? null;
 }
 
 /**

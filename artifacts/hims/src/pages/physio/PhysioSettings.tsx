@@ -47,6 +47,10 @@ import {
   PHYSIO_AI_FLAG_KEYS,
   PHYSIO_BILLING_RATE_KEYS,
   PHYSIO_NOTIFICATION_TEMPLATE_KEYS,
+  OUTCOME_INSTRUMENT_OPTIONS,
+  customInstrumentLabel,
+  formatCustomInstrument,
+  isCustomInstrument,
   type PhysioAiFlagKey,
   type PhysioBillingRates,
   type PhysioModuleSettings,
@@ -218,7 +222,12 @@ export default function PhysioSettings() {
   // map. Specialty-level "add new instrument" inputs live here too so a
   // half-typed score doesn't leak across specialties.
   const [outcomeDraft, setOutcomeDraft] = useState<PhysioOutcomeScoreConfig>({});
-  const [outcomeNewScore, setOutcomeNewScore] = useState<Record<string, string>>({});
+  // Per-specialty "add custom instrument" display-name input. Admins
+  // pick canonical instruments from the multi-select; the only free
+  // text left is a named custom ("other") label, stored as
+  // `other:<label>` so it round-trips a human name while still
+  // collapsing to the canonical `other` code in the dropdowns.
+  const [outcomeCustomLabel, setOutcomeCustomLabel] = useState<Record<string, string>>({});
   const [newSpecialty, setNewSpecialty] = useState<string>("");
   // Notification templates — keyed by template, full editable shape.
   const [templateDrafts, setTemplateDrafts] = useState<
@@ -769,76 +778,120 @@ export default function PhysioSettings() {
                         Remove specialty
                       </button>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 mb-2">
-                      {scores.length === 0 ? (
-                        <span className="text-xs text-muted-foreground">
-                          No instruments enabled.
-                        </span>
-                      ) : (
-                        scores.map((s) => (
-                          <span
-                            key={s}
-                            className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 px-2 py-0.5 text-xs"
-                            data-testid={`chip-physio-outcome-${spec}-${s}`}
+                    {/*
+                      Multi-select of the curated canonical instruments
+                      (Task #1097). Replaces the old free-text input so
+                      admins can only enable instruments the assessment
+                      + tracker dropdowns understand — no more silent
+                      misconfiguration from typos / unknown aliases.
+                    */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 mb-2">
+                      {OUTCOME_INSTRUMENT_OPTIONS.map((opt) => {
+                        const checked = scores.includes(opt.code);
+                        return (
+                          <label
+                            key={opt.code}
+                            className="flex items-center gap-2 text-xs cursor-pointer select-none"
+                            data-testid={`option-physio-outcome-${spec}-${opt.code}`}
                           >
-                            {s}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOutcomeDraft((d) => ({
-                                  ...d,
-                                  [spec]: d[spec].filter((x) => x !== s),
-                                }));
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const on = e.target.checked;
+                                setOutcomeDraft((d) => {
+                                  const cur = d[spec] ?? [];
+                                  const next = on
+                                    ? Array.from(new Set([...cur, opt.code]))
+                                    : cur.filter((x) => x !== opt.code);
+                                  return { ...d, [spec]: next };
+                                });
                               }}
-                              className="opacity-60 hover:opacity-100"
-                              aria-label={`Remove ${s}`}
-                              data-testid={`button-physio-outcome-remove-${spec}-${s}`}
-                            >
-                              ×
-                            </button>
-                          </span>
-                        ))
-                      )}
+                              className="h-3.5 w-3.5 rounded border"
+                              data-testid={`checkbox-physio-outcome-${spec}-${opt.code}`}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        placeholder="Add instrument (e.g. NPRS)"
-                        value={outcomeNewScore[spec] ?? ""}
-                        onChange={(e) =>
-                          setOutcomeNewScore((m) => ({ ...m, [spec]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            const v = (outcomeNewScore[spec] ?? "").trim();
+                    {/* Custom ("other") instruments with a display name. */}
+                    <div className="mt-1 border-t pt-2">
+                      <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                        Custom instruments
+                      </div>
+                      {scores.filter(isCustomInstrument).length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 mb-1.5">
+                          {scores.filter(isCustomInstrument).map((s) => (
+                            <span
+                              key={s}
+                              className="inline-flex items-center gap-1 rounded-full bg-sky-100 dark:bg-sky-900/30 text-sky-800 dark:text-sky-200 px-2 py-0.5 text-xs"
+                              data-testid={`chip-physio-outcome-${spec}-custom`}
+                            >
+                              {customInstrumentLabel(s)}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOutcomeDraft((d) => ({
+                                    ...d,
+                                    [spec]: (d[spec] ?? []).filter((x) => x !== s),
+                                  }));
+                                }}
+                                className="opacity-60 hover:opacity-100"
+                                aria-label={`Remove ${customInstrumentLabel(s)}`}
+                                data-testid={`button-physio-outcome-remove-custom-${spec}`}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          placeholder="Custom instrument name"
+                          value={outcomeCustomLabel[spec] ?? ""}
+                          onChange={(e) =>
+                            setOutcomeCustomLabel((m) => ({ ...m, [spec]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const v = (outcomeCustomLabel[spec] ?? "").trim();
+                              if (!v) return;
+                              setOutcomeDraft((d) => ({
+                                ...d,
+                                [spec]: Array.from(
+                                  new Set([...(d[spec] ?? []), formatCustomInstrument(v)]),
+                                ),
+                              }));
+                              setOutcomeCustomLabel((m) => ({ ...m, [spec]: "" }));
+                            }
+                          }}
+                          maxLength={53}
+                          className="flex-1 rounded border bg-background px-2 py-1 text-xs"
+                          data-testid={`input-physio-outcome-add-${spec}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = (outcomeCustomLabel[spec] ?? "").trim();
                             if (!v) return;
                             setOutcomeDraft((d) => ({
                               ...d,
-                              [spec]: Array.from(new Set([...(d[spec] ?? []), v])),
+                              [spec]: Array.from(
+                                new Set([...(d[spec] ?? []), formatCustomInstrument(v)]),
+                              ),
                             }));
-                            setOutcomeNewScore((m) => ({ ...m, [spec]: "" }));
-                          }
-                        }}
-                        className="flex-1 rounded border bg-background px-2 py-1 text-xs"
-                        data-testid={`input-physio-outcome-add-${spec}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const v = (outcomeNewScore[spec] ?? "").trim();
-                          if (!v) return;
-                          setOutcomeDraft((d) => ({
-                            ...d,
-                            [spec]: Array.from(new Set([...(d[spec] ?? []), v])),
-                          }));
-                          setOutcomeNewScore((m) => ({ ...m, [spec]: "" }));
-                        }}
-                        className="rounded border px-2 py-1 text-xs hover:bg-accent"
-                        data-testid={`button-physio-outcome-add-${spec}`}
-                      >
-                        Add
-                      </button>
+                            setOutcomeCustomLabel((m) => ({ ...m, [spec]: "" }));
+                          }}
+                          className="rounded border px-2 py-1 text-xs hover:bg-accent"
+                          data-testid={`button-physio-outcome-add-${spec}`}
+                        >
+                          Add custom
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
