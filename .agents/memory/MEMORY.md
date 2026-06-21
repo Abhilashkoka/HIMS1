@@ -28,3 +28,4 @@
 - [Physio patient bills org-scope](physio-patient-bills-org-scope.md) — patient_bills.org_id is unreliable (defaults 1, never set); scope physio bills via physio_billing_packages/physio_session_notes subquery.
 - [Physio billing test doctor_id FK](physio-bill-doctor-fk.md) — dev DB has patient_bills.doctor_id→doctors FK; per-session bill uses physio_id (defaults to JWT user, not a doctor) so tests must create sessions with a seeded DOCTOR_ID as physioId.
 - [Physio integration tests branch gate](physio-integration-test-branch-gate.md) — all physio IPD tests 403 BRANCH_PHYSIO_DISABLED when dev DB has non-empty physio_enabled_branches excluding the test branch; clear to '[]' to verify, then restore.
+- [Playwright e2e local run pitfalls](playwright-poll-pgrep-self-match.md) — `pgrep -f "playwright test"` self-matches the polling shell (false "still running"); `list` reporter block-buffers to pipes. Pre-start vite preview, run foreground with `timeout`.
