@@ -1072,17 +1072,10 @@ function ReviewsTab({
 // ─── Phase 6: HEP tab ────────────────────────────────────────────
 function HepTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioHep[]>([]);
   const [exMap, setExMap] = useState<Record<number, PhysioHepExercise[]>>({});
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    hepName: "",
-    overallFrequency: "Daily",
-    specialInstructions: "",
-    exercises: [{ exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }],
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -1110,36 +1103,8 @@ function HepTab({ episodeId }: { episodeId: number }) {
     }
   };
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const exercises = form.exercises
-        .filter((e) => e.exerciseName.trim())
-        .map((e) => ({
-          exerciseName: e.exerciseName.trim(),
-          sets: e.sets ? Number(e.sets) : undefined,
-          reps: e.reps ? Number(e.reps) : undefined,
-          holdSeconds: e.holdSeconds ? Number(e.holdSeconds) : undefined,
-          frequencyPerDay: e.frequencyPerDay ? Number(e.frequencyPerDay) : undefined,
-        }));
-      await physioApi.createHep({
-        episodeId,
-        hepName: form.hepName || undefined,
-        overallFrequency: form.overallFrequency || undefined,
-        specialInstructions: form.specialInstructions || undefined,
-        exercises,
-      });
-      toast({ title: "HEP created", description: "Prior active version superseded." });
-      setShowForm(false);
-      setForm({ hepName: "", overallFrequency: "Daily", specialInstructions: "",
-        exercises: [{ exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }] });
-      await reload();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const newHep = () => setLocation(`/physio/episodes/${episodeId}/hep/new`);
+  const openBuilder = (id: number) => setLocation(`/physio/episodes/${episodeId}/hep/${id}`);
 
   const send = async (id: number) => {
     try { await physioApi.sendHep(id); toast({ title: "Marked as sent" }); await reload(); }
@@ -1154,96 +1119,22 @@ function HepTab({ episodeId }: { episodeId: number }) {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Home exercise programs</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-hep-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New HEP version"}
+        <Button size="sm" onClick={newHep} data-testid="button-physio-hep-new">
+          <Plus className="h-4 w-4 mr-1" /> New HEP version
         </Button>
       </div>
-
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <Label>HEP name</Label>
-              <Input value={form.hepName}
-                onChange={(e) => setForm({ ...form, hepName: e.target.value })}
-                data-testid="input-physio-hep-name" />
-            </div>
-            <div>
-              <Label>Overall frequency</Label>
-              <Input value={form.overallFrequency}
-                onChange={(e) => setForm({ ...form, overallFrequency: e.target.value })}
-                data-testid="input-physio-hep-frequency" />
-            </div>
-          </div>
-          <div>
-            <Label>Special instructions</Label>
-            <Textarea rows={2} value={form.specialInstructions}
-              onChange={(e) => setForm({ ...form, specialInstructions: e.target.value })}
-              data-testid="textarea-physio-hep-instructions" />
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label>Exercises</Label>
-              <Button size="sm" variant="outline" type="button"
-                onClick={() => setForm({
-                  ...form,
-                  exercises: [...form.exercises, { exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }],
-                })}
-                data-testid="button-physio-hep-add-exercise">
-                <Plus className="h-4 w-4 mr-1" /> Add exercise
-              </Button>
-            </div>
-            {form.exercises.map((ex, idx) => (
-              <div key={idx} className="grid sm:grid-cols-6 gap-2 rounded border p-2">
-                <Input className="sm:col-span-2" placeholder="Name"
-                  value={ex.exerciseName}
-                  onChange={(e) => {
-                    const next = [...form.exercises];
-                    next[idx] = { ...next[idx], exerciseName: e.target.value };
-                    setForm({ ...form, exercises: next });
-                  }}
-                  data-testid={`input-physio-hep-ex-name-${idx}`} />
-                <Input type="number" placeholder="Sets" value={ex.sets}
-                  onChange={(e) => {
-                    const next = [...form.exercises];
-                    next[idx] = { ...next[idx], sets: e.target.value };
-                    setForm({ ...form, exercises: next });
-                  }}
-                  data-testid={`input-physio-hep-ex-sets-${idx}`} />
-                <Input type="number" placeholder="Reps" value={ex.reps}
-                  onChange={(e) => {
-                    const next = [...form.exercises];
-                    next[idx] = { ...next[idx], reps: e.target.value };
-                    setForm({ ...form, exercises: next });
-                  }}
-                  data-testid={`input-physio-hep-ex-reps-${idx}`} />
-                <Input type="number" placeholder="Hold (s)" value={ex.holdSeconds}
-                  onChange={(e) => {
-                    const next = [...form.exercises];
-                    next[idx] = { ...next[idx], holdSeconds: e.target.value };
-                    setForm({ ...form, exercises: next });
-                  }}
-                  data-testid={`input-physio-hep-ex-hold-${idx}`} />
-                <Input type="number" placeholder="x/day" value={ex.frequencyPerDay}
-                  onChange={(e) => {
-                    const next = [...form.exercises];
-                    next[idx] = { ...next[idx], frequencyPerDay: e.target.value };
-                    setForm({ ...form, exercises: next });
-                  }}
-                  data-testid={`input-physio-hep-ex-freq-${idx}`} />
-              </div>
-            ))}
-          </div>
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-hep-save">
-            {busy ? "Saving…" : "Save HEP"}
-          </Button>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
       ) : rows.length === 0 ? (
-        <div className="text-sm text-muted-foreground">No HEPs yet.</div>
+        <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
+          <Activity className="h-8 w-8 mx-auto mb-2 opacity-40" />
+          <p>No home exercise programs yet.</p>
+          <Button size="sm" variant="outline" className="mt-3" onClick={newHep}
+            data-testid="button-physio-hep-new-empty">
+            <Plus className="h-4 w-4 mr-1" /> Build the first HEP
+          </Button>
+        </div>
       ) : (
         <div className="space-y-2">
           {rows.map((h) => {
@@ -1254,7 +1145,10 @@ function HepTab({ episodeId }: { episodeId: number }) {
               : "bg-rose-100 text-rose-700";
             const ex = exMap[h.id];
             return (
-              <div key={h.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-hep-${h.id}`}>
+              <div key={h.id}
+                className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+                onClick={() => openBuilder(h.id)}
+                data-testid={`row-physio-hep-${h.id}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="font-medium">v{h.hepVersion}</span>
@@ -1265,16 +1159,24 @@ function HepTab({ episodeId }: { episodeId: number }) {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => void expand(h.id)}
+                    <Button size="sm" variant="outline"
+                      onClick={(e) => { e.stopPropagation(); void expand(h.id); }}
                       data-testid={`button-physio-hep-expand-${h.id}`}>
                       {ex ? "Hide" : "Show exercises"}
                     </Button>
+                    <Button size="sm" variant="outline"
+                      onClick={(e) => { e.stopPropagation(); openBuilder(h.id); }}
+                      data-testid={`button-physio-hep-open-${h.id}`}>
+                      <ExternalLink className="h-4 w-4 mr-1" /> Open in builder
+                    </Button>
                     {h.hepStatus === "active" && !h.sentToPatient && (
-                      <Button size="sm" variant="outline" onClick={() => void send(h.id)}
+                      <Button size="sm" variant="outline"
+                        onClick={(e) => { e.stopPropagation(); void send(h.id); }}
                         data-testid={`button-physio-hep-send-${h.id}`}>Mark sent</Button>
                     )}
                     {h.hepStatus === "active" && (
-                      <Button size="sm" variant="outline" onClick={() => void cancel(h.id)}
+                      <Button size="sm" variant="outline"
+                        onClick={(e) => { e.stopPropagation(); void cancel(h.id); }}
                         data-testid={`button-physio-hep-cancel-${h.id}`}>Cancel</Button>
                     )}
                   </div>
