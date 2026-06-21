@@ -11946,6 +11946,13 @@ export default function WebhookSubscriptions() {
   const [editActive, setEditActive] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
   const [showDisableConfirm, setShowDisableConfirm] = useState(false);
+  // Task #1053 — symmetric confirmation when an admin re-enables a
+  // currently-disabled subscription. Re-enabling has real consequences
+  // (the partner starts receiving events again, possibly a backlog), so
+  // we gate it the same way we gate disabling. Both confirmations share
+  // the same "don't ask again this session" suppression ref so an admin
+  // who opted out once isn't nagged by either direction.
+  const [showReEnableConfirm, setShowReEnableConfirm] = useState(false);
   const skipDisableConfirmRef = useRef(false);
 
   function onClickEdit(sub: Subscription) {
@@ -12083,6 +12090,12 @@ export default function WebhookSubscriptions() {
     const wasActive = (editTarget.active ?? editTarget.is_active ?? editTarget.isActive ?? true) === true;
     if (wasActive && !editActive && !skipDisableConfirmRef.current) {
       setShowDisableConfirm(true);
+      return;
+    }
+    // Task #1053 — re-enabling a disabled subscription resumes deliveries
+    // (and any backlog), so confirm symmetrically with the disable path.
+    if (!wasActive && editActive && !skipDisableConfirmRef.current) {
+      setShowReEnableConfirm(true);
       return;
     }
     commitEdit();
@@ -26935,6 +26948,58 @@ export default function WebhookSubscriptions() {
               data-testid="button-confirm-disable-subscription"
             >
               Yes, disable
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Task #1053 — symmetric confirmation when re-enabling a
+          previously-disabled subscription. Shares the same
+          skipDisableConfirmRef "don't ask again this session" opt-out as
+          the disable dialog above. */}
+      <AlertDialog
+        open={showReEnableConfirm}
+        onOpenChange={(open) => {
+          if (!open) setShowReEnableConfirm(false);
+        }}
+      >
+        <AlertDialogContent data-testid="dialog-confirm-reenable-subscription">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Re-enable this subscription?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The partner will start receiving events again immediately,
+              possibly including a backlog of events queued while it was
+              disabled.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="flex items-center gap-2 px-1">
+            <Checkbox
+              id="checkbox-skip-reenable-confirm"
+              data-testid="checkbox-skip-reenable-confirm"
+              onCheckedChange={(v) => {
+                skipDisableConfirmRef.current = v === true;
+              }}
+            />
+            <Label
+              htmlFor="checkbox-skip-reenable-confirm"
+              className="text-sm font-normal cursor-pointer"
+            >
+              Don't ask again this session
+            </Label>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-cancel-reenable-subscription">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                setShowReEnableConfirm(false);
+                commitEdit();
+              }}
+              data-testid="button-confirm-reenable-subscription"
+            >
+              Yes, re-enable
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
