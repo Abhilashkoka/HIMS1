@@ -334,6 +334,90 @@ test("admin can download bulk-preview results as CSV (Task #910)", async ({
   await expectToast(page, "Mapping removed");
 });
 
+test("admin can download bulk-preview results as CSV on a mobile viewport (Task #1046)", async ({
+  page,
+}) => {
+  // Regression guard for narrow screens: the CSV button lives in a
+  // `flex flex-wrap` toolbar above an `overflow-x-auto` table, so on a
+  // phone-width viewport it can wrap below the badges (and out of the
+  // initial fold). This repeats the desktop download flow at 400px to
+  // prove the button stays reachable and the download still completes
+  // for mobile/tablet admins.
+  await page.setViewportSize({ width: 400, height: 800 });
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks/cancellation-mappings");
+
+  const mappingPhrase = `${TAG} re-billed`;
+  const mappingCategory = `${TAG.toLowerCase()}_re_billed`;
+  await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
+  await page.getByTestId("input-mapping-category").fill(mappingCategory);
+  await page.getByTestId("button-add-mapping").click();
+  await expectToast(page, "Mapping added");
+
+  const batch = [
+    `Bill was ${mappingPhrase} today`,
+    "duplicate bill raised in error",
+    "",
+    `${TAG} mystery operator phrase`,
+  ].join("\n");
+
+  await page.getByTestId("textarea-bulk-preview").fill(batch);
+  await page.getByTestId("button-bulk-preview").click();
+
+  const result = page.getByTestId("bulk-preview-result");
+  await expect(result).toBeVisible();
+
+  // The button must be reachable even at phone width. scrollIntoView is
+  // a no-op if it's already on screen, but guards against the wrapped
+  // toolbar pushing it below the fold; the visibility assertion proves
+  // it isn't clipped by the overflow container.
+  const downloadBtn = page.getByTestId("button-bulk-preview-download-csv");
+  await downloadBtn.scrollIntoViewIfNeeded();
+  await expect(downloadBtn).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    downloadBtn.click(),
+  ]);
+
+  const filename = download.suggestedFilename();
+  expect(filename).toMatch(/^cancel-reason-preview-\d{4}-\d{2}-\d{2}\.csv$/);
+
+  const filePath = await download.path();
+  expect(filePath).toBeTruthy();
+  const fs = await import("fs");
+  const raw = fs.readFileSync(filePath!, "utf-8");
+
+  const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const lines = noBom.split("\r\n");
+
+  expect(lines[0]).toBe("row,reason,source,matched_phrase,category");
+
+  expect(lines[1]).toContain("mapping");
+  expect(lines[1]).toContain(mappingPhrase);
+  expect(lines[1]).toContain(mappingCategory);
+
+  expect(lines[2]).toContain("builtin");
+  expect(lines[2]).toContain("duplicate");
+
+  expect(lines[3]).toBe("3,,empty,,");
+
+  expect(lines[4]).toContain("builtin");
+  expect(lines[4]).toContain("other");
+
+  const dataRows = lines.filter((l) => l.length > 0 && !l.startsWith("row,"));
+  expect(dataRows).toHaveLength(4);
+
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(`tr[data-testid^="row-mapping-"]`)
+    .filter({ hasText: mappingPhrase })
+    .locator(`button[data-testid^="button-delete-mapping-"]`)
+    .click();
+  await expectToast(page, "Mapping removed");
+});
+
 test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
   page,
 }) => {
