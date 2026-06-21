@@ -93,6 +93,12 @@ export interface AiIpdProtocol extends BaseAi {
   phase_modifications: string[];
   key_precautions: string[];
   expected_phase_duration_days: number;
+  // Resolved at the AI route layer (not by the AI service itself): the
+  // recommended protocol name matched to a concrete org protocol id, plus
+  // the active-protocol list so the referral modal can offer an editable
+  // dropdown to accept / edit / skip the suggestion.
+  recommended_protocol_id?: number | null;
+  protocol_options?: Array<{ id: number; name: string; surgeryType: string | null }>;
 }
 
 export interface AiPhaseAdvance extends BaseAi {

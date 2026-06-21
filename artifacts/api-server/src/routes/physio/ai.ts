@@ -115,6 +115,39 @@ router.post(
     };
     const result = await callPhysioAi(fn, req.body, ctx);
 
+    // Auto-suggest a rehab protocol when the IPD "Refer to Physio" flow
+    // calls suggestIpdProtocol. The AI service returns a protocol *name*
+    // string; here we resolve it to a concrete `recommended_protocol_id`
+    // (matched against the org's active protocols) and attach the full
+    // `protocol_options` list so the referral modal can pre-fill the new
+    // rehab order and still let the user accept / edit / skip. Done at
+    // the route layer (not the AI fn) so it works for both the real
+    // service and the in-process fallback, and because only here do we
+    // have DB access + org scope. Best-effort: never block the response.
+    if (
+      fn === "suggestIpdProtocol" &&
+      ctx.orgId != null &&
+      result.data != null &&
+      typeof result.data === "object" &&
+      !Array.isArray(result.data)
+    ) {
+      try {
+        const surgeryType =
+          typeof (req.body as Record<string, unknown>).surgery_type === "string"
+            ? ((req.body as Record<string, unknown>).surgery_type as string)
+            : null;
+        const enrichment = await resolveIpdProtocolSuggestion(
+          ctx.orgId,
+          result.data as Record<string, unknown>,
+          surgeryType,
+        );
+        Object.assign(result.data as Record<string, unknown>, enrichment);
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn("[physio/ai] ipd protocol resolve failed", e);
+      }
+    }
+
     // When an AI SOAP draft has been generated for a known session,
     // nudge the episode's primary physio so a therapist who didn't
     // initiate the call (e.g. the post-session pipeline ran for a
@@ -237,6 +270,82 @@ async function emitPhysioAiSoapReady(p: {
       link,
     },
   });
+}
+
+/** Normalise a protocol/surgery label for fuzzy matching. */
+function normalizeProtocolKey(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Resolve the AI's free-text `recommended_protocol` name to a concrete
+ * protocol id within the caller's org (global protocols, org_id NULL,
+ * are also eligible), and return the full active-protocol list so the
+ * referral modal can offer an editable dropdown without needing the
+ * `physio_exercises` permission.
+ *
+ * Matching priority: exact normalised name → containment (either way,
+ * guarded by length so trivial substrings don't match) → surgery_type.
+ * Returns `recommended_protocol_id: null` when nothing matches — the UI
+ * then defaults to "skip" and the user can pick manually.
+ */
+async function resolveIpdProtocolSuggestion(
+  orgId: number,
+  data: Record<string, unknown>,
+  surgeryType: string | null,
+): Promise<{
+  recommended_protocol_id: number | null;
+  protocol_options: Array<{ id: number; name: string; surgeryType: string | null }>;
+}> {
+  const res = await db.execute<{
+    id: number;
+    protocol_name: string;
+    surgery_type: string | null;
+  }>(sql`
+    SELECT id, protocol_name, surgery_type
+      FROM physio_rehab_protocols
+     WHERE (org_id IS NULL OR org_id = ${orgId})
+       AND is_active = true
+     ORDER BY protocol_name ASC
+  `);
+  const rows =
+    (res as unknown as {
+      rows?: Array<{ id: number; protocol_name: string; surgery_type: string | null }>;
+    }).rows ?? [];
+  const options = rows.map((r) => ({
+    id: Number(r.id),
+    name: r.protocol_name,
+    surgeryType: r.surgery_type,
+  }));
+
+  const recommendedName =
+    typeof data.recommended_protocol === "string" ? data.recommended_protocol : "";
+  const recKey = normalizeProtocolKey(recommendedName);
+  const surgKey = surgeryType ? normalizeProtocolKey(surgeryType) : "";
+
+  let matchId: number | null = null;
+  if (recKey) {
+    const exact = rows.find((r) => normalizeProtocolKey(r.protocol_name) === recKey);
+    if (exact) matchId = Number(exact.id);
+    if (matchId == null) {
+      const partial = rows.find((r) => {
+        const k = normalizeProtocolKey(r.protocol_name);
+        if (k.length < 5 || recKey.length < 5) return false;
+        return k.includes(recKey) || recKey.includes(k);
+      });
+      if (partial) matchId = Number(partial.id);
+    }
+  }
+  if (matchId == null && surgKey) {
+    const bySurgery = rows.find((r) => {
+      const k = r.surgery_type ? normalizeProtocolKey(r.surgery_type) : "";
+      if (!k) return false;
+      return k === surgKey || k.includes(surgKey) || surgKey.includes(k);
+    });
+    if (bySurgery) matchId = Number(bySurgery.id);
+  }
+
+  return { recommended_protocol_id: matchId, protocol_options: options };
 }
 
 function parseIntField(body: unknown, key: string): number | null {

@@ -48,12 +48,20 @@ const PHASE_AUTH_OPTIONS: { value: PhysioPhaseAuthMode; label: string }[] = [
   { value: "joint", label: "Joint decision (surgeon co-sign)" },
 ];
 
+interface ProtocolOption {
+  id: number;
+  name: string;
+}
+
 interface AiProtocolSuggestion {
   recommendedProtocol: string;
+  recommendedProtocolId: number | null;
   currentPhase: string;
   precautions: string[];
   modelUsed: string;
 }
+
+const SKIP_PROTOCOL = "none";
 
 export interface PhysioReferralModalProps {
   open: boolean;
@@ -98,6 +106,8 @@ export function PhysioReferralModal({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestion, setAiSuggestion] = useState<AiProtocolSuggestion | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [protocolOptions, setProtocolOptions] = useState<ProtocolOption[]>([]);
+  const [selectedProtocolId, setSelectedProtocolId] = useState<string>(SKIP_PROTOCOL);
   const aiRequestedRef = useRef(false);
 
   // Reset all fields when the modal opens.
@@ -114,6 +124,8 @@ export function PhysioReferralModal({
       setPhaseAdvancementAuth("physio");
       setAiSuggestion(null);
       setAiError(null);
+      setProtocolOptions([]);
+      setSelectedProtocolId(SKIP_PROTOCOL);
       aiRequestedRef.current = false;
     }
   }, [open, defaultDiagnosis]);
@@ -132,8 +144,10 @@ export function PhysioReferralModal({
       try {
         const res = await physioApi.ai<{
           recommended_protocol?: string;
+          recommended_protocol_id?: number | null;
           current_phase?: string;
           key_precautions?: string[];
+          protocol_options?: Array<{ id: number; name: string; surgeryType?: string | null }>;
         }>("suggestIpdProtocol", {
           surgery_type: surgeryType ?? defaultDiagnosis ?? "",
           post_op_day: typeof postOpDay === "number" ? postOpDay : 0,
@@ -141,8 +155,27 @@ export function PhysioReferralModal({
         });
         if (cancelled) return;
         const data = res.data ?? {};
+        const recommendedId =
+          typeof data.recommended_protocol_id === "number"
+            ? data.recommended_protocol_id
+            : null;
+        const options: ProtocolOption[] = Array.isArray(data.protocol_options)
+          ? data.protocol_options
+              .filter((o) => o && typeof o.id === "number" && typeof o.name === "string")
+              .map((o) => ({ id: o.id, name: o.name }))
+          : [];
+        setProtocolOptions(options);
+        // Pre-fill (accept) the AI-matched protocol when it exists in the
+        // org's active list; otherwise default to "skip" so the user can
+        // still pick one manually before submitting.
+        setSelectedProtocolId(
+          recommendedId != null && options.some((o) => o.id === recommendedId)
+            ? String(recommendedId)
+            : SKIP_PROTOCOL,
+        );
         setAiSuggestion({
           recommendedProtocol: data.recommended_protocol ?? "—",
+          recommendedProtocolId: recommendedId,
           currentPhase: data.current_phase ?? "—",
           precautions: Array.isArray(data.key_precautions) ? data.key_precautions : [],
           modelUsed: res.modelUsed ?? "ai",
@@ -201,6 +234,11 @@ export function PhysioReferralModal({
         weightBearingStatus: weightBearingStatus || undefined,
         romRestrictions: romList.length > 0 ? romList : undefined,
       });
+      // The companion order carries the AI-suggested protocol unless the
+      // user changed it to "skip" (or never had a match). Number(...) is
+      // safe — the Select only ever holds SKIP_PROTOCOL or a numeric id.
+      const protocolId =
+        selectedProtocolId !== SKIP_PROTOCOL ? Number(selectedProtocolId) : undefined;
       // Best-effort companion IPD rehab order (non-blocking on failure).
       try {
         await physioApi.createIpdOrder({
@@ -210,6 +248,7 @@ export function PhysioReferralModal({
           orderingDoctorId: referringDoctorId ?? undefined,
           surgeryType: surgeryType ?? undefined,
           postOpDay: typeof postOpDay === "number" ? postOpDay : undefined,
+          protocolId,
           weightBearingStatus: weightBearingStatus || undefined,
           romRestrictions: romList.length > 0 ? romList : undefined,
           surgeonPrecautions: precautions.trim() || undefined,
@@ -329,6 +368,45 @@ export function PhysioReferralModal({
               </Select>
             </div>
           </div>
+
+          {(aiLoading || aiSuggestion || protocolOptions.length > 0) && (
+            <div className="space-y-1">
+              <Label htmlFor="physio-ref-protocol" className="flex items-center gap-1.5">
+                Rehab protocol
+                {aiSuggestion?.recommendedProtocolId != null &&
+                  selectedProtocolId === String(aiSuggestion.recommendedProtocolId) && (
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] border-indigo-300 bg-indigo-50 text-indigo-700"
+                      data-testid="badge-protocol-ai-suggested"
+                    >
+                      <Sparkles className="mr-0.5 h-2.5 w-2.5" />
+                      AI suggested
+                    </Badge>
+                  )}
+              </Label>
+              <Select
+                value={selectedProtocolId}
+                onValueChange={setSelectedProtocolId}
+                disabled={aiLoading && protocolOptions.length === 0}
+              >
+                <SelectTrigger id="physio-ref-protocol" data-testid="select-protocol">
+                  <SelectValue placeholder={aiLoading ? "Loading suggestion…" : "Skip — no protocol"} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={SKIP_PROTOCOL}>Skip — no protocol</SelectItem>
+                  {protocolOptions.map((o) => (
+                    <SelectItem key={o.id} value={String(o.id)}>
+                      {o.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                Attaches a phase tracker to the IPD rehab order. Accept the AI suggestion, pick another, or skip.
+              </p>
+            </div>
+          )}
 
           <div className="space-y-1">
             <Label htmlFor="physio-ref-phase-auth">Phase advancement authority</Label>
