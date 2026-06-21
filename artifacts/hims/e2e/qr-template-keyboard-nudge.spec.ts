@@ -114,9 +114,7 @@ test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas eleme
     .first();
   await expect(canvasElement).toBeVisible();
 
-  const liveRegion = page.getByTestId(
-    "sr-qr-template-designer-announcement",
-  );
+  const liveRegion = page.getByTestId("sr-qr-template-designer-announcement");
 
   const MAX_TABS = 60;
   let focused = false;
@@ -196,4 +194,81 @@ test("keyboard nudge: Text Field and Divider canvas elements are Tab-focusable a
   await page.keyboard.press("Escape");
   await expect(liveRegion).toHaveText("");
   await expect(dividerElement).toHaveAttribute("aria-pressed", "false");
+});
+
+test("keyboard nudge clamps at the canvas edges without announcing", async ({
+  page,
+}) => {
+  // On a default 70x40mm label the QR element is added at X 27mm, Y 16mm, and
+  // the nudge clamp bounds are X in [0, label_width_mm - 5] = [0, 65] and
+  // Y in [0, label_height_mm - 3] = [0, 37].
+  await stubTemplatesList(page);
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+
+  const palette = await openNewTemplateDesigner(page);
+  await palette.getByRole("button", { name: /^QR Code$/i }).click();
+
+  const canvasElement = page
+    .locator('[data-testid^="qr-canvas-element-"]')
+    .first();
+  await expect(canvasElement).toBeVisible();
+
+  const liveRegion = page.getByTestId("sr-qr-template-designer-announcement");
+
+  const testId = await canvasElement.getAttribute("data-testid");
+  expect(testId).toBeTruthy();
+  expect(await tabToTestId(page, testId!)).toBe(true);
+  await expect(canvasElement).toHaveAttribute("aria-pressed", "true");
+
+  // --- Top-left corner ---
+  // Default QR element sits at X 27mm, Y 16mm. Drive it to (0, 0) with 5mm
+  // Shift steps; extra presses past the edge are clamped no-ops.
+  for (let i = 0; i < 8; i++) await page.keyboard.press("Shift+ArrowLeft");
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowUp");
+  await expect(canvasElement).toHaveAttribute(
+    "aria-label",
+    /X 0\.0mm, Y 0\.0mm/,
+  );
+
+  // Clear the announcement so we can prove the clamped press makes no new one,
+  // then re-focus the (now deselected) element.
+  await page.keyboard.press("Escape");
+  await expect(liveRegion).toHaveText("");
+  await canvasElement.focus();
+  await expect(canvasElement).toHaveAttribute("aria-pressed", "true");
+
+  // At the left/top edge ArrowLeft / ArrowUp must not move or announce.
+  await page.keyboard.press("ArrowLeft");
+  await expect(liveRegion).toHaveText("");
+  await page.keyboard.press("ArrowUp");
+  await expect(liveRegion).toHaveText("");
+  await expect(canvasElement).toHaveAttribute(
+    "aria-label",
+    /X 0\.0mm, Y 0\.0mm/,
+  );
+
+  // --- Bottom-right corner ---
+  // Max X = label_width_mm - 5 = 65mm, Max Y = label_height_mm - 3 = 37mm.
+  for (let i = 0; i < 16; i++) await page.keyboard.press("Shift+ArrowRight");
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Shift+ArrowDown");
+  await expect(canvasElement).toHaveAttribute(
+    "aria-label",
+    /X 65\.0mm, Y 37\.0mm/,
+  );
+
+  await page.keyboard.press("Escape");
+  await expect(liveRegion).toHaveText("");
+  await canvasElement.focus();
+  await expect(canvasElement).toHaveAttribute("aria-pressed", "true");
+
+  // At the right/bottom edge ArrowRight / ArrowDown must not move or announce.
+  await page.keyboard.press("ArrowRight");
+  await expect(liveRegion).toHaveText("");
+  await page.keyboard.press("ArrowDown");
+  await expect(liveRegion).toHaveText("");
+  await expect(canvasElement).toHaveAttribute(
+    "aria-label",
+    /X 65\.0mm, Y 37\.0mm/,
+  );
 });
