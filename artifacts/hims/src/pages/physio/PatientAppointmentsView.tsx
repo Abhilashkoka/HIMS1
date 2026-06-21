@@ -14,13 +14,16 @@
  *    `patient_confirmed_at` and immediately recomputes the no-show
  *    risk score, so coordinators see the lower number without
  *    waiting for the J2 cron sweep.
- *  - "Ask to reschedule" — sends an in-app notification to the
- *    coordinator queue (`physio_reschedule_requested`) along with an
- *    optional reason. We deliberately do NOT auto-cancel; staff still
- *    own the calendar.
- *
- * Out of scope per task #1081: in-portal slot picking. Patients submit
- * a request and a human coordinator follows up on the new slot.
+ *  - "Ask to reschedule" — opens a slot picker (Task #1102). The
+ *    patient sees the next ~10 open slots for their physio and can
+ *    pick one directly: the old appointment is marked rescheduled
+ *    (cancelled with a reason) and a fresh `scheduled` row is created
+ *    already patient-confirmed. The coordinator still gets an in-app
+ *    notification (`physio_self_rebooked`) but it's informational —
+ *    no call-back needed. When no slots are available (or the physio
+ *    is unknown) the patient falls back to the original call-me-back
+ *    request (`physio_reschedule_requested`), which leaves the
+ *    calendar untouched for staff to action.
  *
  * Task #1130 — offline support. Patients land on this page from the
  * HEP portal's "See and confirm your appointments" link. The HEP
@@ -48,9 +51,12 @@ import {
 import {
   physioPortalGet,
   physioPortalPost,
+  fetchPhysioPortalSlots,
+  rebookPhysioPortalAppointment,
   type PhysioPortalAppointmentActionResponse,
   type PhysioPortalMyAppointment,
   type PhysioPortalMyAppointmentsResponse,
+  type PhysioPortalOpenSlot,
   type PortalApiError,
 } from "@/lib/physio-portal-api";
 import {
@@ -367,6 +373,49 @@ export default function PatientAppointmentsView() {
     }
   };
 
+  // Task #1102 — patient picks an open slot and we rebook on the spot.
+  // Unlike confirm/reschedule this is online-only: a queued offline
+  // pick could land on a slot that's since been taken, so we surface a
+  // clear "try again" instead of optimistically queueing.
+  const submitRebook = async (apptId: number, slot: PhysioPortalOpenSlot) => {
+    setAction({ kind: "submitting", apptId, mode: "reschedule" });
+    setActionError(null);
+    setQueuedNotice(null);
+    const reasonText = reason.trim() || undefined;
+    try {
+      await rebookPhysioPortalAppointment(token, apptId, {
+        date: slot.date,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        reason: reasonText,
+      });
+      setReason("");
+      setAction({ kind: "idle" });
+      setQueuedNotice("All set — your new time is booked and confirmed.");
+      // Refetch so the cancelled old row and the new confirmed row both
+      // appear with their canonical server state.
+      void fetchAppointments({ showLoading: false });
+    } catch (e) {
+      const er = e as PortalApiError;
+      if (isNetworkFailure(e)) {
+        setActionError(
+          "We couldn't reach the clinic to book that slot. Please check your connection and try again.",
+        );
+      } else if (er?.code === "SLOT_TAKEN") {
+        setActionError("That time was just taken — please pick another slot.");
+      } else if (er?.code === "SLOT_NOT_OFFERED") {
+        setActionError("That time isn't available anymore — please pick from the listed slots.");
+      } else if (er?.code === "APPT_NOT_RESCHEDULABLE") {
+        setActionError("This session can't be rescheduled here anymore — please call the clinic.");
+      } else {
+        setActionError(er?.message ?? `Could not book that slot (${er?.code ?? "ERROR"})`);
+      }
+      // Reopen the picker so the patient can choose again (and we
+      // re-fetch a fresh slot list on remount).
+      setAction({ kind: "rescheduling", apptId });
+    }
+  };
+
   if (loading) {
     return (
       <Shell>
@@ -528,10 +577,12 @@ export default function PatientAppointmentsView() {
       {action.kind === "rescheduling" && (
         <RescheduleCard
           appt={data.upcoming.find((x) => x.id === action.apptId)}
+          token={token}
           reason={reason}
           onReason={setReason}
           onCancel={() => setAction({ kind: "idle" })}
-          onSubmit={() => void submitReschedule(action.apptId)}
+          onPickSlot={(slot) => void submitRebook(action.apptId, slot)}
+          onSubmitRequest={() => void submitReschedule(action.apptId)}
         />
       )}
       {action.kind === "submitting" && (
@@ -760,31 +811,115 @@ function ConfirmCard({
   );
 }
 
+/**
+ * RescheduleCard — Task #1102.
+ *
+ * Opens when the patient taps "Ask to reschedule". It loads the next
+ * open slots for the appointment's physio and lets the patient pick
+ * one directly (`onPickSlot`). When there are no slots to show — the
+ * physio is unknown, fully booked for the window, or the slot fetch
+ * failed — it falls back to the original call-me-back request
+ * (`onSubmitRequest`), preserving the offline-friendly behaviour the
+ * portal already had.
+ */
 function RescheduleCard({
   appt,
+  token,
   reason,
   onReason,
   onCancel,
-  onSubmit,
+  onPickSlot,
+  onSubmitRequest,
 }: {
   appt: PhysioPortalMyAppointment | undefined;
+  token: string;
   reason: string;
   onReason: (s: string) => void;
   onCancel: () => void;
-  onSubmit: () => void;
+  onPickSlot: (slot: PhysioPortalOpenSlot) => void;
+  onSubmitRequest: () => void;
 }) {
+  const [slots, setSlots] = useState<PhysioPortalOpenSlot[] | null>(null);
+  const [slotsError, setSlotsError] = useState(false);
+  const [loadingSlots, setLoadingSlots] = useState(true);
+  const apptId = appt?.id;
+
+  useEffect(() => {
+    if (apptId == null) return;
+    let cancelled = false;
+    setLoadingSlots(true);
+    setSlotsError(false);
+    fetchPhysioPortalSlots(token, apptId)
+      .then((r) => {
+        if (cancelled) return;
+        setSlots(r.slots);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSlotsError(true);
+        setSlots([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSlots(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, apptId]);
+
   if (!appt) return null;
+  const hasSlots = (slots?.length ?? 0) > 0;
   return (
     <div
       className="rounded-md border bg-amber-50 border-amber-200 p-4 mb-4"
       data-testid="appts-reschedule-card"
     >
-      <h3 className="text-sm font-medium mb-1">Ask to reschedule</h3>
+      <h3 className="text-sm font-medium mb-1">Pick a new time</h3>
       <p className="text-sm text-amber-900 mb-3">
-        We'll let the clinic know {formatDate(appt.appointmentDate)} at{" "}
-        {formatTime(appt.startTime)} doesn't work, and a coordinator will reach out
-        with a new slot.
+        {formatDate(appt.appointmentDate)} at {formatTime(appt.startTime)} doesn't
+        work? {hasSlots
+          ? "Choose one of your physio's open slots below — it's booked the moment you tap."
+          : "Leave a note and a coordinator will reach out with a new slot."}
       </p>
+
+      {loadingSlots ? (
+        <div
+          className="flex items-center gap-2 text-sm text-amber-900 py-2"
+          data-testid="appts-slots-loading"
+          aria-busy="true"
+        >
+          <div className="h-4 w-4 animate-spin rounded-full border-2 border-amber-600 border-t-transparent" />
+          Finding open times…
+        </div>
+      ) : hasSlots ? (
+        <div
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3"
+          data-testid="appts-slots-list"
+        >
+          {slots!.map((s) => (
+            <Button
+              key={`${s.date}-${s.startTime}`}
+              size="sm"
+              variant="outline"
+              className="justify-start bg-white"
+              onClick={() => onPickSlot(s)}
+              data-testid={`button-slot-${s.date}-${s.startTime.slice(0, 5)}`}
+            >
+              <Clock className="h-3 w-3 mr-1.5 shrink-0" />
+              <span className="truncate">
+                {formatDate(s.date)} · {formatTime(s.startTime)}
+              </span>
+            </Button>
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-amber-900 mb-3" data-testid="appts-slots-empty">
+          {slotsError
+            ? "We couldn't load open times just now — send a request and the clinic will call you with a new slot."
+            : "No open times to show right now — send a request and the clinic will call you with a new slot."}
+        </p>
+      )}
+
       <Label className="text-xs">Anything we should know? (optional)</Label>
       <Textarea
         rows={2}
@@ -802,8 +937,13 @@ function RescheduleCard({
         >
           Never mind
         </Button>
-        <Button size="sm" onClick={onSubmit} data-testid="button-reschedule-submit">
-          Send request
+        <Button
+          size="sm"
+          variant={hasSlots ? "outline" : "default"}
+          onClick={onSubmitRequest}
+          data-testid="button-reschedule-submit"
+        >
+          {hasSlots ? "Ask the clinic to call me instead" : "Send request"}
         </Button>
       </div>
     </div>

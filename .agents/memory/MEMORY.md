@@ -2,6 +2,7 @@
 - [AI stack real backend](ai-stack-real-backend.md) — "MedGemma/Gemma4" == gpt-4o via Replit OpenAI proxy (text-only today); Vision svc is classical-CV multipart only; analyzeVision JSON helper is mismatched/dormant.
 - [Workflow restart port-detection failure](workflow-restart-port-detection.md) — DIDNT_OPEN_A_PORT but service binds+serves 200; confirm with an untouched control service, then treat as platform blocker (full env restart), don't keep retrying.
 - [api-server typecheck baseline](api-server-typecheck.md) — full `tsc` has a large pre-existing error baseline; build libs first and judge only your touched files.
+- [api-server phantom @workspace/db missing export](api-server-stale-db-dist.md) — TS2724 on a real export = stale lib/db/dist .d.ts (refs resolve to dist, not src); `tsc --build lib/db/tsconfig.json --force`, not a code bug.
 - [inventory router GET auth gate](inventory-router-get-auth.md) — router-level requireAuth only runs for non-GET; new GET routes needing req.user/branch scope must attach requireAuth themselves.
 - [Immediate override-email per-invoice log](immediate-override-email-log.md) — high-value override-email outcomes persisted per invoice (latest-wins); global "feature off" states not stored; ensure table before JOIN.
 - [HIMS e2e SSE connection starvation](hims-e2e-sse-connection-starvation.md) — post-load fetch AND lazy-route navigation hang on HTTP/1.1 when SSE streams saturate the 6-conn pool; abort unneeded streams in the spec.

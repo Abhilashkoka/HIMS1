@@ -1077,6 +1077,196 @@ async function audit(
   }
 }
 
+// ── Open-slot generation (Task #1102) ───────────────────────────
+//
+// The physio module has no dedicated slot/availability table — booked
+// sessions are plain rows in `physio_appointments`. To let a patient
+// self-rebook from the portal we synthesise a candidate grid of
+// working-hours slots for the target physio over the next few weeks
+// and subtract the ones already taken by a scheduled appointment for
+// that physio. This is intentionally simple (fixed daily window, no
+// per-physio rota) — it surfaces the next handful of plausible times
+// without inventing a whole scheduling subsystem.
+export interface OpenSlot {
+  /** YYYY-MM-DD */
+  date: string;
+  /** HH:MM:SS */
+  startTime: string;
+  /** HH:MM:SS */
+  endTime: string;
+}
+
+export interface GenerateOpenSlotsOptions {
+  /** How many open slots to return (default 10). */
+  count?: number;
+  /** Length of each slot in minutes (default 30). */
+  slotMinutes?: number;
+  /** How many calendar days ahead to scan (default 21). */
+  windowDays?: number;
+  /** First hour of the working day, 24h (default 9). */
+  dayStartHour?: number;
+  /** Last hour a slot may *start* before, 24h exclusive (default 17). */
+  dayEndHour?: number;
+  /** Search anchor — defaults to now. Slots strictly after this. */
+  now?: Date;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function hmKey(h: number, m: number): string {
+  return `${pad2(h)}:${pad2(m)}`;
+}
+
+/**
+ * Generate the next `count` open appointment slots for one physio.
+ *
+ * A slot is "open" when no `scheduled` appointment for that physio
+ * already occupies the same date + start time. Past slots and Sundays
+ * (a common clinic-closed day) are skipped. The grid runs from the
+ * day after `now` so a patient never lands on a same-day slot that may
+ * already have passed by the time they tap.
+ */
+// Default clinic working window for synthesised slots. Shared by the
+// open-slot generator and the single-slot admissibility check below so
+// the two can never drift out of lockstep.
+export const PHYSIO_DAY_START_HOUR = 9;
+export const PHYSIO_DAY_END_HOUR = 17;
+
+export interface SlotOfferabilityOptions {
+  slotMinutes?: number;
+  windowDays?: number;
+  dayStartHour?: number;
+  dayEndHour?: number;
+  now?: Date;
+}
+
+/**
+ * Deterministic check that a single `(date, startTime)` pair is a slot
+ * the generator below would synthesise: a working day (Sundays skipped),
+ * inside the working window, aligned to the slot grid, and within the
+ * booking horizon. It does NOT check whether the slot is already booked
+ * — callers must run their own clash query for that (the generator
+ * subtracts booked slots via a DB read which this pure predicate avoids).
+ *
+ * Kept in lockstep with `generateOpenSlotsForPhysio` so anything the
+ * server actually offers validates here, regardless of how many earlier
+ * slots exist (the generator's `count` cap must never be relied on for
+ * validating far-window slots — this predicate has no such limit).
+ */
+export function isOfferableSlot(
+  date: string,
+  startTime: string,
+  options: SlotOfferabilityOptions = {},
+): boolean {
+  const slotMinutes = Math.max(5, Math.min(options.slotMinutes ?? 30, 240));
+  const windowDays = Math.max(1, Math.min(options.windowDays ?? 21, 90));
+  const dayStartHour = options.dayStartHour ?? PHYSIO_DAY_START_HOUR;
+  const dayEndHour = options.dayEndHour ?? PHYSIO_DAY_END_HOUR;
+  const now = options.now ?? new Date();
+
+  const dt = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return false;
+  if (dt.getDay() === 0) return false; // Sundays — clinic closed.
+
+  // The grid scans from tomorrow (day 0) for `windowDays` days, so valid
+  // dates fall in [tomorrow, tomorrow + windowDays - 1] inclusive.
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() + 1);
+  const end = new Date(start);
+  end.setDate(start.getDate() + windowDays - 1);
+  const day = new Date(dt);
+  day.setHours(0, 0, 0, 0);
+  if (day.getTime() < start.getTime() || day.getTime() > end.getTime()) {
+    return false;
+  }
+
+  const m = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(startTime);
+  if (!m) return false;
+  const ss = m[3] ? Number(m[3]) : 0;
+  if (ss !== 0) return false; // grid only emits HH:MM:00 boundaries.
+  const mins = Number(m[1]) * 60 + Number(m[2]);
+  const windowStart = dayStartHour * 60;
+  const windowEnd = dayEndHour * 60;
+  if (mins < windowStart) return false;
+  if (mins + slotMinutes > windowEnd) return false;
+  if ((mins - windowStart) % slotMinutes !== 0) return false;
+  return true;
+}
+
+export async function generateOpenSlotsForPhysio(
+  orgId: number,
+  physioId: number,
+  options: GenerateOpenSlotsOptions = {},
+): Promise<OpenSlot[]> {
+  const count = Math.max(1, Math.min(options.count ?? 10, 50));
+  const slotMinutes = Math.max(5, Math.min(options.slotMinutes ?? 30, 240));
+  const windowDays = Math.max(1, Math.min(options.windowDays ?? 21, 90));
+  const dayStartHour = options.dayStartHour ?? PHYSIO_DAY_START_HOUR;
+  const dayEndHour = options.dayEndHour ?? PHYSIO_DAY_END_HOUR;
+  const now = options.now ?? new Date();
+
+  // Pull the physio's already-booked scheduled slots across the
+  // window so we can subtract them from the synthesised grid.
+  const booked = await db.execute<{
+    appointment_date: string;
+    start_time: string;
+  }>(sql`
+    SELECT appointment_date::text AS appointment_date,
+           start_time::text       AS start_time
+    FROM physio_appointments
+    WHERE org_id = ${orgId}
+      AND physio_id = ${physioId}
+      AND appointment_status = 'scheduled'
+      AND appointment_date >= CURRENT_DATE
+      AND appointment_date <= (CURRENT_DATE + (${windowDays} || ' days')::interval)
+  `);
+  const taken = new Set<string>();
+  for (const row of (booked as { rows?: any[] }).rows ?? []) {
+    const t = String(row.start_time ?? "");
+    const hm = t.slice(0, 5); // HH:MM
+    taken.add(`${row.appointment_date}|${hm}`);
+  }
+
+  const slots: OpenSlot[] = [];
+  // Start scanning from tomorrow (local) so we never offer a slot in
+  // the past or one that's only minutes away.
+  const cursor = new Date(now);
+  cursor.setHours(0, 0, 0, 0);
+  cursor.setDate(cursor.getDate() + 1);
+
+  for (let day = 0; day < windowDays && slots.length < count; day += 1) {
+    const dt = new Date(cursor);
+    dt.setDate(cursor.getDate() + day);
+    // Skip Sundays (getDay() === 0) — clinics commonly closed.
+    if (dt.getDay() === 0) continue;
+    const dateStr = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+
+    for (
+      let mins = dayStartHour * 60;
+      mins + slotMinutes <= dayEndHour * 60 && slots.length < count;
+      mins += slotMinutes
+    ) {
+      const sh = Math.floor(mins / 60);
+      const sm = mins % 60;
+      const endMins = mins + slotMinutes;
+      const eh = Math.floor(endMins / 60);
+      const em = endMins % 60;
+      const key = `${dateStr}|${hmKey(sh, sm)}`;
+      if (taken.has(key)) continue;
+      slots.push({
+        date: dateStr,
+        startTime: `${hmKey(sh, sm)}:00`,
+        endTime: `${hmKey(eh, em)}:00`,
+      });
+    }
+  }
+
+  return slots;
+}
+
 // Test/diagnostic export so internal tooling can poke individual jobs
 // (e.g. an admin "run J3 now" button) without restarting the server.
 export const __scheduler = {

@@ -67,6 +67,12 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_progress_report",
   "physio_plan_consent_required",
   "physio_reschedule_requested",
+  // Task #1102: patient picked a new slot themselves from the portal.
+  // Informational for the coordinator (the rebook already happened —
+  // old appointment cancelled, new one created + patient-confirmed),
+  // so it rides the in-app bell as an FYI rather than landing in the
+  // action-required reschedule queue.
+  "physio_self_rebooked",
   "physio_appointment_confirmed",
   // Task #1126: real-time nudge to the assigned therapist when a
   // patient's check-in crosses the configured grace window so they
@@ -149,6 +155,7 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_progress_report",       channels: ["email"],             recipient: "doctor",     label: "Progress report" },
   { type: "physio_plan_consent_required", channels: ["whatsapp"],          recipient: "patient",    label: "Plan consent required" },
   { type: "physio_reschedule_requested",  channels: ["in_app"],            recipient: "coordinator",label: "Patient asked to reschedule" },
+  { type: "physio_self_rebooked",         channels: ["in_app"],            recipient: "coordinator",label: "Patient self-rebooked a slot" },
   { type: "physio_appointment_confirmed", channels: ["in_app"],            recipient: "coordinator",label: "Patient confirmed attendance" },
   // Task #1126: in-app for the assigned therapist plus an optional
   // WhatsApp ping using the same provider seam other physio comms

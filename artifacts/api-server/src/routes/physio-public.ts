@@ -40,6 +40,11 @@ import { fallbackInProc } from "../services/physio/aiFallback";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
 import { queueOrMergeDroppedLogNotice } from "../services/physio/dropped-log-notice-batcher";
 import { publicBaseUrl } from "../services/vc/booking-notifications-dispatcher";
+import {
+  generateOpenSlotsForPhysio,
+  isOfferableSlot,
+} from "../services/physio/scheduler";
+import { getPhysioSettings } from "../services/physio/settings";
 
 const TOKEN_BYTES = 16;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -899,6 +904,353 @@ router.post(
     } catch (err) {
       req.log?.error?.({ err }, "physio public appt reschedule failed");
       res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_RESCHEDULE_FAILED" });
+    }
+  },
+);
+
+/**
+ * Resolve the physio who should own a self-rebooked slot: the
+ * appointment's own physio when set, otherwise the episode's primary
+ * physio. Returns null when neither is known — the portal then can't
+ * offer slots and falls back to the call-me-back reschedule request.
+ */
+async function resolveAppointmentPhysioId(
+  orgId: number,
+  physioId: number | null,
+  episodeId: number | null,
+): Promise<number | null> {
+  if (physioId != null) return physioId;
+  if (episodeId == null) return null;
+  const [episode] = await db
+    .select({ primaryPhysioId: physioCareEpisodesTable.primaryPhysioId })
+    .from(physioCareEpisodesTable)
+    .where(
+      and(
+        eq(physioCareEpisodesTable.id, episodeId),
+        eq(physioCareEpisodesTable.orgId, orgId),
+      ),
+    )
+    .limit(1);
+  return episode?.primaryPhysioId ?? null;
+}
+
+function normalizeTime(t: string): string {
+  // Accept HH:MM or HH:MM:SS, always store HH:MM:SS.
+  return /^\d{2}:\d{2}$/.test(t) ? `${t}:00` : t;
+}
+
+/** Thrown inside the rebook transaction when the under-lock re-check
+ *  finds the slot was claimed by a concurrent request. Mapped to a
+ *  409 SLOT_TAKEN by the caller. */
+class SlotTakenError extends Error {}
+
+/** Thrown inside the rebook transaction when the conditional claim of
+ *  the source appointment matches no row — i.e. a concurrent request
+ *  already rescheduled (cancelled) it. Mapped to 409
+ *  APPT_NOT_RESCHEDULABLE by the caller. */
+class AlreadyRescheduledError extends Error {}
+
+/**
+ * Task #1102 — list the next handful of open slots for the physio
+ * tied to a patient's upcoming appointment, so the patient can pick a
+ * new time themselves from the portal instead of waiting for a
+ * coordinator call-back.
+ */
+router.get(
+  "/physio/public/my-appointments/:token/:apptId/slots",
+  async (req: Request, res: Response) => {
+    try {
+      await ensurePhysioTables();
+      const hep = await loadHepByToken(String(req.params.token));
+      if (!hep) {
+        res.status(404).json({ code: "INVALID_HEP_TOKEN" });
+        return;
+      }
+      const apptId = Number(req.params.apptId);
+      if (!Number.isFinite(apptId) || apptId <= 0) {
+        res.status(400).json({ code: "INVALID_APPT_ID" });
+        return;
+      }
+      const [appt] = await db
+        .select()
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.id, apptId),
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+          ),
+        )
+        .limit(1);
+      if (!appt) {
+        res.status(404).json({ code: "APPT_NOT_FOUND" });
+        return;
+      }
+      if (appt.appointmentStatus !== "scheduled") {
+        res.status(409).json({ code: "APPT_NOT_RESCHEDULABLE" });
+        return;
+      }
+      const physioId = await resolveAppointmentPhysioId(
+        hep.orgId,
+        appt.physioId,
+        appt.episodeId,
+      );
+      if (physioId == null) {
+        // No physio to search against — the patient can still fall
+        // back to the call-me-back reschedule request.
+        res.json({ slots: [], physioAvailable: false });
+        return;
+      }
+      const settings = await getPhysioSettings(hep.orgId);
+      const slots = await generateOpenSlotsForPhysio(hep.orgId, physioId, {
+        count: 10,
+        slotMinutes: settings.physioDefaultSessionMinutes || 30,
+      });
+      res.json({ slots, physioAvailable: true });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public appt slots failed");
+      res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_SLOTS_FAILED" });
+    }
+  },
+);
+
+const rebookBody = z
+  .object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    startTime: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/),
+    endTime: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).optional(),
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
+/**
+ * Task #1102 — patient self-rebook. The patient picks one of the open
+ * slots from the GET above; we cancel the existing appointment
+ * (marked rescheduled), create a fresh `scheduled` row already
+ * stamped `patient_confirmed_at`, and fire an *informational*
+ * coordinator notification (the move already happened — no call-back
+ * needed).
+ */
+router.post(
+  "/physio/public/my-appointments/:token/:apptId/rebook",
+  async (req: Request, res: Response) => {
+    try {
+      await ensurePhysioTables();
+      const hep = await loadHepByToken(String(req.params.token));
+      if (!hep) {
+        res.status(404).json({ code: "INVALID_HEP_TOKEN" });
+        return;
+      }
+      const apptId = Number(req.params.apptId);
+      if (!Number.isFinite(apptId) || apptId <= 0) {
+        res.status(400).json({ code: "INVALID_APPT_ID" });
+        return;
+      }
+      const parsed = rebookBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      const [appt] = await db
+        .select()
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.id, apptId),
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+          ),
+        )
+        .limit(1);
+      if (!appt) {
+        res.status(404).json({ code: "APPT_NOT_FOUND" });
+        return;
+      }
+      if (appt.appointmentStatus !== "scheduled") {
+        res.status(409).json({ code: "APPT_NOT_RESCHEDULABLE" });
+        return;
+      }
+      const physioId = await resolveAppointmentPhysioId(
+        hep.orgId,
+        appt.physioId,
+        appt.episodeId,
+      );
+      if (physioId == null) {
+        res.status(409).json({ code: "NO_PHYSIO_FOR_REBOOK" });
+        return;
+      }
+
+      const newDate = parsed.data.date;
+      const newStart = normalizeTime(parsed.data.startTime);
+      const settings = await getPhysioSettings(hep.orgId);
+      const slotMinutes = settings.physioDefaultSessionMinutes || 30;
+      let newEnd: string;
+      if (parsed.data.endTime) {
+        newEnd = normalizeTime(parsed.data.endTime);
+      } else {
+        const [h, m] = newStart.split(":").map(Number);
+        const endMins = h * 60 + m + slotMinutes;
+        const eh = Math.floor(endMins / 60) % 24;
+        const em = endMins % 60;
+        const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+        newEnd = `${pad(eh)}:${pad(em)}:00`;
+      }
+
+      // Reject slots that are not strictly in the future — the grid
+      // never offers same-day slots, so anything <= today is stale.
+      const todayStr = new Date();
+      todayStr.setHours(0, 0, 0, 0);
+      const picked = new Date(`${newDate}T00:00:00`);
+      if (Number.isNaN(picked.getTime()) || picked.getTime() <= todayStr.getTime()) {
+        res.status(409).json({ code: "SLOT_IN_PAST" });
+        return;
+      }
+
+      // The chosen slot must be one the server would actually offer.
+      // Without this a client could POST any off-hours / Sunday /
+      // mis-aligned time and have it accepted. `isOfferableSlot` is the
+      // deterministic counterpart of the open-slot generator — it
+      // encodes the same working window, Sunday skip, slot-boundary
+      // alignment, and booking horizon, but has no `count` cap so a
+      // server-offerable slot anywhere in the window validates (the
+      // generator clamps to 50 slots and must not be used for this).
+      // Booked-slot exclusion is handled separately by the clash query.
+      const GRID_MAX_DAYS = 90;
+      const offered = isOfferableSlot(newDate, newStart, {
+        slotMinutes,
+        windowDays: GRID_MAX_DAYS,
+      });
+      if (!offered) {
+        // Distinguish "already booked" (retryable — pick another slot)
+        // from "outside what we offer" (off-grid client/state mismatch).
+        const taken = await db.execute(sql`
+          SELECT 1 FROM physio_appointments
+          WHERE org_id = ${hep.orgId}
+            AND physio_id = ${physioId}
+            AND appointment_date = ${newDate}
+            AND start_time = ${newStart}::time
+            AND appointment_status = 'scheduled'
+          LIMIT 1
+        `);
+        if (((taken as { rows?: any[] }).rows ?? []).length > 0) {
+          res.status(409).json({ code: "SLOT_TAKEN" });
+          return;
+        }
+        res.status(409).json({ code: "SLOT_NOT_OFFERED" });
+        return;
+      }
+
+      // Claim the slot atomically. Two guards run inside one transaction:
+      //   1. A transaction-scoped advisory lock keyed on
+      //      (org, physio, date, time) serialises concurrent rebooks for
+      //      the *same target slot*, so the under-lock clash re-check is
+      //      decisive — two racing requests cannot both claim one slot.
+      //   2. The source appointment is cancelled with a *conditional*
+      //      update (WHERE id AND status='scheduled'); if it matches no
+      //      row, a concurrent request already rescheduled it, so we
+      //      abort. This serialises concurrent rebooks of the *same
+      //      source appointment* (even to different slots, which take
+      //      different advisory locks) so one action can never spawn two
+      //      live appointments.
+      // Old row is cancelled before the new one is inserted so any
+      // mid-transaction failure rolls back both — never two scheduled rows.
+      const reschedNote = `Rescheduled by patient to ${newDate} ${newStart}`;
+      const lockKey = `physio-slot:${hep.orgId}:${physioId}:${newDate}:${newStart}`;
+      let created: typeof physioAppointmentsTable.$inferSelect;
+      try {
+        created = await db.transaction(async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`,
+          );
+          const clash = await tx.execute(sql`
+            SELECT 1 FROM physio_appointments
+            WHERE org_id = ${hep.orgId}
+              AND physio_id = ${physioId}
+              AND appointment_date = ${newDate}
+              AND start_time = ${newStart}::time
+              AND appointment_status = 'scheduled'
+            LIMIT 1
+          `);
+          if (((clash as { rows?: any[] }).rows ?? []).length > 0) {
+            throw new SlotTakenError();
+          }
+          const claimed = await tx
+            .update(physioAppointmentsTable)
+            .set({
+              appointmentStatus: "cancelled",
+              cancellationReason: parsed.data.reason
+                ? `${reschedNote} — ${parsed.data.reason}`
+                : reschedNote,
+              rescheduleRequestedAt: new Date(),
+              rescheduleRequestReason: parsed.data.reason ?? null,
+              patientConfirmedAt: null,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(physioAppointmentsTable.id, apptId),
+                eq(physioAppointmentsTable.appointmentStatus, "scheduled"),
+              ),
+            )
+            .returning({ id: physioAppointmentsTable.id });
+          if (claimed.length === 0) {
+            throw new AlreadyRescheduledError();
+          }
+          const [row] = await tx
+            .insert(physioAppointmentsTable)
+            .values({
+              orgId: appt.orgId,
+              branchId: appt.branchId,
+              episodeId: appt.episodeId,
+              patientId: appt.patientId,
+              physioId,
+              appointmentType: appt.appointmentType,
+              appointmentDate: newDate,
+              startTime: newStart,
+              endTime: newEnd,
+              durationMinutes: slotMinutes,
+              appointmentStatus: "scheduled",
+              patientConfirmedAt: new Date(),
+            })
+            .returning();
+          return row;
+        });
+      } catch (txErr) {
+        if (txErr instanceof SlotTakenError) {
+          res.status(409).json({ code: "SLOT_TAKEN" });
+          return;
+        }
+        if (txErr instanceof AlreadyRescheduledError) {
+          res.status(409).json({ code: "APPT_NOT_RESCHEDULABLE" });
+          return;
+        }
+        throw txErr;
+      }
+
+      const newScore = await recomputeNoShowRiskForAppointment(
+        created.id,
+        hep.patientId,
+        created.startTime,
+        true,
+      );
+
+      void recordPhysioEvent("physio_self_rebooked", {
+        orgId: appt.orgId,
+        episodeId: appt.episodeId ?? null,
+        appointmentId: created.id,
+        recipientId: hep.patientId,
+        message: `Patient self-rebooked ${appt.appointmentDate} ${appt.startTime} → ${newDate} ${newStart}`,
+      });
+
+      res.json({
+        appointment: {
+          ...created,
+          noShowRiskScore: newScore ?? created.noShowRiskScore ?? null,
+        },
+      });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public appt rebook failed");
+      res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_REBOOK_FAILED" });
     }
   },
 );

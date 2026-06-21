@@ -106,6 +106,39 @@ export interface PhysioPortalAppointmentActionResponse {
   appointment: PhysioPortalMyAppointment;
 }
 
+/** Task #1102 — open slots a patient can self-rebook into. */
+export interface PhysioPortalOpenSlot {
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:MM:SS
+  endTime: string; // HH:MM:SS
+}
+export interface PhysioPortalSlotsResponse {
+  slots: PhysioPortalOpenSlot[];
+  physioAvailable: boolean;
+}
+
+/** Fetch the next open slots for an appointment's physio. */
+export function fetchPhysioPortalSlots(
+  token: string,
+  apptId: number,
+): Promise<PhysioPortalSlotsResponse> {
+  return physioPortalGet<PhysioPortalSlotsResponse>(
+    `api/physio/public/my-appointments/${token}/${apptId}/slots`,
+  );
+}
+
+/** Self-rebook into a chosen slot. */
+export function rebookPhysioPortalAppointment(
+  token: string,
+  apptId: number,
+  body: { date: string; startTime: string; endTime?: string; reason?: string },
+): Promise<PhysioPortalAppointmentActionResponse> {
+  return physioPortalPost<PhysioPortalAppointmentActionResponse>(
+    `api/physio/public/my-appointments/${token}/${apptId}/rebook`,
+    body,
+  );
+}
+
 export interface PhysioPortalProgressResponse {
   episode: {
     id: number;
