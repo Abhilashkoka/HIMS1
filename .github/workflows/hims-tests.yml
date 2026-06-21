@@ -96,8 +96,35 @@ jobs:
       - name: Install dependencies (cached)
         uses: ./.github/actions/pnpm-install
 
-      - name: Install Playwright browsers
+      # Resolve the exact @playwright/test version so the browser cache
+      # is keyed on it. Browser binaries are tied to the Playwright
+      # version, so bumping the dependency naturally busts the cache.
+      - name: Resolve Playwright version
+        id: pw-version
+        run: |
+          version=$(node -p "require('./artifacts/hims/package.json').devDependencies['@playwright/test']")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Playwright version: ${version}"
+
+      # Cache the downloaded Chromium binary (~200MB+) between runs.
+      # On a cache hit the install step below only has to (re)install the
+      # OS-level system dependencies, which are not part of this cache.
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
+
+      - name: Install Playwright browsers (full)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @workspace/hims exec playwright install --with-deps chromium
+
+      # On a cache hit the browser binary is already present, so we only
+      # need the OS-level dependencies (which aren't cached).
+      - name: Install Playwright system dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --filter @workspace/hims exec playwright install-deps chromium
 
       - name: Push schema to test database
         run: pnpm --filter @workspace/db exec drizzle-kit push --force --config ./drizzle.config.ts
