@@ -15,7 +15,8 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal, ArrowUpDown, ArrowUp, ArrowDown, AlertTriangle } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal, ArrowUpDown, ArrowUp, ArrowDown, AlertTriangle, Clock, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -77,6 +78,20 @@ interface DeliveryDetail {
     request_headers: Record<string, string>;
     request_body: string | null;
   } | null;
+}
+
+// One row in the "Recent exports" panel — a background CSV export job.
+// The list endpoint never returns the signed URL itself (the Download
+// button mints a fresh one on demand), so we only track presence here.
+interface ExportJob {
+  id: number;
+  status: "queued" | "running" | "ready" | "failed" | "expired";
+  rowCount: number | null;
+  byteSize: number | null;
+  errorMessage: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  hasFile: boolean;
 }
 
 // 1024-based human byte formatter; mirrors the helper used on the
@@ -247,6 +262,48 @@ function fmtTs(ts: string | null | undefined): string {
   try { return new Date(ts).toLocaleString(); } catch { return String(ts); }
 }
 
+// Colour-coded status pill for a background export job. Each state pairs
+// a lucide icon with a tone so the panel reads at a glance.
+function ExportStatusBadge({ status }: { status: ExportJob["status"] }) {
+  const map: Record<
+    ExportJob["status"],
+    { label: string; className: string; Icon: typeof Clock }
+  > = {
+    queued: {
+      label: "Queued",
+      className: "bg-amber-100 text-amber-800 hover:bg-amber-100",
+      Icon: Clock,
+    },
+    running: {
+      label: "Running",
+      className: "bg-blue-100 text-blue-800 hover:bg-blue-100",
+      Icon: Loader2,
+    },
+    ready: {
+      label: "Ready",
+      className: "bg-emerald-100 text-emerald-800 hover:bg-emerald-100",
+      Icon: CheckCircle2,
+    },
+    failed: {
+      label: "Failed",
+      className: "bg-red-100 text-red-800 hover:bg-red-100",
+      Icon: AlertCircle,
+    },
+    expired: {
+      label: "Expired",
+      className: "bg-muted text-muted-foreground hover:bg-muted",
+      Icon: Clock,
+    },
+  };
+  const { label, className, Icon } = map[status];
+  return (
+    <Badge variant="secondary" className={className} data-testid={`badge-export-status-${status}`}>
+      <Icon className={`h-3 w-3 mr-1 ${status === "running" ? "animate-spin" : ""}`} />
+      {label}
+    </Badge>
+  );
+}
+
 // Falls back to execCommand('copy') when navigator.clipboard isn't
 // available (insecure contexts, older webviews). Throws on failure.
 async function writeToClipboard(text: string): Promise<void> {
@@ -318,6 +375,12 @@ export default function WebhookSubscriptionDetail() {
   // In-flight gate for the Download CSV button; cleared in `finally`
   // so a failed download still re-enables the button.
   const [downloadingCsv, setDownloadingCsv] = useState(false);
+  // When on, the Download CSV button queues a background export job
+  // (rendered to App Storage + emailed link) instead of streaming the
+  // file inline. Heavy tenants use this to dodge the proxy timeout.
+  const [backgroundMode, setBackgroundMode] = useState(false);
+  // Per-job in-flight gate for the Recent-exports Download buttons.
+  const [downloadingJobId, setDownloadingJobId] = useState<number | null>(null);
 
   // Active filter state (what's actually applied to the query)
   const [status, setStatus] = useState<string>("");
@@ -477,6 +540,82 @@ export default function WebhookSubscriptionDetail() {
       });
     } finally {
       setDownloadingCsv(false);
+    }
+  }
+
+  // Recent background export jobs for this subscription. Polls while any
+  // job is still queued/running so the panel flips to "ready" without a
+  // manual refresh; goes quiet once everything has settled.
+  const exportJobsQuery = useQuery<{ jobs: ExportJob[] }, Error, { jobs: ExportJob[] }>({
+    queryKey: ["public-api-webhook-exports", subId],
+    queryFn: () => jsonFetch<{ jobs: ExportJob[] }>(
+      `/public-api/webhooks/${subId}/exports`,
+    ),
+    // Normalise any unexpected shape to a guaranteed { jobs: [] } so the
+    // panel never crashes on a malformed / empty response.
+    select: (raw) => ({ jobs: Array.isArray(raw?.jobs) ? raw.jobs : [] }),
+    enabled: Number.isInteger(subId) && subId > 0,
+    refetchInterval: (q) => {
+      const jobs = q.state.data?.jobs ?? [];
+      return jobs.some((j) => j.status === "queued" || j.status === "running")
+        ? 4_000
+        : false;
+    },
+  });
+
+  // Queues a background CSV export honouring the current filters, then
+  // optimistically refreshes the Recent-exports panel.
+  const createExportMutation = useMutation({
+    mutationFn: () => jsonFetch<{ job: ExportJob }>(
+      `/public-api/webhooks/${subId}/exports${filterParams ? `?${filterParams}` : ""}`,
+      { method: "POST" },
+    ),
+    onSuccess: () => {
+      toast({
+        title: "Export queued",
+        description:
+          "We're building your CSV in the background. You'll get an email with a download link when it's ready, and it'll appear in Recent exports below.",
+      });
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-exports", subId] });
+    },
+    onError: (e) => {
+      toast({
+        title: "Couldn't queue export",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Click handler for the Download CSV button — routes to either the
+  // inline stream or the background queue depending on the toggle.
+  function handleDownloadClick(): void {
+    if (backgroundMode) {
+      if (!createExportMutation.isPending) createExportMutation.mutate();
+    } else {
+      void downloadCsv();
+    }
+  }
+
+  // Mints a fresh signed URL for a ready job and opens it in a new tab.
+  async function downloadExportJob(jobId: number): Promise<void> {
+    if (downloadingJobId != null) return;
+    setDownloadingJobId(jobId);
+    try {
+      const r = await jsonFetch<{ url: string }>(
+        `/public-api/webhooks/${subId}/exports/${jobId}/download`,
+      );
+      if (!r?.url) throw new Error("No download URL returned");
+      window.open(r.url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      toast({
+        title: "Couldn't get download link",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-exports", subId] });
+    } finally {
+      setDownloadingJobId(null);
     }
   }
 
@@ -850,27 +989,42 @@ export default function WebhookSubscriptionDetail() {
                 <X className="h-4 w-4 mr-1" />
                 Clear
               </Button>
+              <div className="flex items-center gap-2 px-2" title="Build the CSV in the background and email a download link — best for very large exports that would otherwise time out.">
+                <Switch
+                  id="export-background-mode"
+                  checked={backgroundMode}
+                  onCheckedChange={setBackgroundMode}
+                  data-testid="switch-export-background"
+                />
+                <Label htmlFor="export-background-mode" className="text-xs whitespace-nowrap cursor-pointer">
+                  Run as background job
+                </Label>
+              </div>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={downloadCsv}
-                disabled={downloadingCsv}
+                onClick={handleDownloadClick}
+                disabled={backgroundMode ? createExportMutation.isPending : downloadingCsv}
                 title={
-                  matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD
-                    ? `This export has ~${matchingCount.toLocaleString()} rows and may take a while to download.`
-                    : hasActiveFilters
-                      ? "Export the currently-filtered deliveries as CSV"
-                      : "Export every delivery for this subscription as CSV"
+                  backgroundMode
+                    ? "Queue a background export and email a download link when it's ready"
+                    : matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD
+                      ? `This export has ~${matchingCount.toLocaleString()} rows and may take a while to download.`
+                      : hasActiveFilters
+                        ? "Export the currently-filtered deliveries as CSV"
+                        : "Export every delivery for this subscription as CSV"
                 }
                 data-testid="button-download-deliveries-csv"
               >
                 <Download className="h-4 w-4 mr-1" />
-                {downloadingCsv
-                  ? "Downloading…"
-                  : matchingCount != null
-                    ? `Download CSV (~${matchingCount.toLocaleString()} ${matchingCount === 1 ? "row" : "rows"})`
-                    : "Download CSV"}
-                {matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD ? (
+                {backgroundMode
+                  ? (createExportMutation.isPending ? "Queuing…" : "Queue export")
+                  : downloadingCsv
+                    ? "Downloading…"
+                    : matchingCount != null
+                      ? `Download CSV (~${matchingCount.toLocaleString()} ${matchingCount === 1 ? "row" : "rows"})`
+                      : "Download CSV"}
+                {!backgroundMode && matchingCount != null && matchingCount > LARGE_EXPORT_THRESHOLD ? (
                   <span
                     className="ml-1 inline-flex items-center text-amber-600"
                     data-testid="text-large-export-warning"
@@ -1039,6 +1193,98 @@ export default function WebhookSubscriptionDetail() {
                 </div>
               </div>
             </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="card-recent-exports">
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Download className="h-5 w-5" />
+                Recent exports
+              </CardTitle>
+              <CardDescription>
+                Background CSV exports you've queued for this subscription.
+                Ready files stay downloadable until they expire.
+              </CardDescription>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void exportJobsQuery.refetch()}
+              disabled={exportJobsQuery.isFetching}
+              data-testid="button-refresh-exports"
+            >
+              <RefreshCw className={`h-4 w-4 mr-1 ${exportJobsQuery.isFetching ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {exportJobsQuery.isLoading ? (
+            <p className="text-xs text-muted-foreground py-4" data-testid="text-exports-loading">
+              Loading exports…
+            </p>
+          ) : exportJobsQuery.isError ? (
+            <p className="text-xs text-destructive py-4" data-testid="text-exports-error">
+              Couldn't load exports: {(exportJobsQuery.error as Error)?.message ?? "unknown error"}
+            </p>
+          ) : (exportJobsQuery.data?.jobs.length ?? 0) === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-no-exports">
+              No background exports yet. Turn on "Run as background job" above and queue one.
+            </p>
+          ) : (
+            <ul className="divide-y" data-testid="list-recent-exports">
+              {exportJobsQuery.data!.jobs.map((job) => (
+                <li
+                  key={job.id}
+                  className="flex items-center justify-between gap-3 py-3"
+                  data-testid={`row-export-${job.id}`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <ExportStatusBadge status={job.status} />
+                      <span className="text-xs text-muted-foreground">
+                        {fmtTs(job.createdAt)}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground truncate">
+                      {job.status === "ready" || job.status === "expired" ? (
+                        <>
+                          {job.rowCount != null ? `${job.rowCount.toLocaleString()} rows` : "—"}
+                          {job.byteSize != null ? ` · ${formatBytes(job.byteSize)}` : ""}
+                          {job.status === "ready" && job.expiresAt
+                            ? ` · expires ${fmtTs(job.expiresAt)}`
+                            : job.status === "expired"
+                              ? " · link expired"
+                              : ""}
+                        </>
+                      ) : job.status === "failed" ? (
+                        <span className="text-destructive">
+                          {job.errorMessage ?? "Export failed"}
+                        </span>
+                      ) : (
+                        "Working on it…"
+                      )}
+                    </div>
+                  </div>
+                  {job.status === "ready" && job.hasFile ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void downloadExportJob(job.id)}
+                      disabled={downloadingJobId === job.id}
+                      data-testid={`button-download-export-${job.id}`}
+                    >
+                      <Download className="h-4 w-4 mr-1" />
+                      {downloadingJobId === job.id ? "Opening…" : "Download"}
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           )}
         </CardContent>
       </Card>

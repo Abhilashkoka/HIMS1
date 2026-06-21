@@ -18,6 +18,7 @@ import {
   startWebhookDeliveryBodyPurger,
   startFilterRescueEventsPurger,
 } from "./services/public-api/webhooks";
+import { startWebhookExportPurger } from "./services/public-api/webhook-export-jobs";
 import {
   startSharedViewEventsPurger,
   startSharedViewPresenceSweeper,
@@ -44,6 +45,11 @@ startPhysioScheduler();
 startPaymentReconciler();
 startWebhookFlusher();
 startWebhookDeliveryBodyPurger();
+// Task #796: enforce the ~7-day TTL on background CSV export objects by
+// deleting expired files from App Storage and flipping their rows to
+// `expired`. Hourly tick; unref'd. Override/disarm via
+// WEBHOOK_EXPORT_PURGE_INTERVAL_MS.
+startWebhookExportPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
 startSharedViewHideDigestScheduler();

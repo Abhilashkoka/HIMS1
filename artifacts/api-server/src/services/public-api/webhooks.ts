@@ -1012,16 +1012,90 @@ export async function bootstrapWebhooks(): Promise<void> {
   // Webhooks page can surface a "Replay backfill" status card. The
   // backfill is a process-wide, all-orgs operation, so this state is
   // global (not org-scoped) — a single id=1 row.
+  // Wrapped for the same reason as webhook_export_jobs below: bootstrapWebhooks
+  // runs concurrently from the main bootstrap and the signed_at_ts backfill, and
+  // CREATE TABLE IF NOT EXISTS is not atomic against a racing transaction
+  // creating the same relation/type — the loser aborts with a pg_type unique
+  // violation (23505) or "relation already exists" (42P07). Both are benign
+  // (the winner created the table), so swallow only those two codes.
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS webhook_signed_at_backfill_state (
+        id                   SMALLINT PRIMARY KEY DEFAULT 1,
+        last_run_at          TIMESTAMPTZ,
+        last_run_rows        BIGINT NOT NULL DEFAULT 0,
+        last_run_duration_ms BIGINT NOT NULL DEFAULT 0,
+        cumulative_rows      BIGINT NOT NULL DEFAULT 0,
+        run_count            BIGINT NOT NULL DEFAULT 0,
+        CONSTRAINT webhook_signed_at_backfill_state_singleton CHECK (id = 1)
+      );
+    `);
+  } catch (e) {
+    const code = (e as { cause?: { code?: string }; code?: string })?.cause?.code
+      ?? (e as { code?: string })?.code;
+    if (code !== "23505" && code !== "42P07") throw e;
+  }
+
+  // Background CSV export jobs (Task #796). Heavy deliveries.csv exports
+  // for very large / slow tenants are promoted to the background job
+  // runner instead of streaming over a single HTTP request that can time
+  // out at the proxy. Each row tracks one queued export: the filters it
+  // was created with, its lifecycle state, and — once ready — the App
+  // Storage object key plus the short-lived signed download URL the
+  // requesting admin is emailed. Scoped by org_id + branch_id for branch
+  // isolation and by requested_by_user_id so the "Recent exports" panel
+  // only surfaces the admin's own jobs.
+  // The CREATE TABLE is split from the indexes and wrapped because
+  // bootstrapWebhooks runs concurrently from two startup paths (the main
+  // bootstrap and the signed_at_ts backfill). Postgres CREATE TABLE IF
+  // NOT EXISTS is NOT atomic against another transaction creating the
+  // same relation/type — on the very first deploy both racers can run
+  // simultaneously and the loser aborts with a pg_type unique violation
+  // (23505) or "relation already exists" (42P07). Both are benign here:
+  // the winner has created the table, so we swallow only those two codes
+  // and re-throw anything else.
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS webhook_export_jobs (
+        id                   BIGSERIAL PRIMARY KEY,
+        org_id               INTEGER NOT NULL,
+        branch_id            INTEGER,
+        subscription_id      BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+        requested_by_user_id INTEGER,
+        requested_by_email   TEXT,
+        filters              JSONB NOT NULL DEFAULT '{}'::jsonb,
+        status               TEXT NOT NULL DEFAULT 'queued',
+        row_count            BIGINT,
+        byte_size            BIGINT,
+        object_key           TEXT,
+        download_url         TEXT,
+        expires_at           TIMESTAMPTZ,
+        error                TEXT,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        started_at           TIMESTAMPTZ,
+        completed_at         TIMESTAMPTZ
+      );
+    `);
+  } catch (e) {
+    const code = (e as { cause?: { code?: string }; code?: string })?.cause?.code
+      ?? (e as { code?: string })?.code;
+    if (code !== "23505" && code !== "42P07") throw e;
+  }
+  // Backfill the byte_size column on tables created before it existed.
+  // ADD COLUMN IF NOT EXISTS is idempotent and safe to run every boot.
   await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS webhook_signed_at_backfill_state (
-      id                   SMALLINT PRIMARY KEY DEFAULT 1,
-      last_run_at          TIMESTAMPTZ,
-      last_run_rows        BIGINT NOT NULL DEFAULT 0,
-      last_run_duration_ms BIGINT NOT NULL DEFAULT 0,
-      cumulative_rows      BIGINT NOT NULL DEFAULT 0,
-      run_count            BIGINT NOT NULL DEFAULT 0,
-      CONSTRAINT webhook_signed_at_backfill_state_singleton CHECK (id = 1)
-    );
+    ALTER TABLE webhook_export_jobs ADD COLUMN IF NOT EXISTS byte_size BIGINT;
+  `);
+  // Indexes are independently idempotent (IF NOT EXISTS) and run after the
+  // table is guaranteed to exist by whichever racer won above.
+  await db.execute(sql`
+    -- Drives the "Recent exports" panel query: newest-first jobs for one
+    -- subscription requested by one admin.
+    CREATE INDEX IF NOT EXISTS webhook_export_jobs_sub_user_idx
+      ON webhook_export_jobs (subscription_id, requested_by_user_id, id DESC);
+    CREATE INDEX IF NOT EXISTS webhook_export_jobs_org_idx
+      ON webhook_export_jobs (org_id, id DESC);
   `);
 
   bootstrapped = true;
@@ -1926,6 +2000,76 @@ export async function countDeliveriesForSubscription(
  * cursor pinning the API process if a future schema change broke the
  * monotonic id assumption.
  */
+/**
+ * Canonical column order for the deliveries CSV export. Shared by the
+ * synchronous streaming route and the background export job so both
+ * produce byte-identical files. `request_body_bytes` (Task #833) and
+ * `dropped_response_headers_count` (Task #238) are deliberately last,
+ * in that order, so consumers reading by leading column index don't
+ * break.
+ */
+export const WEBHOOK_DELIVERY_CSV_COLUMNS = [
+  "id", "subscription_id", "event_id", "event_type", "status",
+  "attempts", "response_code", "created_at", "next_attempt_at",
+  "delivered_at", "last_error", "request_body_bytes",
+  "dropped_response_headers_count",
+] as const;
+
+export const WEBHOOK_DELIVERY_CSV_HEADER = WEBHOOK_DELIVERY_CSV_COLUMNS.join(",");
+
+// RFC-4180 escape + spreadsheet-formula-injection neutraliser. OWASP
+// CSV-injection guidance: a leading =, +, -, @, tab, or CR can be
+// interpreted as a formula by Excel / LibreOffice / Google Sheets.
+// `last_error` (and to a lesser extent event_id / event_type) can carry
+// externally-supplied partner text, and the BOM the writers prepend
+// explicitly opts users into Excel auto-detection — so we prefix any
+// cell starting with a dangerous char with a single quote and quote the
+// cell defensively. The single quote is stripped by Excel on display but
+// disables formula parsing.
+const WEBHOOK_CSV_FORMULA_LEADERS = /^[=+\-@\t\r]/;
+export function escapeWebhookCsvCell(val: unknown): string {
+  let s = val == null ? "" : String(val);
+  const dangerous = WEBHOOK_CSV_FORMULA_LEADERS.test(s);
+  if (dangerous) s = "'" + s;
+  if (dangerous || s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+/** One CSV row line (no trailing newline) for a streamed delivery row. */
+export function webhookDeliveryCsvLine(row: {
+  id: number;
+  subscription_id: number;
+  event_id: string;
+  event_type: string;
+  status: string;
+  attempts: number;
+  response_code: number | null;
+  created_at: string;
+  next_attempt_at: string | null;
+  delivered_at: string | null;
+  last_error: string | null;
+  request_body_bytes: number | null;
+  dropped_response_headers_count: number;
+}): string {
+  return [
+    row.id,
+    row.subscription_id,
+    escapeWebhookCsvCell(row.event_id),
+    escapeWebhookCsvCell(row.event_type),
+    escapeWebhookCsvCell(row.status),
+    row.attempts,
+    row.response_code ?? "",
+    row.created_at,
+    row.next_attempt_at ?? "",
+    row.delivered_at ?? "",
+    escapeWebhookCsvCell(row.last_error),
+    row.request_body_bytes ?? "",
+    row.dropped_response_headers_count,
+  ].join(",");
+}
+
 export interface StreamDeliveriesFilter {
   status?: string;
   eventType?: string;

@@ -47,6 +47,7 @@ import {
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, countDeliveriesForSubscription, streamDeliveriesForSubscription,
+  WEBHOOK_DELIVERY_CSV_HEADER, webhookDeliveryCsvLine,
   redeliverDelivery, replayDelivery,
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   getOrgRedactionKeySet,
@@ -82,6 +83,18 @@ import {
   RetiredWebhookEventError,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
+import {
+  createExportJob,
+  getExportJob,
+  listExportJobsForSubscription,
+  updateExportJobDownloadUrl,
+  type WebhookExportFilters,
+} from "../services/public-api/webhook-export-jobs";
+import {
+  isWebhookExportStorageConfigured,
+  reSignWebhookExport,
+} from "../services/webhook-export-storage";
+import { enqueueWebhookExportDeliveries } from "../services/jobs";
 import {
   WebhookEvents,
   ALL_WEBHOOK_EVENT_NAMES,
@@ -2753,26 +2766,6 @@ router.get(
     }
     const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
 
-    // RFC-4180 escape + spreadsheet-formula-injection neutraliser.
-    // OWASP CSV-injection guidance: a leading =, +, -, @, tab, or CR
-    // can be interpreted as a formula by Excel / LibreOffice / Google
-    // Sheets. `last_error` (and to a lesser extent event_id /
-    // event_type) can carry externally-supplied partner text, and the
-    // BOM here explicitly opts users into Excel auto-detection — so
-    // we prefix any cell starting with a dangerous char with a
-    // single quote and quote the cell defensively. The single quote
-    // is stripped by Excel on display but disables formula parsing.
-    const FORMULA_LEADERS = /^[=+\-@\t\r]/;
-    const csvCell = (val: unknown): string => {
-      let s = val == null ? "" : String(val);
-      const dangerous = FORMULA_LEADERS.test(s);
-      if (dangerous) s = "'" + s;
-      if (dangerous || s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-        return '"' + s.replace(/"/g, '""') + '"';
-      }
-      return s;
-    };
-
     // Short-circuit the cursor loop the moment the client disconnects
     // (res.writableEnded only flips after end()).
     let clientGone = false;
@@ -2794,22 +2787,13 @@ router.get(
       `attachment; filename="webhook-${subId}-deliveries-${stamp}.csv"`,
     );
     // UTF-8 BOM so Excel auto-detects encoding for non-Latin error strings.
-    // Task #833: `request_body_bytes` is appended at the end of the
-    // header so existing CSV consumers that read by leading column
-    // index don't break. Empty string for legacy rows that pre-date
-    // the byte-counter backfill.
-    // Task #238: `dropped_response_headers_count` follows it (also at
-    // the end, same reason) so admins exporting the feed keep the
-    // "HIMS discarded response headers" triage signal the JSON list
-    // endpoints and the on-screen table already surface. Always a
-    // number (0 when nothing was dropped) so no blank cells here.
-    const header = [
-      "id", "subscription_id", "event_id", "event_type", "status",
-      "attempts", "response_code", "created_at", "next_attempt_at",
-      "delivered_at", "last_error", "request_body_bytes",
-      "dropped_response_headers_count",
-    ].join(",");
-    await writeChunk("\uFEFF" + header + "\n");
+    // Header + per-row formatting are shared with the background export
+    // job (WEBHOOK_DELIVERY_CSV_HEADER / webhookDeliveryCsvLine) so both
+    // paths produce byte-identical files. The shared column order keeps
+    // `request_body_bytes` (Task #833) then `dropped_response_headers_count`
+    // (Task #238) last so existing consumers reading by leading column
+    // index don't break.
+    await writeChunk("\uFEFF" + WEBHOOK_DELIVERY_CSV_HEADER + "\n");
 
     for await (const batch of streamDeliveriesForSubscription(
       orgIdOf(req), subId,
@@ -2822,28 +2806,171 @@ router.get(
       },
     )) {
       if (clientGone || res.writableEnded) return;
-      const lines: string[] = [];
-      for (const row of batch) {
-        lines.push([
-          row.id,
-          row.subscription_id,
-          csvCell(row.event_id),
-          csvCell(row.event_type),
-          csvCell(row.status),
-          row.attempts,
-          row.response_code ?? "",
-          row.created_at,
-          row.next_attempt_at ?? "",
-          row.delivered_at ?? "",
-          csvCell(row.last_error),
-          row.request_body_bytes ?? "",
-          row.dropped_response_headers_count,
-        ].join(","));
-      }
+      const lines = batch.map((row) => webhookDeliveryCsvLine(row));
       await writeChunk(lines.join("\n") + "\n");
     }
     res.end();
   }
+);
+
+// Task #796 — promote a heavy deliveries CSV export to a background job.
+// The synchronous .csv route above stays for small / fast exports; very
+// large or slow tenants POST here instead. The job renders the full CSV
+// to App Storage and emails the requesting admin a signed download link.
+// Same RBAC + filter shape as the streaming route. Returns the queued
+// job summary so the UI can show it in "Recent exports" immediately.
+router.post(
+  "/public-api/webhooks/:id/exports",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+
+    if (!isWebhookExportStorageConfigured()) {
+      res.status(503).json({
+        error: "export_storage_unavailable",
+        message:
+          "Background exports require App Storage, which is not configured. "
+          + "Use the direct CSV download instead.",
+      });
+      return;
+    }
+
+    // Validate dateField the same way the streaming route does — reject
+    // a bad value up-front rather than failing inside the worker.
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim().toLowerCase()
+      : "";
+    if (dateFieldRaw !== "" &&
+        !ALLOWED_DELIVERY_DATE_FIELDS.includes(
+          dateFieldRaw as typeof ALLOWED_DELIVERY_DATE_FIELDS[number],
+        )) {
+      res.status(400).json({
+        error: `invalid 'dateField'; expected one of: ${ALLOWED_DELIVERY_DATE_FIELDS.join(", ")}`,
+        allowed: ALLOWED_DELIVERY_DATE_FIELDS,
+      });
+      return;
+    }
+
+    const filters: WebhookExportFilters = {
+      ...(typeof req.query.status === "string" && req.query.status ? { status: req.query.status } : {}),
+      ...(typeof req.query.eventType === "string" && req.query.eventType ? { eventType: req.query.eventType } : {}),
+      ...(typeof req.query.since === "string" && req.query.since ? { since: req.query.since } : {}),
+      ...(typeof req.query.until === "string" && req.query.until ? { until: req.query.until } : {}),
+      ...(dateFieldRaw !== "" ? { dateField: dateFieldRaw } : {}),
+    };
+
+    // Resolve the requesting admin's email for the "ready" notification.
+    const userId = userIdOf(req);
+    let requestedByEmail: string | null = null;
+    if (userId != null) {
+      try {
+        const r = await db.execute(sql`
+          SELECT email FROM auth_users WHERE id = ${userId} LIMIT 1
+        `);
+        requestedByEmail =
+          (r as unknown as { rows: Array<{ email: string | null }> }).rows[0]?.email
+          ?? null;
+      } catch {
+        requestedByEmail = null;
+      }
+    }
+
+    const job = await createExportJob({
+      orgId: orgIdOf(req),
+      branchId: sub.branch_id ?? null,
+      subscriptionId: subId,
+      requestedByUserId: userId,
+      requestedByEmail,
+      filters,
+    });
+    await enqueueWebhookExportDeliveries({ jobId: job.id });
+    res.status(202).json({ job });
+  },
+);
+
+// List the requesting admin's recent background CSV export jobs for one
+// subscription — powers the "Recent exports" panel on the detail page.
+// Lazily flips ready-but-expired jobs to `expired` so the panel never
+// surfaces a dead download link.
+router.get(
+  "/public-api/webhooks/:id/exports",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+    const jobs = await listExportJobsForSubscription({
+      orgId: orgIdOf(req),
+      subscriptionId: subId,
+      requestedByUserId: userIdOf(req),
+      limit: 10,
+    });
+    // Never leak the stored signed URL through the list — the panel
+    // fetches a freshly-signed one on demand from the /download route.
+    // `error` is surfaced as `errorMessage` to match the UI contract.
+    const safe = jobs.map(({ downloadUrl, objectKey, error, ...rest }) => ({
+      ...rest,
+      errorMessage: error,
+      hasFile: rest.status === "ready" && objectKey != null,
+    }));
+    res.json({ jobs: safe });
+  },
+);
+
+// Mint a fresh signed download URL for a ready export job. Re-signing on
+// demand (rather than handing back the URL stored at render time) means
+// the panel's "Download" button works for the full retention window even
+// if the original signed URL is close to expiry. Returns 410 when the
+// underlying object has aged out.
+router.get(
+  "/public-api/webhooks/:id/exports/:jobId/download",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id)) || !/^\d+$/.test(String(req.params.jobId))) {
+      next(); return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+    const job = await getExportJob(orgIdOf(req), Number(req.params.jobId), subId);
+    if (!job) { res.status(404).json({ error: "not_found" }); return; }
+    // Only the admin who requested the export may download it.
+    if (job.requestedByUserId != null && job.requestedByUserId !== userIdOf(req)) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    // The retention purger flips aged-out jobs to `expired` and clears
+    // their object pointer — that's a permanent Gone, not a retry-later.
+    if (job.status === "expired" || (job.status === "ready" && !job.objectKey)) {
+      res.status(410).json({ error: "expired", status: job.status });
+      return;
+    }
+    if (job.status !== "ready" || !job.objectKey) {
+      res.status(409).json({ error: "not_ready", status: job.status });
+      return;
+    }
+    const signed = await reSignWebhookExport(job.objectKey);
+    if (!signed) {
+      res.status(503).json({ error: "export_storage_unavailable" });
+      return;
+    }
+    await updateExportJobDownloadUrl({
+      jobId: job.id,
+      downloadUrl: signed.url,
+      expiresAt: signed.expiresAt,
+    });
+    res.json({ url: signed.url, expiresAt: signed.expiresAt });
+  },
 );
 
 // Distinct actors who have edited one subscription — populates the

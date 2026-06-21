@@ -11,6 +11,10 @@
 import { getQueueAdapter, JOB_NAMES, type JobOptions } from "../../lib/queue";
 import { sendMail, type MailMessage } from "../email";
 import { runLabReportPdfJob, type LabReportPdfJobPayload } from "./labReportPdfJob";
+import {
+  runWebhookExportDeliveriesJob,
+  type WebhookExportDeliveriesJobPayload,
+} from "./webhookExportDeliveriesJob";
 import { runHiDeliveryJob, type DeliverHiPayload } from "../abdm/deliver";
 import {
   dispatchNotificationById,
@@ -61,6 +65,14 @@ export function initJobHandlers(): void {
   q.registerHandler<DeliverHiPayload>(
     JOB_NAMES.ABDM_DELIVER_HI,
     runHiDeliveryJob,
+    /* concurrency */ 2
+  );
+
+  // Task #796 — render a heavy webhook deliveries CSV export to App
+  // Storage and email the requesting admin a signed download link.
+  q.registerHandler<WebhookExportDeliveriesJobPayload>(
+    JOB_NAMES.WEBHOOK_EXPORT_DELIVERIES,
+    runWebhookExportDeliveriesJob,
     /* concurrency */ 2
   );
 
@@ -203,6 +215,17 @@ export async function enqueueAbdmHiDelivery(
   opts?: JobOptions
 ): Promise<string> {
   return getQueueAdapter().enqueue(JOB_NAMES.ABDM_DELIVER_HI, payload, opts);
+}
+
+export async function enqueueWebhookExportDeliveries(
+  payload: WebhookExportDeliveriesJobPayload,
+  opts?: JobOptions
+): Promise<string> {
+  return getQueueAdapter().enqueue(
+    JOB_NAMES.WEBHOOK_EXPORT_DELIVERIES,
+    payload,
+    opts,
+  );
 }
 
 export async function enqueueVcNotificationDispatch(

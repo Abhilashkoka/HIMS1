@@ -452,4 +452,5 @@ export const JOB_NAMES = {
   VC_NOTIFICATION_DISPATCH: "vc:notification-dispatch",
   VC_REMINDER_15MIN: "vc:reminder-15min",
   PHYSIO_NOTIFICATION_DISPATCH: "physio:notification-dispatch",
+  WEBHOOK_EXPORT_DELIVERIES: "webhooks:export-deliveries",
 } as const;
