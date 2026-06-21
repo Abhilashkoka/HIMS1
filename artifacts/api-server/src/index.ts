@@ -187,6 +187,9 @@ startVcReminderScheduler();
 import("./services/vc/subscription-cron").then(({ startVcSubscriptionScheduler }) => {
   startVcSubscriptionScheduler();
 }).catch(e => console.error("[VC Sub Cron] bootstrap failed:", e));
+import("./services/physio/notifications-cron").then(({ startPhysioNotificationScheduler }) => {
+  startPhysioNotificationScheduler();
+}).catch(e => console.error("[Physio Notif Cron] bootstrap failed:", e));
 import("./services/vc/operational-cron").then(({ startVcOperationalScheduler }) => {
   startVcOperationalScheduler();
 }).catch((e) => console.error("[VC Ops Cron] failed to start:", e));
