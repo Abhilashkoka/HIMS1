@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
+import { format } from "date-fns";
 import {
   User,
   Phone,
@@ -67,6 +68,16 @@ export default function PatientDetail() {
             {patient.firstName} {patient.lastName}
           </h1>
           <p className="text-muted-foreground">MRN: {patient.mrn}{patient.aadhaarNumber ? ` | Aadhaar: ${patient.aadhaarNumber}` : ""}{patient.abhaId ? ` | ABHA: ${patient.abhaId}` : ""}</p>
+          {patient.registeredAt &&
+            new Date(patient.registeredAt).toDateString() !==
+              new Date(patient.createdAt).toDateString() && (
+              <p
+                className="text-xs text-muted-foreground mt-1"
+                data-testid="text-patient-registered-at"
+              >
+                Registered: {format(new Date(patient.registeredAt), "MMM d, yyyy")}
+              </p>
+            )}
         </div>
         <Badge variant={patient.status === "active" ? "default" : "secondary"} data-testid="badge-patient-status">
           {patient.status}

@@ -251,9 +251,20 @@ function AbhaGenerationModal({
   );
 }
 
+type PatientSort = "createdAt" | "registeredAt";
+
 export default function Patients() {
   const [searchTerm, setSearchTerm] = useState("");
+  const [sortBy, setSortBy] = useState<PatientSort>("createdAt");
   const { data: patients, isLoading } = useListPatients({ search: searchTerm });
+
+  const sortedPatients = patients
+    ? [...patients].sort((a, b) => {
+        const aVal = sortBy === "registeredAt" ? a.registeredAt ?? a.createdAt : a.createdAt;
+        const bVal = sortBy === "registeredAt" ? b.registeredAt ?? b.createdAt : b.createdAt;
+        return new Date(bVal).getTime() - new Date(aVal).getTime();
+      })
+    : patients;
   const createPatient = useCreatePatient();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -393,6 +404,18 @@ export default function Patients() {
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs text-muted-foreground whitespace-nowrap">Sort by</Label>
+          <Select value={sortBy} onValueChange={(v) => setSortBy(v as PatientSort)}>
+            <SelectTrigger className="w-[180px]" data-testid="select-patient-sort">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="createdAt">Recently added</SelectItem>
+              <SelectItem value="registeredAt">Registration date</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <div className="rounded-md border bg-card">
@@ -419,14 +442,14 @@ export default function Patients() {
                   <TableCell className="text-right"><Skeleton className="h-8 w-8 ml-auto" /></TableCell>
                 </TableRow>
               ))
-            ) : patients?.length === 0 ? (
+            ) : sortedPatients?.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="h-24 text-center">
                   No patients found.
                 </TableCell>
               </TableRow>
             ) : (
-              patients?.map((patient) => (
+              sortedPatients?.map((patient) => (
                 <TableRow key={patient.id}>
                   <TableCell className="font-medium">{patient.mrn}</TableCell>
                   <TableCell>
