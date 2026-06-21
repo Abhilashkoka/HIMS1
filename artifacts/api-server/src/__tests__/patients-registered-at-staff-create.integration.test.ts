@@ -272,6 +272,42 @@ describe("Task #913: staff-set custom registration date", () => {
     expect(String(r.body.error)).toMatch(/future/i);
   });
 
+  it("POST /api/patients rejects a registeredAt before the floor", async () => {
+    // Task #1065: a fat-fingered century (e.g. year 1850) is older than
+    // the configurable floor (default 1900) and must be rejected so it
+    // can't pollute partner exports.
+    const r = await request()
+      .post("/api/patients")
+      .set("Authorization", `Bearer ${staffToken}`)
+      .send({
+        firstName: "TooOld",
+        lastName: `${TAG}-old-json`,
+        dateOfBirth: "1990-01-01",
+        gender: "male",
+        phone: "9999999992",
+        registeredAt: "1850-01-01T00:00:00.000Z",
+      });
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toMatch(/before 1900/i);
+  });
+
+  it("POST /api/opd/patients/register rejects a registered_at before the floor", async () => {
+    const r = await request()
+      .post("/api/opd/patients/register")
+      .set("Authorization", `Bearer ${staffToken}`)
+      .send({
+        first_name: "TooOld",
+        last_name: `${TAG}-old`,
+        date_of_birth: "1990-01-01",
+        gender: "M",
+        phone: "8888888889",
+        force_register: true,
+        registered_at: "1850-01-01T00:00:00.000Z",
+      });
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toMatch(/before 1900/i);
+  });
+
   it("POST /api/opd/patients/register persists explicit registered_at", async () => {
     const id = await createViaOpdApi({
       suffix: "opd-back",

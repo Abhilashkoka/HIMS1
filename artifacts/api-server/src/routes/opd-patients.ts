@@ -6,6 +6,7 @@ import { pool } from "@workspace/db";
 const router = Router();
 
 import { branchFilterRaw } from "../lib/branch-scope";
+import { isBeforeRegisteredAtFloor, registeredAtFloorError } from "../lib/registered-at-floor";
 import { emitPatientCreated } from "../services/public-api/domain-events";
 function branchFilter(req: Request, alias = "", paramOffset = 1) {
   return branchFilterRaw(req, alias, paramOffset, "registration_branch_id");
@@ -187,6 +188,13 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
       }
       if (ra.getTime() > Date.now() + 60_000) {
         res.status(400).json({ error: "registered_at cannot be in the future" });
+        return;
+      }
+      // Task #1065: reject obviously-bad backdated typos (e.g. 1925 /
+      // 0202) older than the configurable floor so a fat-fingered
+      // century can't pollute partner exports.
+      if (isBeforeRegisteredAtFloor(ra)) {
+        res.status(400).json({ error: registeredAtFloorError() });
         return;
       }
       registeredAtIso = ra.toISOString();

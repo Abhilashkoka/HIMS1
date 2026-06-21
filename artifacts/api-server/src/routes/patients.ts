@@ -4,6 +4,7 @@ import { Router, type IRouter } from "express";
 import { eq, ilike, or, desc, and, type SQL } from "drizzle-orm";
 import { db, patientsTable, vitalsTable, opdVisitsTable, prescriptionsTable, labReportsTable, ipdAdmissionsTable } from "@workspace/db";
 import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
+import { isBeforeRegisteredAtFloor, registeredAtFloorError } from "../lib/registered-at-floor";
 import {
   ListPatientsQueryParams,
   ListPatientsResponse,
@@ -43,6 +44,11 @@ function parseOptionalRegisteredAt(raw: unknown): RegisteredAtParse {
   }
   if (d.getTime() > Date.now() + 60_000) {
     return { ok: false, error: "registeredAt cannot be in the future" };
+  }
+  // Task #1065: reject obviously-bad backdated typos (e.g. 1925 / 0202)
+  // that would otherwise pollute partner exports.
+  if (isBeforeRegisteredAtFloor(d)) {
+    return { ok: false, error: registeredAtFloorError() };
   }
   return { ok: true, value: d };
 }

@@ -32,6 +32,11 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 
+// Task #1065: client-side floor for the optional "Original registration
+// date" backfill. Mirrors the server default (PATIENT_REGISTERED_AT_MIN_YEAR)
+// so a fat-fingered century is caught inline before the request is sent.
+const MIN_REGISTRATION_YEAR = 1900;
+
 const initialNewPatient = {
   firstName: "",
   lastName: "",
@@ -326,6 +331,20 @@ export default function Patients() {
       }
     }
 
+    // Task #1065: catch obviously-bad backdated typos (e.g. a year like
+    // 1925 or 0202) before the submit hits the server, mirroring the
+    // server-side floor so partner exports stay clean.
+    if (newPatient.registeredAt.trim()) {
+      const ra = new Date(`${newPatient.registeredAt}T00:00:00Z`);
+      if (Number.isNaN(ra.getTime())) {
+        errs.registeredAt = "Enter a valid date";
+      } else if (ra.getTime() > Date.now()) {
+        errs.registeredAt = "Cannot be in the future";
+      } else if (ra.getUTCFullYear() < MIN_REGISTRATION_YEAR) {
+        errs.registeredAt = `Cannot be before ${MIN_REGISTRATION_YEAR} — please check the year`;
+      }
+    }
+
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
       return;
@@ -613,8 +632,14 @@ export default function Patients() {
                 onChange={(e) =>
                   setNewPatient((p) => ({ ...p, registeredAt: e.target.value }))
                 }
+                min={`${MIN_REGISTRATION_YEAR}-01-01`}
                 max={new Date().toISOString().slice(0, 10)}
               />
+              {errors.registeredAt && (
+                <p className="text-xs text-destructive" data-testid="error-patient-registered-at">
+                  {errors.registeredAt}
+                </p>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 Optional. Use only when entering a patient migrated from another
                 system. Leave blank for new walk-ins (we'll stamp today's date).

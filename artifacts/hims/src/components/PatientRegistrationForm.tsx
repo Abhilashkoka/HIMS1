@@ -2,6 +2,11 @@ import { authFetch } from "@/lib/authFetch";
 import { useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
+
+// Task #1065: client-side floor for the optional "Original registration
+// date" backfill. Mirrors the server default (PATIENT_REGISTERED_AT_MIN_YEAR)
+// so a fat-fingered century is caught inline before the request is sent.
+const MIN_REGISTRATION_YEAR = 1900;
 const token = () => localStorage.getItem("hims_access_token") || "";
 const headers = () => ({ Authorization: `Bearer ${token()}`, "Content-Type": "application/json" });
 
@@ -177,6 +182,28 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
         setFormTab("demographics");
       }
       return;
+    }
+    // Task #1065: catch obviously-bad backdated typos (e.g. a year like
+    // 1925 or 0202) before the submit hits the server, mirroring the
+    // server-side floor so partner exports stay clean.
+    if (form.registered_at && form.registered_at.trim()) {
+      // Parse the date-input value at UTC midnight so the year check
+      // matches the server-side floor exactly regardless of timezone.
+      const ra = new Date(`${form.registered_at}T00:00:00Z`);
+      let raError: string | null = null;
+      if (Number.isNaN(ra.getTime())) {
+        raError = "Original registration date is not a valid date.";
+      } else if (ra.getTime() > Date.now()) {
+        raError = "Original registration date can't be in the future.";
+      } else if (ra.getUTCFullYear() < MIN_REGISTRATION_YEAR) {
+        raError = `Original registration date can't be before ${MIN_REGISTRATION_YEAR} — please check the year.`;
+      }
+      if (raError) {
+        setFieldErrors({ registered_at: true });
+        setFormError(raError);
+        setFormTab("demographics");
+        return;
+      }
     }
     setFormError(null);
     setFieldErrors({});
