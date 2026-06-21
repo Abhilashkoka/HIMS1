@@ -34,7 +34,6 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import emitter from "../../realtime/realtimeEmitter";
-import { ensureVcTables } from "./bootstrap";
 import { vcAiService } from "./ai-service";
 import { logVcCompliance } from "./complianceLog";
 import { generatePatientSummaryPdf, generateFollowupLetterPdf } from "./aiPdf";
@@ -444,7 +443,6 @@ export async function runSummaryAndFollowup(appointmentId: number): Promise<void
  * after the doctor signs the SOAP via the explicit route handler.
  */
 export async function handleSessionCompleted(p: SessionCompletedPayload): Promise<void> {
-  await ensureVcTables();
   await runSoapDraftStep(p);
   // Best-effort: orgs that auto-confirm SOAP can still get downstream
   // PDFs. ai_soap_confirmed defaults to FALSE so this is a no-op
@@ -490,7 +488,6 @@ export async function maybeRunChronicTrajectory(input: {
   doctorId: number;
   conditionName?: string;
 }): Promise<void> {
-  await ensureVcTables();
   const existing = await db.execute<any>(sql`
     SELECT ai_chronic_trajectory FROM vc_appointments WHERE id = ${input.appointmentId} LIMIT 1;
   `);

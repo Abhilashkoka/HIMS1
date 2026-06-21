@@ -1,5 +1,4 @@
 import { pool } from "@workspace/db";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 /**
  * Physiotherapy module seed.
@@ -667,10 +666,6 @@ interface DoctorRow { id: number; }
 
 export async function seedPhysio(): Promise<void> {
   console.log("[PhysioSeed] Starting physiotherapy seed…");
-
-  // Make sure the physio tables exist (the bootstrap is fire-and-forget
-  // from index.ts; this guards against running ahead of it).
-  await ensurePhysioTables();
 
   // ── 1. Resolve patient + doctor anchors ────────────────────────────
   const patientsRes = await pool.query<PatientRow>(

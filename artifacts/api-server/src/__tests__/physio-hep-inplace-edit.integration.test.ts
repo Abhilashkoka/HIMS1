@@ -20,7 +20,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1078_${process.pid}`;
@@ -38,7 +37,6 @@ let userId = 0;
 let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   // audit_trail_tpa.branch_id has an FK to auth_branches(id), and
   // auth_branches.org_id has an FK to auth_organizations(id), so the
   // in-place edit audit write needs a real org + branch row.

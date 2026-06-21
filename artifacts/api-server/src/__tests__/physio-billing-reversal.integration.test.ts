@@ -28,7 +28,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -49,7 +48,6 @@ let token = "";
 let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   await db.execute(sql`
     INSERT INTO auth_branches (id, code, name, branch_type, is_active)
     VALUES (${BRANCH_ID}, ${`PR-${TAG}`.slice(0, 20)}, ${`Physio Reversal Branch ${TAG}`},

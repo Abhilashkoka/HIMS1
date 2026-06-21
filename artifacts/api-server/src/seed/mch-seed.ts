@@ -1,6 +1,5 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensureMchTables } from "../services/mch/bootstrap";
 
 interface RowsResult<T> { rows: T[]; }
 function asRows<T>(r: unknown): T[] { return (r as RowsResult<T>).rows ?? []; }
@@ -51,7 +50,6 @@ const VACCINE_SCHEDULE = [
 
 export async function seedMch(): Promise<void> {
   try {
-    await ensureMchTables();
 
     for (const t of ANC_TEMPLATES) {
       const existing = await db.execute(sql`

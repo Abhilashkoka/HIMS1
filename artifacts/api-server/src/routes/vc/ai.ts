@@ -16,7 +16,6 @@ import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { vcAiService } from "../../services/vc/ai-service";
 import { logVcCompliance } from "../../services/vc/complianceLog";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveRequestBranchScope, isBranchAllowed } from "../../lib/branch-scope";
@@ -36,7 +35,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const body = drugInteractionBody.safeParse(req.body);
     if (!body.success) {
       res.status(400).json({ error: body.error.message });
@@ -77,7 +75,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const body = dismissBody.safeParse(req.body);
     if (!body.success) {
       res.status(400).json({ error: body.error.message });
@@ -106,7 +103,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const q = String(req.query.q ?? "").trim();
     if (q.length < 2) {
       res.json({ ok: true, suggestions: [] });
@@ -146,7 +142,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const apptId = Number(req.params.appointmentId);
     if (!Number.isFinite(apptId) || apptId <= 0) {
       res.status(400).json({ error: "INVALID_APPOINTMENT" });
@@ -190,7 +185,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const body = analyseImageBody.safeParse(req.body);
     if (!body.success) {
       res.status(400).json({ error: body.error.message });
@@ -245,7 +239,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const appointmentId = Number(req.params.appointmentId);
     if (!Number.isFinite(appointmentId) || appointmentId <= 0) {
       res.status(400).json({ ok: false, error: "bad_appointment_id" });

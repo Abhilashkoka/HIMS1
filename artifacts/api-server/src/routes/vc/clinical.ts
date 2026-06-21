@@ -10,7 +10,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 import { runSummaryAndFollowup } from "../../services/vc/postSessionPipeline";
 import { evaluatePrescriptionCompliance } from "../../services/vc/prescriptionCompliance";
 import { logVcCompliance } from "../../services/vc/complianceLog";
@@ -25,7 +24,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const apptId = Number(req.params.apptId);
     if (!Number.isFinite(apptId)) {
       res.status(400).json({ error: "INVALID_APPOINTMENT" });
@@ -60,7 +58,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const apptId = Number(req.params.apptId);
     if (!Number.isFinite(apptId)) {
       res.status(400).json({ error: "INVALID_APPOINTMENT" });
@@ -103,7 +100,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const sessionId = Number(req.params.sessionId);
     if (!Number.isFinite(sessionId)) {
       res.status(400).json({ error: "INVALID_SESSION" });
@@ -195,7 +191,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const body = rxBody.safeParse(req.body);
     if (!body.success) {
       res.status(400).json({ error: body.error.message });
@@ -273,7 +268,6 @@ router.post(
   requireAuth,
   requireRbac("vc", null, null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const rxId = Number(req.params.id);
     if (!Number.isFinite(rxId)) {
       res.status(400).json({ error: "INVALID_RX" });

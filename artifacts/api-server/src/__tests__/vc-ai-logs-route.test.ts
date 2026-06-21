@@ -33,7 +33,6 @@ vi.mock("../middleware/require-permission", () => ({
 
 // Imported AFTER the mocks so the router picks them up.
 import vcAiLogsRouter from "../routes/vc/ai-logs";
-import { ensureVcTables } from "../services/vc/bootstrap";
 
 const ORG_A = 999_701;
 const ORG_B = 999_702;
@@ -72,7 +71,6 @@ async function seedLog(orgId: number, opts: { functionKey?: string; status?: "ok
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   await purgeLogs();
 });
 

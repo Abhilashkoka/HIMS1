@@ -24,7 +24,6 @@ import "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import {
   PHYSIO_NOTIFICATION_TYPES,
   PHYSIO_NOTIFICATION_REGISTRY,
@@ -44,7 +43,6 @@ async function cleanupLog(): Promise<void> {
 }
 
 beforeAll(async () => {
-  await ensurePhysioTables();
 
   await db.execute(sql`
     INSERT INTO auth_organizations (id, name, short_code, is_active)

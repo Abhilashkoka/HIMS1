@@ -10,7 +10,6 @@ import { type Request, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveModuleEnabled } from "../services/module-toggles";
-import { ensureVcTables } from "../services/vc/bootstrap";
 
 export interface VcPortalAppointment {
   id: number;
@@ -98,7 +97,6 @@ export function requireValidJoinToken(opts: GuardOptions = {}) {
   const allowedStatuses = opts.allowedStatuses ?? DEFAULT_PORTAL_STATUSES;
   return async function guard(req: Request, res: Response, next: NextFunction) {
     try {
-      await ensureVcTables();
       // Token can ride in either `:token` route param (the canonical
       // shape, e.g. `/feedback/:token`) OR a `?token=` query string
       // (the spec-compatibility shape, e.g. `/feedback/:apptId?token=`).

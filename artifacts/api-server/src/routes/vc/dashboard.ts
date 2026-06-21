@@ -16,7 +16,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 import { resolveScopeWithQuery, branchScopeSql } from "../../lib/branch-scope";
 
 const router = Router();
@@ -26,7 +25,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const u = (req as any).user;
     const orgId = Number(u?.orgId ?? 1);
     const scoped = resolveScopeWithQuery(req, res);
@@ -106,7 +104,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const u = (req as any).user;
     const orgId = Number(u?.orgId ?? 1);
     const scoped = resolveScopeWithQuery(req, res);
@@ -179,7 +176,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const u = (req as any).user;
     const orgId = Number(u?.orgId ?? 1);
     const scoped = resolveScopeWithQuery(req, res);

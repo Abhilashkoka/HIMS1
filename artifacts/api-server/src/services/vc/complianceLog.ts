@@ -3,9 +3,9 @@
  *
  * Single insertion path used by every Task #960 surface — pipeline
  * steps, in-call AI route handlers, prescription-compliance gate —
- * so the audit trail is uniform. The table is created in
- * `services/vc/bootstrap.ts` and is intentionally append-only; no
- * caller updates rows after insertion.
+ * so the audit trail is uniform. The table is created by the VC
+ * Drizzle migration (lib/db/drizzle/0008_vc_bootstrap.sql) and is
+ * intentionally append-only; no caller updates rows after insertion.
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";

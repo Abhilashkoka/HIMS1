@@ -98,7 +98,6 @@ startSlowPatientsQueryPurger();
 import { startPurgerIncidentEscalator } from "./services/public-api/purger-failure-alerts";
 startPurgerIncidentEscalator();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
-import { bootstrapVcTables } from "./services/vc/bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
 import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";
@@ -137,16 +136,9 @@ import sseRouter from "./realtime/sseRouter";
 bootstrapMfaColumns().catch(e => console.error("[MFA] Bootstrap failed:", e));
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 bootstrapVendorPortalTables().catch(e => console.error("[VendorPortal] Bootstrap failed:", e));
-bootstrapVcTables().catch(e => console.error("[VC] Bootstrap failed:", e));
-import("./services/physio/bootstrap").then(({ bootstrapPhysioTables }) => {
-  bootstrapPhysioTables().catch(e => console.error("[Physio] Bootstrap failed:", e));
-}).catch(e => console.error("[Physio] Bootstrap import failed:", e));
-import("./services/mch/bootstrap").then(({ bootstrapMchTables }) => {
-  bootstrapMchTables()
-    .then(() => import("./seed/mch-seed"))
-    .then(({ seedMch }) => seedMch())
-    .catch(e => console.error("[MCH] Bootstrap/seed failed:", e));
-}).catch(e => console.error("[MCH] Bootstrap import failed:", e));
+import("./seed/mch-seed").then(({ seedMch }) => {
+  seedMch().catch(e => console.error("[MCH] Seed failed:", e));
+}).catch(e => console.error("[MCH] Seed import failed:", e));
 import("./services/vc/postSessionPipeline").then(({ registerPostSessionPipeline }) => {
   registerPostSessionPipeline();
 }).catch(e => console.error("[VC PostSession] register failed:", e));

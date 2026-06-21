@@ -23,7 +23,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 import corporatePublicRouter from "../routes/vc/corporate-public";
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   createCorporatePlan,
   generateConsolidatedInvoice,
@@ -100,7 +99,6 @@ async function purgeAll() {
 
 describe("vc corporate public flow (integration)", () => {
   beforeAll(async () => {
-    await ensureVcTables();
     await purgeAll();
   });
 

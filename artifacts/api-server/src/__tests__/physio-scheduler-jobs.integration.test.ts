@@ -22,7 +22,6 @@ import "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { __scheduler } from "../services/physio/scheduler";
 
 const TAG = `1082sched_${process.pid}`;
@@ -90,7 +89,6 @@ async function wipeDynamic(): Promise<void> {
 }
 
 beforeAll(async () => {
-  await ensurePhysioTables();
 
   // Two orgs: one with the addon ON, one with it OFF.
   await db.execute(sql`

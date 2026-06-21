@@ -15,7 +15,6 @@ import { physioCareEpisodesTable, physioReferralsTable } from "@workspace/db";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { clearReviewSnoozesForEpisode } from "../../services/physio/snoozes";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
@@ -65,7 +64,6 @@ router.get(
   requireRbac("physio", "physio_episodes", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const scope = resolveRequestBranchScope(req);
       const q = listQuery.safeParse(req.query);
@@ -120,7 +118,6 @@ router.post(
   requireRbac("physio", "physio_episodes", null, "create"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const callerBranch = getBranchId(req);
       const parsed = createBody.safeParse(req.body);
@@ -208,7 +205,6 @@ router.get(
   requireRbac("physio", "physio_episodes", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const pid = Number(req.params.patientId);
       if (!Number.isFinite(pid) || pid <= 0) { res.status(400).json({ code: "INVALID_PATIENT_ID" }); return; }
@@ -240,7 +236,6 @@ router.get(
     const raw = String(req.params.id);
     if (!/^\d+$/.test(raw)) { next("route"); return; }
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(raw);
       const scope = resolveRequestBranchScope(req);
@@ -277,7 +272,6 @@ router.put(
   requireRbac("physio", "physio_episodes", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }

@@ -1,7 +1,6 @@
 import { db } from "@workspace/db";
 import { orgSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { ensureVcTables } from "./bootstrap";
 
 // Single-tenant fallback for legacy tokens that pre-date the orgId
 // claim. All public functions in this module accept `orgId` as their
@@ -75,7 +74,6 @@ function resolveOrgId(orgId: number | null | undefined): number {
  * a tenant discriminator — see Task #1148.
  */
 export async function getVcAiToggles(orgId: number | null | undefined): Promise<VcAiToggleState> {
-  await ensureVcTables();
   const id = resolveOrgId(orgId);
   const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.orgId, id)).limit(1);
   if (!row) {
@@ -137,7 +135,6 @@ export async function updateVcAiToggles(
     deepgramApiKey?: string;
   },
 ): Promise<VcAiToggleState> {
-  await ensureVcTables();
   const id = resolveOrgId(orgId);
   const updates: Record<string, unknown> = {};
   for (const key of VC_AI_TOGGLE_KEYS) {

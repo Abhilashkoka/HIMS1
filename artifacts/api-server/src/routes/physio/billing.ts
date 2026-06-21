@@ -23,7 +23,6 @@ import { physioBillingPackagesTable } from "@workspace/db";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { getPhysioSettings } from "../../services/physio/settings";
 import { createPatientBillRow } from "../../services/billing/create-bill";
 import { PHYSIO_SESSION_TYPES } from "../../services/physio/billing";
@@ -51,7 +50,6 @@ router.get(
   requireRbac("physio", "physio_settings", "physio_module", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const rows = await db
         .select()
@@ -93,7 +91,6 @@ router.get(
   requireRbac("physio", "physio_settings", "physio_module", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
 
       const pkgAggRes = await db.execute(sql`
@@ -157,7 +154,6 @@ router.get(
   requireRbac("physio", "physio_settings", "physio_module", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const patientId = Number(req.params.patientId);
       if (!Number.isFinite(patientId) || patientId <= 0) {
@@ -205,7 +201,6 @@ router.get(
   requireRbac("physio", "physio_settings", "physio_module", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const patientId = Number(req.params.patientId);
       if (!Number.isFinite(patientId) || patientId <= 0) {
@@ -268,7 +263,6 @@ router.get(
     const raw = String(req.params.id);
     if (!/^\d+$/.test(raw)) { next("route"); return; }
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(raw);
       const [row] = await db
@@ -312,7 +306,6 @@ router.post(
   requireRbac("physio", "physio_settings", "physio_module", "configure"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const parsed = createBody.safeParse(req.body);
       if (!parsed.success) {
@@ -389,7 +382,6 @@ router.put(
   requireRbac("physio", "physio_settings", "physio_module", "configure"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) {

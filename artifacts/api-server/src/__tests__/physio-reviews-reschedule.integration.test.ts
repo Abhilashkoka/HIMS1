@@ -29,7 +29,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import * as rbacEngine from "../services/rbac/engine";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -50,7 +49,6 @@ let request: any;
 let token = "";
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
 
   // `org_settings.org_id` and the unique index that the physio
   // settings upserts rely on are part of the real schema (migration

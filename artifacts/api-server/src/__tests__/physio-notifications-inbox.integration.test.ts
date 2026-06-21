@@ -20,7 +20,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
 
@@ -44,11 +43,9 @@ let sessionId = 0;
 let otherSessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
-  // `org_settings.org_id` + its unique index are now ensured by the
-  // physio bootstrap (see services/physio/bootstrap.ts) and migration
-  // 0005 (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test
-  // ALTER is required here.
+  // `org_settings.org_id` + its unique index are now provided by
+  // migration 0005 (lib/db/drizzle/0005_org_settings_org_id.sql), so no
+  // in-test ALTER is required here.
   // Task #1147 — apply the read_at column + partial unread index
   // (migration 0010) on test DBs that haven't run the migration. The
   // bootstrap helper only ensures the original 0006 shape, so we

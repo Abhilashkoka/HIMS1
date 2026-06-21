@@ -26,7 +26,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1076_${process.pid}`;
@@ -74,7 +73,6 @@ async function setPhysioFlags(opts: {
 }
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio IPD Dept ${TAG}`})
     ON CONFLICT (id) DO NOTHING;

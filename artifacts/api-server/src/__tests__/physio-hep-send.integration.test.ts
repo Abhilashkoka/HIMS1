@@ -21,7 +21,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import {
   setWhatsAppProvider,
   resetWhatsAppProvider,
@@ -45,7 +44,6 @@ let userId = 0;
 let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio HEP Send ${TAG}`})
     ON CONFLICT (id) DO NOTHING;

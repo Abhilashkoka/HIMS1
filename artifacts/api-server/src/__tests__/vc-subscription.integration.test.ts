@@ -88,7 +88,6 @@ vi.mock("../services/vc/ai-service", async (importOriginal) => {
   };
 });
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   createPlan,
   subscribePatient,
@@ -156,7 +155,6 @@ async function purge() {
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   TEST_PATIENT_ID = await ensurePatient();
   await db.execute(sql`
     INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled, updated_at)

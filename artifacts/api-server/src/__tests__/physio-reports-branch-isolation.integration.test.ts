@@ -29,7 +29,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1137_${process.pid}`;
@@ -151,7 +150,6 @@ beforeAll(async () => {
   const supertest = (await import("supertest")).default;
   request = () => supertest(app);
 
-  await ensurePhysioTables();
 
   // Enable the physio addon for this test's org. The strict
   // physioFeatureGuard 403s any traffic when the org-level

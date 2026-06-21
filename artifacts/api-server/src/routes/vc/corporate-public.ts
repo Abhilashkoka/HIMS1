@@ -33,7 +33,6 @@ import {
 } from "../../services/vc/corporate";
 import { db, vcCorporateEmployeesTable, vcCorporateInvoicesTable } from "@workspace/db";
 import { and, desc, eq } from "drizzle-orm";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 
 const router = Router();
 
@@ -48,7 +47,6 @@ const enrollBody = z.object({
 });
 
 router.post("/public/vc/corporate/enroll", async (req: Request, res: Response) => {
-  await ensureVcTables();
   const parsed = enrollBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
@@ -89,7 +87,6 @@ function isWellFormedToken(token: string): boolean {
  * has identical token validation semantics.
  */
 async function resolveHrPortalPlan(req: Request, res: Response) {
-  await ensureVcTables();
   const token = String(req.params["companyToken"] ?? "");
   if (!isWellFormedToken(token)) {
     res.status(404).json({ error: "INVALID_HR_TOKEN" });

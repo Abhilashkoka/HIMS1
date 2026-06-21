@@ -47,7 +47,6 @@ vi.mock("../services/email", () => ({
   getMailTransport: () => null,
 }));
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -74,7 +73,6 @@ let referralId = 0;
 let dischargeId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
 
   // The `org_id` column + UNIQUE index that the physio/mch settings
   // upserts rely on now live in migration

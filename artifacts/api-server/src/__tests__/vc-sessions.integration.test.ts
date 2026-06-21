@@ -19,7 +19,6 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   ALLOWED_TRANSITIONS,
   appendTechnicalIssue,
@@ -157,7 +156,6 @@ function makeWav(sampleRate: number, channels: number, bitsPerSample: number, sa
 
 describe("VC sessions service (Task #959)", () => {
   beforeAll(async () => {
-    await ensureVcTables();
     await seedFixtures();
   });
 

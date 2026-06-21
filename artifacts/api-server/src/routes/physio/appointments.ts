@@ -29,7 +29,6 @@ import {
 import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { recordPhysioEvent } from "../../services/physio/notificationTypes";
 import { getPhysioSettings } from "../../services/physio/settings";
@@ -111,7 +110,6 @@ router.get(
   requireRbac("physio", "physio_dashboard", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const scope = resolveRequestBranchScope(req);
       const q = listQuery.safeParse(req.query);
@@ -218,7 +216,6 @@ router.get(
   requireRbac("physio", "physio_dashboard", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const scope = resolveRequestBranchScope(req);
       const conds: any[] = [
@@ -297,7 +294,6 @@ router.post(
   requireRbac("physio", "physio_dashboard", null, "create"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const callerBranch = getBranchId(req);
       const parsed = createBody.safeParse(req.body);
@@ -381,7 +377,6 @@ router.get(
   requireRbac("physio", "physio_dashboard", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) {
@@ -440,7 +435,6 @@ router.put(
   requireRbac("physio", "physio_dashboard", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) {
@@ -521,7 +515,6 @@ router.post(
   requireRbac("physio", "physio_dashboard", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) {
@@ -599,7 +592,6 @@ router.post(
   requireRbac("physio", "physio_dashboard", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) {

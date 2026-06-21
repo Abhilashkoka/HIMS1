@@ -35,7 +35,6 @@ import {
 import { and, asc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 const router = Router();
 
@@ -58,7 +57,6 @@ router.get(
   requireRbac("physio", "physio_exercises", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const q = (req.query.q as string | undefined)?.trim();
       const region = (req.query.bodyRegion as string | undefined)?.trim();
@@ -109,7 +107,6 @@ router.post(
   requireRbac("physio", "physio_exercises", null, "create"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const parsed = exerciseBody.safeParse(req.body);
       if (!parsed.success) {
@@ -159,7 +156,6 @@ router.get(
     const raw = String(req.params.id);
     if (!/^\d+$/.test(raw)) { next("route"); return; }
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const row = await loadVisibleExercise(orgId, Number(raw));
       if (!row) { res.status(404).json({ code: "NOT_FOUND" }); return; }
@@ -177,7 +173,6 @@ router.put(
   requireRbac("physio", "physio_exercises", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
@@ -222,7 +217,6 @@ router.delete(
   requireRbac("physio", "physio_exercises", null, "void"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
@@ -257,7 +251,6 @@ router.get(
   requireRbac("physio", "physio_exercises", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const surgery = (req.query.surgeryType as string | undefined)?.trim();
       const conds: any[] = [
@@ -296,7 +289,6 @@ router.post(
   requireRbac("physio", "physio_exercises", null, "create"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const parsed = protocolBody.safeParse(req.body);
       if (!parsed.success) {
@@ -356,7 +348,6 @@ router.get(
     const raw = String(req.params.id);
     if (!/^\d+$/.test(raw)) { next("route"); return; }
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(raw);
       const row = await loadVisibleProtocol(orgId, id);
@@ -383,7 +374,6 @@ router.put(
   requireRbac("physio", "physio_exercises", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
@@ -440,7 +430,6 @@ router.post(
   requireRbac("physio", "physio_exercises", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }

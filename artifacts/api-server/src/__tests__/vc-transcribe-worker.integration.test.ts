@@ -25,7 +25,6 @@ vi.mock("axios", () => {
 });
 import axios from "axios";
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import { handleSessionCompleted } from "../services/vc/transcribe-worker";
 
 const ORG_ID = 982_001;
@@ -109,7 +108,6 @@ async function readSession(id: number) {
 
 describe("VC transcribe worker (Task #982)", () => {
   beforeAll(async () => {
-    await ensureVcTables();
     await seedFixtures();
     tmp = mkdtempSync(join(tmpdir(), "vc982-"));
     // The worker reads org settings via callAi → settings.ts. Make sure

@@ -13,7 +13,6 @@ import { and, eq, sql } from "drizzle-orm";
 
 const ORG = 999_984;
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   dispatchPendingSubscriptionNotifications,
   setWhatsAppProvider,
@@ -22,7 +21,6 @@ import {
 } from "../services/vc/notifications-dispatcher";
 
 beforeAll(async () => {
-  await ensureVcTables();
 });
 
 beforeEach(async () => {

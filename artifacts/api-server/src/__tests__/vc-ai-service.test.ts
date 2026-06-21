@@ -34,7 +34,6 @@ vi.mock("../services/vc/settings", async () => {
 });
 
 // Imported AFTER the mocks so the service picks them up.
-import { ensureVcTables } from "../services/vc/bootstrap";
 import { getVcAiToggles } from "../services/vc/settings";
 import {
   vcAiService,
@@ -92,7 +91,6 @@ async function readLogs(functionKey?: string) {
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   await purgeLogs();
 });
 

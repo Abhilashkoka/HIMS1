@@ -1,7 +1,6 @@
 import { db, orgSettingsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { isValidTimezone } from "../admin-alert-digest-schedule";
-import { ensurePhysioTables } from "./bootstrap";
 
 /**
  * Read/write helpers for the physio addon master flags persisted on
@@ -494,7 +493,6 @@ const AI_FLAG_TO_COLUMN_KEY = {
 >;
 
 export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSettings> {
-  await ensurePhysioTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
   // Typed SELECT against orgSettingsTable: the column references are
   // checked at compile time, so renaming any physio_* column in the
@@ -604,7 +602,6 @@ export async function updatePhysioSettings(
   orgId: number | null | undefined,
   patch: PhysioSettingsUpdate,
 ): Promise<PhysioSettings> {
-  await ensurePhysioTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
 
   await db.execute(sql`

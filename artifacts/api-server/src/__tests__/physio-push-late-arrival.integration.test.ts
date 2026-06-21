@@ -27,7 +27,6 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
 import { dispatchPendingPhysioNotifications } from "../services/physio/notifications-dispatcher";
 import {
@@ -81,7 +80,6 @@ async function ensurePushTable(): Promise<void> {
 }
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   await ensurePushTable();
   await db.execute(sql`
     INSERT INTO departments (id, name)

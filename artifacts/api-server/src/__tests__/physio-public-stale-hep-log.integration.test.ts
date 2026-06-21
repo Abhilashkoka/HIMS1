@@ -26,7 +26,6 @@ process.env.DISABLE_RATE_LIMIT = "1";
 process.env.SESSION_SECRET = process.env.SESSION_SECRET ?? "physio-portal-test-secret";
 
 import physioPublicRouter, { signHepToken } from "../routes/physio-public";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { __testing as physioTesting } from "../services/physio/notifications-dispatcher";
 
 const ORG_ID = 991_991;
@@ -89,7 +88,6 @@ let app: express.Express;
 let token: string;
 
 beforeAll(async () => {
-  await ensurePhysioTables();
   await seedFixtures();
   app = buildApp();
   token = signHepToken(HEP_ID);

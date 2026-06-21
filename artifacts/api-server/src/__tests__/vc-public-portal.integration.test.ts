@@ -21,7 +21,6 @@ import { sql } from "drizzle-orm";
 
 import vcPublicRouter from "../routes/vc-public";
 import { ensureModuleTogglesTable } from "../services/module-toggles";
-import { ensureVcTables } from "../services/vc/bootstrap";
 
 const ORG_ID = 887_001;
 const BRANCH_ID = 887_991;
@@ -131,7 +130,6 @@ async function clearAppts() {
 describe("vc-public router (integration)", () => {
   beforeAll(async () => {
     await ensureModuleTogglesTable();
-    await ensureVcTables();
     await seedDoctor();
     await seedPatient();
     await seedSlot();

@@ -37,7 +37,6 @@ vi.mock("../services/email", () => ({
   getMailTransport: () => null,
 }));
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -62,7 +61,6 @@ let referralId = 0;
 let dischargeId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
 
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Test Dept ${TAG}`})

@@ -14,7 +14,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 
 const router = Router();
 
@@ -23,7 +22,6 @@ router.get(
   requireAuth,
   requireRbac("pharmacy", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const u = (req as any).user;
     const orgId = u?.orgId ?? 1;
     const limit = Math.min(Number(req.query.limit ?? 50), 200);
@@ -44,7 +42,6 @@ router.post(
   requireAuth,
   requireRbac("pharmacy", null, null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
       res.status(400).json({ error: "INVALID_ID" });

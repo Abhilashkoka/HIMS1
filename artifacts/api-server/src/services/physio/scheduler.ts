@@ -61,7 +61,6 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "./bootstrap";
 import { callPhysioAi } from "./aiService";
 import { fallbackInProc } from "./aiFallback";
 import { getPhysioSettings } from "./settings";
@@ -159,7 +158,6 @@ export function stopPhysioScheduler(): void {
  * orgs that have the addon enabled and dispatches.
  */
 async function runTick(): Promise<void> {
-  await ensurePhysioTables();
   const now = new Date();
   const hour = now.getUTCHours();
   const dow = now.getUTCDay(); // 0 = Sunday

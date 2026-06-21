@@ -17,7 +17,6 @@ import { eq, sql } from "drizzle-orm";
 
 const ORG = 999_979;
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   dispatchPendingBookingNotifications,
   buildJoinUrl,
@@ -39,7 +38,6 @@ let APPT_ID = 0;
 const JOIN_TOKEN = "11111111-2222-3333-4444-555555555555";
 
 beforeAll(async () => {
-  await ensureVcTables();
   process.env["PUBLIC_BASE_URL"] = "https://hims.test";
 
   // Clean any prior test rows.

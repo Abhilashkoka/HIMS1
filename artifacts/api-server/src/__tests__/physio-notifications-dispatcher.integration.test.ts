@@ -29,7 +29,6 @@ vi.mock("../services/email", async (importOriginal) => {
 });
 import * as emailService from "../services/email";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import {
   recordPhysioNotification,
   recordPhysioEvent,
@@ -64,7 +63,6 @@ async function cleanup() {
 }
 
 beforeAll(async () => {
-  await ensurePhysioTables();
   process.env["SESSION_SECRET"] = process.env["SESSION_SECRET"] ?? "test-secret-1080";
 
   // Seed a patient + doctor so the dispatcher can resolve recipient

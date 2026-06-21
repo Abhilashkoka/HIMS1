@@ -18,7 +18,6 @@ import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 import { resolveScopeWithQuery, branchScopeSql, type BranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -189,7 +188,6 @@ router.get(
   requireAuth,
   requireRbac("vc", null, null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const reportKey = req.params.reportKey as ReportKey;
     if (!REPORT_KEYS.includes(reportKey)) {
       res.status(404).json({ ok: false, error: "unknown_report" });

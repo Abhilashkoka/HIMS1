@@ -18,7 +18,6 @@ import notificationsRouter from "./notifications";
 import dashboardRouter from "./dashboard";
 import complianceRouter from "./compliance";
 import reportsRouter from "./reports";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
  * Virtual Consultation (VC) addon — top-level Express router.
@@ -38,7 +37,6 @@ import { ensureVcTables } from "../../services/vc/bootstrap";
 const router = Router();
 
 router.get("/vc/healthz", requireAuth, async (_req, res) => {
-  await ensureVcTables();
   res.json({ vc: "ok" });
 });
 

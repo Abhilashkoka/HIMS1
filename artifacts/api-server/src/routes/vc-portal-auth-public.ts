@@ -27,7 +27,6 @@ import {
   verifyPatientPortalOtp,
   type PortalChannel,
 } from "../services/vc/patient-portal-auth";
-import { ensureVcTables } from "../services/vc/bootstrap";
 
 function isRateLimitDisabled(): boolean {
   const v = process.env.DISABLE_RATE_LIMIT;
@@ -69,7 +68,6 @@ router.post(
   "/public/vc/portal/login/send",
   sendLimiter,
   async (req: Request, res: Response) => {
-    await ensureVcTables();
     const parsed = sendBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
@@ -117,7 +115,6 @@ router.post(
   "/public/vc/portal/login/verify",
   verifyLimiter,
   async (req: Request, res: Response) => {
-    await ensureVcTables();
     const parsed = verifyBodySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });

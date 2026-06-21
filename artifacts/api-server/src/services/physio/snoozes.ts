@@ -29,7 +29,6 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "./bootstrap";
 import type { PhysioNotificationType } from "./notificationTypes";
 
 /** Maximum snooze window — guard against fat-fingered "30000 days". */
@@ -65,7 +64,6 @@ export async function snoozeReviewForPhysio(opts: {
   reason?: string | null;
   actingUserId?: number | null;
 }): Promise<ReviewSnoozeRow> {
-  await ensurePhysioTables();
   const { orgId, physioId, episodeId } = opts;
   const days = Math.trunc(Number(opts.days));
   if (!Number.isFinite(days) || days < 1 || days > MAX_SNOOZE_DAYS) {
@@ -119,7 +117,6 @@ export async function clearReviewSnoozeForPhysio(opts: {
   physioId: number;
   episodeId: number;
 }): Promise<void> {
-  await ensurePhysioTables();
   await db.execute(sql`
     DELETE FROM physio_review_snoozes
      WHERE org_id = ${opts.orgId}
@@ -139,7 +136,6 @@ export async function clearReviewSnoozesForEpisode(opts: {
   orgId: number;
   episodeId: number;
 }): Promise<number> {
-  await ensurePhysioTables();
   const r = await db.execute(sql`
     DELETE FROM physio_review_snoozes
      WHERE org_id = ${opts.orgId}
@@ -161,7 +157,6 @@ export async function purgeStaleReviewSnoozes(opts: {
   orgId: number;
   olderThanDays?: number;
 }): Promise<number> {
-  await ensurePhysioTables();
   const days = Math.max(1, Math.trunc(opts.olderThanDays ?? 90));
   const r = await db.execute(sql`
     DELETE FROM physio_review_snoozes
@@ -182,7 +177,6 @@ export async function getActiveReviewSnooze(opts: {
   physioId: number;
   episodeId: number;
 }): Promise<ReviewSnoozeRow | null> {
-  await ensurePhysioTables();
   const r = await db.execute<{
     org_id: number;
     physio_id: number;
@@ -223,7 +217,6 @@ export async function setNotificationMute(opts: {
   notificationType: PhysioNotificationType;
   muted: boolean;
 }): Promise<void> {
-  await ensurePhysioTables();
   if (opts.muted) {
     await db.execute(sql`
       INSERT INTO physio_notification_mutes
@@ -247,7 +240,6 @@ export async function isNotificationMuted(opts: {
   physioId: number;
   notificationType: PhysioNotificationType;
 }): Promise<boolean> {
-  await ensurePhysioTables();
   const r = await db.execute<{ n: number }>(sql`
     SELECT 1 AS n
       FROM physio_notification_mutes
@@ -270,7 +262,6 @@ export async function getMutedNotificationTypes(opts: {
   orgId: number;
   physioId: number;
 }): Promise<PhysioNotificationType[]> {
-  await ensurePhysioTables();
   const r = await db.execute<{ notification_type: string }>(sql`
     SELECT notification_type
       FROM physio_notification_mutes

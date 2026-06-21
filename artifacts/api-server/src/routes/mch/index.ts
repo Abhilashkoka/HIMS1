@@ -5,7 +5,6 @@ import { z } from "zod";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import settingsRouter from "./settings";
-import { ensureMchTables } from "../../services/mch/bootstrap";
 
 /**
  * Mother & Child Care (MCH) — top-level Express router.
@@ -27,7 +26,6 @@ import { ensureMchTables } from "../../services/mch/bootstrap";
 const router = Router();
 
 router.get("/mch/healthz", requireAuth, async (_req, res) => {
-  await ensureMchTables();
   res.json({ mch: "ok" });
 });
 
@@ -60,7 +58,6 @@ async function nicuAdmissionInOrg(orgId: number, admId: number): Promise<boolean
 
 /* ---------------- Couples (fertility intake) ---------------- */
 router.get("/mch/couples", requireRbac("mch", "couples", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const r = await db.execute(sql`
     SELECT * FROM mch_couples WHERE org_id = ${orgId}
@@ -83,7 +80,6 @@ const CoupleCreate = z.object({
   assignedDoctorId: z.number().int().nullable().optional(),
 });
 router.post("/mch/couples", requireRbac("mch", "couples", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const parsed = CoupleCreate.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() });
@@ -112,7 +108,6 @@ router.post("/mch/couples", requireRbac("mch", "couples", null, "create"), async
 
 /* ---------------- Fertility cycles ---------------- */
 router.get("/mch/fertility-cycles", requireRbac("mch", "cycles", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const coupleId = req.query.coupleId ? Number(req.query.coupleId) : null;
   const r = coupleId
@@ -131,7 +126,6 @@ const CycleCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/fertility-cycles", requireRbac("mch", "cycles", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const parsed = CycleCreate.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() });
@@ -160,7 +154,6 @@ router.post("/mch/fertility-cycles", requireRbac("mch", "cycles", null, "create"
 
 /* ---------------- Pregnancies ---------------- */
 router.get("/mch/pregnancies", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const status = (req.query.status as string) || null;
   const r = status
@@ -187,7 +180,6 @@ const PregCreate = z.object({
   assignedObstetricianId: z.number().int().nullable().optional(),
 });
 router.post("/mch/pregnancies", requireRbac("mch", "pregnancies", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const parsed = PregCreate.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() });
@@ -216,7 +208,6 @@ router.post("/mch/pregnancies", requireRbac("mch", "pregnancies", null, "create"
 });
 
 router.get("/mch/pregnancies/:id", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   const r = await db.execute(sql`SELECT * FROM mch_pregnancies WHERE org_id=${orgId} AND id=${id} LIMIT 1`);
@@ -228,7 +219,6 @@ router.get("/mch/pregnancies/:id", requireRbac("mch", "pregnancies", null, "view
 
 /* ---------------- ANC visits ---------------- */
 router.get("/mch/pregnancies/:id/anc-visits", requireRbac("mch", "anc", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, id))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -253,7 +243,6 @@ const AncCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/pregnancies/:id/anc-visits", requireRbac("mch", "anc", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -279,7 +268,6 @@ router.post("/mch/pregnancies/:id/anc-visits", requireRbac("mch", "anc", null, "
 
 /* ---------------- Labor / partograph ---------------- */
 router.get("/mch/labor-records", requireRbac("mch", "labor", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const r = await db.execute(sql`
     SELECT lr.*, p.mother_name, p.pregnancy_number
@@ -301,7 +289,6 @@ const LaborCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/labor-records", requireRbac("mch", "labor", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const parsed = LaborCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() }); return; }
@@ -322,7 +309,6 @@ router.post("/mch/labor-records", requireRbac("mch", "labor", null, "create"), a
 
 /* ---------------- Newborns ---------------- */
 router.get("/mch/newborns", requireRbac("mch", "newborns", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const r = await db.execute(sql`
     SELECT * FROM mch_newborns WHERE org_id=${orgId}
@@ -348,7 +334,6 @@ const NewbornCreate = z.object({
   pediatricianId: z.number().int().nullable().optional(),
 });
 router.post("/mch/newborns", requireRbac("mch", "newborns", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const parsed = NewbornCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() }); return; }
   const d = parsed.data;
@@ -406,7 +391,6 @@ router.post("/mch/newborns", requireRbac("mch", "newborns", null, "create"), asy
 
 /* ---------------- NICU admissions ---------------- */
 router.get("/mch/nicu-admissions", requireRbac("mch", "nicu", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const status = (req.query.status as string) || null;
   const r = status
@@ -435,7 +419,6 @@ const NicuAdmit = z.object({
   neonatologistId: z.number().int().nullable().optional(),
 });
 router.post("/mch/nicu-admissions", requireRbac("mch", "nicu", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const parsed = NicuAdmit.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() }); return; }
   const d = parsed.data;
@@ -461,7 +444,6 @@ router.post("/mch/nicu-admissions", requireRbac("mch", "nicu", null, "create"), 
 });
 
 router.get("/mch/nicu-admissions/:id/vitals", requireRbac("mch", "nicu", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   if (!(await nicuAdmissionInOrg(orgId, id))) { res.status(404).json({ error: "NICU admission not found" }); return; }
@@ -482,7 +464,6 @@ const NicuVital = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/nicu-admissions/:id/vitals", requireRbac("mch", "nicu", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   if (!(await nicuAdmissionInOrg(orgId, id))) { res.status(404).json({ error: "NICU admission not found" }); return; }
@@ -506,7 +487,6 @@ router.post("/mch/nicu-admissions/:id/vitals", requireRbac("mch", "nicu", null, 
 
 /* ---------------- Vaccinations ---------------- */
 router.get("/mch/newborns/:id/vaccinations", requireRbac("mch", "vaccinations", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   if (!(await newbornInOrg(orgId, id))) { res.status(404).json({ error: "Newborn not found" }); return; }
@@ -515,7 +495,6 @@ router.get("/mch/newborns/:id/vaccinations", requireRbac("mch", "vaccinations", 
 });
 
 router.put("/mch/vaccinations/:id/give", requireRbac("mch", "vaccinations", null, "edit"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   const Body = z.object({
@@ -545,7 +524,6 @@ router.put("/mch/vaccinations/:id/give", requireRbac("mch", "vaccinations", null
 });
 
 router.get("/mch/vaccinations/upcoming", requireRbac("mch", "vaccinations", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const days = Number(req.query.days ?? 14);
   const r = await db.execute(sql`
@@ -561,7 +539,6 @@ router.get("/mch/vaccinations/upcoming", requireRbac("mch", "vaccinations", null
 
 /* ---------------- Dashboard summary ---------------- */
 router.get("/mch/dashboard", requireRbac("mch", "dashboard", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const counts = await db.execute(sql`
     SELECT
@@ -582,7 +559,6 @@ router.get("/mch/dashboard", requireRbac("mch", "dashboard", null, "view"), asyn
 
 /* ---------------- Stimulation monitoring ---------------- */
 router.get("/mch/fertility-cycles/:id/stimulation", requireRbac("mch", "cycles", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const cycleId = Number(req.params.id);
   const owns = await db.execute(sql`SELECT 1 FROM mch_fertility_cycles WHERE id=${cycleId} AND org_id=${orgId} LIMIT 1`);
@@ -605,7 +581,6 @@ const StimCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/fertility-cycles/:id/stimulation", requireRbac("mch", "cycles", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const cycleId = Number(req.params.id);
   const owns = await db.execute(sql`SELECT 1 FROM mch_fertility_cycles WHERE id=${cycleId} AND org_id=${orgId} LIMIT 1`);
@@ -633,7 +608,6 @@ router.post("/mch/fertility-cycles/:id/stimulation", requireRbac("mch", "cycles"
 
 /* ---------------- Embryology ---------------- */
 router.get("/mch/fertility-cycles/:id/embryology", requireRbac("mch", "embryology", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const cycleId = Number(req.params.id);
   const owns = await db.execute(sql`SELECT 1 FROM mch_fertility_cycles WHERE id=${cycleId} AND org_id=${orgId} LIMIT 1`);
@@ -660,7 +634,6 @@ const EmbryoCreate = z.object({
   labNotes: z.string().nullable().optional(),
 });
 router.post("/mch/fertility-cycles/:id/embryology", requireRbac("mch", "embryology", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const cycleId = Number(req.params.id);
   const owns = await db.execute(sql`SELECT 1 FROM mch_fertility_cycles WHERE id=${cycleId} AND org_id=${orgId} LIMIT 1`);
@@ -706,7 +679,6 @@ router.post("/mch/fertility-cycles/:id/embryology", requireRbac("mch", "embryolo
 
 /* ---------------- Cryopreservation inventory ---------------- */
 router.get("/mch/cryopreservation", requireRbac("mch", "embryology", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const status = (req.query.status as string) || null;
   const r = status
@@ -729,7 +701,6 @@ const CryoCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/cryopreservation", requireRbac("mch", "embryology", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const parsed = CryoCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() }); return; }
@@ -758,7 +729,6 @@ router.post("/mch/cryopreservation", requireRbac("mch", "embryology", null, "cre
 
 /* ---------------- Investigation templates ---------------- */
 router.get("/mch/investigation-templates", requireRbac("mch", "anc", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const r = await db.execute(sql`
     SELECT * FROM mch_investigation_templates
@@ -770,7 +740,6 @@ router.get("/mch/investigation-templates", requireRbac("mch", "anc", null, "view
 
 /* ---------------- Investigations (ANC labs) ---------------- */
 router.get("/mch/pregnancies/:id/investigations", requireRbac("mch", "anc", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -793,7 +762,6 @@ const InvestigationCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/pregnancies/:id/investigations", requireRbac("mch", "anc", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -819,7 +787,6 @@ router.post("/mch/pregnancies/:id/investigations", requireRbac("mch", "anc", nul
 
 /* ---------------- Partograph entries ---------------- */
 router.get("/mch/labor-records/:id/partograph", requireRbac("mch", "labor", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const laborId = Number(req.params.id);
   const owns = await db.execute(sql`
@@ -848,7 +815,6 @@ const PartographCreate = z.object({
   notes: z.string().nullable().optional(),
 });
 router.post("/mch/labor-records/:id/partograph", requireRbac("mch", "labor", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const laborId = Number(req.params.id);
   const owns = await db.execute(sql`
@@ -882,7 +848,6 @@ router.post("/mch/labor-records/:id/partograph", requireRbac("mch", "labor", nul
 
 /* ---------------- Pediatric visits ---------------- */
 router.get("/mch/pediatric-visits", requireRbac("mch", "pediatrics", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const newbornId = req.query.newbornId ? Number(req.query.newbornId) : null;
   const r = newbornId
@@ -924,7 +889,6 @@ const PediatricVisitCreate = z.object({
   pediatricianId: z.number().int().nullable().optional(),
 });
 router.post("/mch/pediatric-visits", requireRbac("mch", "pediatrics", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const parsed = PediatricVisitCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid payload", details: parsed.error.flatten() }); return; }
@@ -955,7 +919,6 @@ router.post("/mch/pediatric-visits", requireRbac("mch", "pediatrics", null, "cre
 
 /* ---------------- PWA: Kick counts ---------------- */
 router.get("/mch/pregnancies/:id/kick-counts", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -964,7 +927,6 @@ router.get("/mch/pregnancies/:id/kick-counts", requireRbac("mch", "pregnancies",
 });
 
 router.post("/mch/pregnancies/:id/kick-counts", requireRbac("mch", "pregnancies", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -988,7 +950,6 @@ router.post("/mch/pregnancies/:id/kick-counts", requireRbac("mch", "pregnancies"
 
 /* ---------------- PWA: Contractions ---------------- */
 router.get("/mch/pregnancies/:id/contractions", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -997,7 +958,6 @@ router.get("/mch/pregnancies/:id/contractions", requireRbac("mch", "pregnancies"
 });
 
 router.post("/mch/pregnancies/:id/contractions", requireRbac("mch", "pregnancies", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -1020,7 +980,6 @@ router.post("/mch/pregnancies/:id/contractions", requireRbac("mch", "pregnancies
 
 /* ---------------- PWA: Birth plan ---------------- */
 router.get("/mch/pregnancies/:id/birth-plan", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -1029,7 +988,6 @@ router.get("/mch/pregnancies/:id/birth-plan", requireRbac("mch", "pregnancies", 
 });
 
 router.post("/mch/pregnancies/:id/birth-plan", requireRbac("mch", "pregnancies", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -1080,7 +1038,6 @@ router.post("/mch/pregnancies/:id/birth-plan", requireRbac("mch", "pregnancies",
 
 /* ---------------- PWA: Hospital bag checklist ---------------- */
 router.get("/mch/pregnancies/:id/bag-checklist", requireRbac("mch", "pregnancies", null, "view"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -1089,7 +1046,6 @@ router.get("/mch/pregnancies/:id/bag-checklist", requireRbac("mch", "pregnancies
 });
 
 router.post("/mch/pregnancies/:id/bag-checklist", requireRbac("mch", "pregnancies", null, "create"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const pregId = Number(req.params.id);
   if (!(await pregnancyInOrg(orgId, pregId))) { res.status(404).json({ error: "Pregnancy not found" }); return; }
@@ -1110,7 +1066,6 @@ router.post("/mch/pregnancies/:id/bag-checklist", requireRbac("mch", "pregnancie
 });
 
 router.put("/mch/bag-checklist/:id/toggle", requireRbac("mch", "pregnancies", null, "edit"), async (req, res) => {
-  await ensureMchTables();
   const orgId = getOrgId(req);
   const id = Number(req.params.id);
   const r = await db.execute(sql`

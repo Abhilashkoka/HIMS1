@@ -49,7 +49,6 @@ process.env.DISABLE_RATE_LIMIT = "1";
 
 import vcPortalAuthPublicRouter from "../routes/vc-portal-auth-public";
 import vcRouter from "../routes/vc";
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   signPatientPortalToken,
 } from "../services/vc/patient-portal-auth";
@@ -86,7 +85,6 @@ async function purgeSubs() {
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   // Make sure the VC module is enabled for our test org.
   await db.execute(sql`
     INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled, updated_at)

@@ -17,7 +17,6 @@ import "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { __scheduler } from "../services/physio/scheduler";
 
 const TAG = `1103confirm_${process.pid}`;
@@ -90,7 +89,6 @@ async function seedUpcomingAppt(
 }
 
 beforeAll(async () => {
-  await ensurePhysioTables();
 
   // PUBLIC_BASE_URL so the confirm + portal links resolve to a real
   // host and we can assert the URL is present in the payload.

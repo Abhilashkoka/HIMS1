@@ -8,7 +8,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import crypto from "node:crypto";
 
-import { ensureVcTables } from "./bootstrap";
 
 export type OtpChannel = "sms" | "whatsapp" | "email";
 
@@ -89,7 +88,6 @@ async function dispatchOtp(opts: {
 }
 
 export async function sendJoinOtp(input: SendOtpInput): Promise<SendOtpResult> {
-  await ensureVcTables();
   const code = generateCode();
   const codeHash = hashCode(code);
   const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
@@ -141,7 +139,6 @@ export async function verifyJoinOtp(
   appointmentId: number,
   submittedCode: string,
 ): Promise<VerifyOtpOutcome> {
-  await ensureVcTables();
   if (!/^[0-9]{6}$/.test(submittedCode)) {
     return { ok: false, code: "OTP_INVALID" };
   }
@@ -206,7 +203,6 @@ export async function verifyJoinOtp(
  * skip the OTP step by directly POSTing to enter-waiting-room.
  */
 export async function isJoinOtpVerified(appointmentId: number): Promise<boolean> {
-  await ensureVcTables();
   const found = await db.execute<{ verified_at: string | Date | null }>(sql`
     SELECT verified_at
       FROM vc_join_otp

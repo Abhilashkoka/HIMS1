@@ -1,6 +1,5 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensureMchTables } from "./bootstrap";
 
 /**
  * Read/write helpers for the MCH module master flags persisted on
@@ -86,7 +85,6 @@ function rowToSettings(row: RawRow | undefined): MchSettings {
 }
 
 export async function getMchSettings(orgId?: number | null): Promise<MchSettings> {
-  await ensureMchTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
   const result = await db.execute(sql`
     SELECT mch_module_enabled, mch_enabled_branches, mch_enabled_at,
@@ -119,7 +117,6 @@ export async function updateMchSettings(
   orgId: number | null | undefined,
   patch: MchSettingsUpdate,
 ): Promise<MchSettings> {
-  await ensureMchTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
 
   await db.execute(sql`

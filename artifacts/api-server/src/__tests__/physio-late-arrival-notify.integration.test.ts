@@ -25,7 +25,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 import { setNotificationMute } from "../services/physio/snoozes";
 
@@ -47,7 +46,6 @@ let userId = 0;
 let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   // `org_settings.org_id` and the unique index that the physio
   // settings upserts rely on are part of the real schema (migration
   // `lib/db/drizzle/0005_org_settings_org_id.sql`), and Task #1148

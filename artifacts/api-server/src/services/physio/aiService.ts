@@ -16,7 +16,6 @@
 import axios, { type AxiosError } from "axios";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "./bootstrap";
 import { getPhysioSettings } from "./settings";
 import { fallbackInProc } from "./aiFallback";
 import { PHYSIO_AI_FUNCTIONS, type PhysioAiFn } from "./aiTypes";
@@ -53,7 +52,6 @@ export async function callPhysioAi<T = unknown>(
   body: unknown,
   ctx: PhysioAiCallContext = {},
 ): Promise<PhysioAiCallResult<T>> {
-  await ensurePhysioTables();
 
   // Org-level kill switch — `physio_ai_master_enabled = false` short-
   // circuits straight to the in-proc fallback. Per-function toggles

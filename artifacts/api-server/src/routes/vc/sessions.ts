@@ -21,7 +21,6 @@ import multer from "multer";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensureVcTables } from "../../services/vc/bootstrap";
 import {
   startSessionForAppointment,
   endSession,
@@ -101,7 +100,6 @@ router.post(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "create"),
   async (req, res) => {
-    await ensureVcTables();
     const parsed = startParams.safeParse(req.params);
     if (!parsed.success) {
       res.status(400).json({ code: "INVALID_PARAMS" });
@@ -210,7 +208,6 @@ router.post(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -269,7 +266,6 @@ router.get(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -316,7 +312,6 @@ router.post(
   requireRbac("vc", "vc_sessions", "vc_recordings", "create"),
   recordingChunkUpload.single("chunk"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -386,7 +381,6 @@ router.post(
   requireAuth,
   requireRbac("vc", "vc_sessions", "vc_recordings", "create"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -435,7 +429,6 @@ router.get(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -465,7 +458,6 @@ router.get(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "view"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });
@@ -531,7 +523,6 @@ router.patch(
   requireAuth,
   requireRbac("vc", "vc_sessions", null, "edit"),
   async (req, res) => {
-    await ensureVcTables();
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ code: "INVALID_ID" });

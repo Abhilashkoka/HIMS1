@@ -25,7 +25,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -49,7 +48,6 @@ let userId = 0;
 let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
   // The `org_id` column + non-partial UNIQUE index that
   // updatePhysioSettings relies on for `INSERT … ON CONFLICT (org_id)`
   // are part of the real schema (migration

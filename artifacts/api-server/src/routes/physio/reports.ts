@@ -21,7 +21,6 @@ import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { callPhysioAi } from "../../services/physio/aiService";
 import { branchScopeSql, resolveRequestBranchScope } from "../../lib/branch-scope";
 
@@ -75,7 +74,6 @@ router.get(
   requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
 
@@ -196,7 +194,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
       // physio_outcome_scores has no branch_id of its own — every row
@@ -297,7 +294,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
       const branchClause = branchAnd(req, "physio_session_notes.branch_id");
@@ -335,7 +331,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
       const branchClause = branchAnd(req, "physio_care_episodes.branch_id");
@@ -379,7 +374,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
       const branchClause = branchAnd(req, "physio_session_notes.branch_id");
@@ -416,7 +410,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
       const branchClause = branchAnd(req, "physio_session_notes.branch_id");
@@ -460,7 +453,6 @@ router.get(
   requireRbac("physio", "physio_reports", "physio_reports", "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       // Honour the page's date-range picker. When no `from`/`to` is
       // supplied the recap falls back to the historical "last 7 days"
@@ -566,7 +558,6 @@ router.get(
   requireRbac("physio", "physio_dashboard", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const org = getOrgId(req);
       const q = lateCheckinQuery.safeParse(req.query);
       if (!q.success) {

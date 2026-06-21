@@ -14,7 +14,6 @@ import { eq, sql } from "drizzle-orm";
 
 const ORG = 999_976;
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   dispatchPendingReminderNotifications,
   setWhatsAppProvider,
@@ -25,7 +24,6 @@ import {
 } from "../services/vc/notifications-dispatcher";
 
 beforeAll(async () => {
-  await ensureVcTables();
 });
 
 beforeEach(async () => {

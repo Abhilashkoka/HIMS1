@@ -35,7 +35,6 @@ import {
   patientsTable,
 } from "@workspace/db";
 import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { fallbackInProc } from "../services/physio/aiFallback";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
 import { queueOrMergeDroppedLogNotice } from "../services/physio/dropped-log-notice-batcher";
@@ -205,7 +204,6 @@ router.get(
   "/physio/public/hep/:token",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -285,7 +283,6 @@ router.post(
   "/physio/public/hep/:token/log",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -368,7 +365,6 @@ router.get(
   "/physio/public/appointments/:token",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -414,7 +410,6 @@ router.get(
   "/physio/public/my-appointments/:token",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -555,7 +550,6 @@ router.post(
   "/physio/public/my-appointments/:token/:apptId/confirm",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -725,7 +719,6 @@ router.get(
   async (req: Request, res: Response) => {
     res.type("html");
     try {
-      await ensurePhysioTables();
       const parsed = parseTokenParam(String(req.params.token));
       if (!parsed || !isValidApptConfirmToken(parsed.hepId, parsed.token)) {
         // `hepId` here is the appointment id slot of the wire format.
@@ -843,7 +836,6 @@ router.post(
   "/physio/public/my-appointments/:token/:apptId/reschedule",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -960,7 +952,6 @@ router.get(
   "/physio/public/my-appointments/:token/:apptId/slots",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -1035,7 +1026,6 @@ router.post(
   "/physio/public/my-appointments/:token/:apptId/rebook",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });
@@ -1259,7 +1249,6 @@ router.get(
   "/physio/public/progress/:token",
   async (req: Request, res: Response) => {
     try {
-      await ensurePhysioTables();
       const hep = await loadHepByToken(String(req.params.token));
       if (!hep) {
         res.status(404).json({ code: "INVALID_HEP_TOKEN" });

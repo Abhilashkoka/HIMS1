@@ -20,7 +20,6 @@ import notificationsRouter from "./notifications";
 import pushSubscriptionsRouter from "./push-subscriptions";
 import snoozesRouter from "./snoozes";
 import documentsRouter from "./documents";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
  * Physiotherapy & Rehabilitation addon — top-level Express router.
@@ -33,7 +32,6 @@ import { ensurePhysioTables } from "../../services/physio/bootstrap";
 const router = Router();
 
 router.get("/physio/healthz", requireAuth, async (_req, res) => {
-  await ensurePhysioTables();
   res.json({ physio: "ok" });
 });
 

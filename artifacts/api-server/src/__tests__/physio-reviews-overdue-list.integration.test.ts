@@ -29,7 +29,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import * as rbacEngine from "../services/rbac/engine";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -55,12 +54,10 @@ let token = "";
 let otherPhysioToken = "";
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
 
-  // `org_settings.org_id` + its unique index are now ensured by the
-  // physio bootstrap (services/physio/bootstrap.ts) and migration 0005
-  // (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test ALTER
-  // is required here.
+  // `org_settings.org_id` + its unique index are now provided by
+  // migration 0005 (lib/db/drizzle/0005_org_settings_org_id.sql), so no
+  // in-test ALTER is required here.
 
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Overdue Dept ${TAG}`})

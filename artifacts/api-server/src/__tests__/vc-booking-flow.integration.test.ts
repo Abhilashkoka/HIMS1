@@ -84,7 +84,6 @@ import slotsRouter from "../routes/vc/slots";
 import appointmentsRouter from "../routes/vc/appointments";
 import triageRouter from "../routes/vc/triage";
 import consentRouter from "../routes/vc/consent";
-import { ensureVcTables } from "../services/vc/bootstrap";
 import { bookSlot, cancelAppointment } from "../services/vc/appointments";
 import { runReminderTick } from "../services/vc/reminders";
 import { vcAiService } from "../services/vc/ai-service";
@@ -161,7 +160,6 @@ async function ensureTestPatient(): Promise<number> {
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   TEST_PATIENT_ID = await ensureTestPatient();
   // The public token endpoints (triage / consent) re-check the VC
   // addon state from the appointment's org/branch — see
@@ -681,7 +679,7 @@ describe("VC triage — POST /api/vc/triage/:joinToken AI failure is non-blockin
  * pins them down end-to-end.
  *
  * Lives in the same file (and therefore the same single-fork run) as
- * the rest of the VC booking flow so we share `ensureVcTables`,
+ * the rest of the VC booking flow so we share the schema setup,
  * patient seed, module-toggle row, and the `analyseTriageRisk` mock
  * already wired up at the top of the file.
  */

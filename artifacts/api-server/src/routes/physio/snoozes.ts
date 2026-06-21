@@ -29,7 +29,6 @@ import { physioCareEpisodesTable } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import {
   branchScopeWhere,
   resolveRequestBranchScope,
@@ -114,7 +113,6 @@ router.post(
   requireRbac("physio", "physio_assessments", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const episodeId = Number(req.params.episodeId);
       if (!Number.isFinite(episodeId) || episodeId <= 0) {
         res.status(400).json({ code: "INVALID_EPISODE_ID" });
@@ -161,7 +159,6 @@ router.delete(
   requireRbac("physio", "physio_assessments", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const episodeId = Number(req.params.episodeId);
       if (!Number.isFinite(episodeId) || episodeId <= 0) {
         res.status(400).json({ code: "INVALID_EPISODE_ID" });
@@ -196,7 +193,6 @@ router.get(
   requireRbac("physio", "physio_assessments", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const episodeId = Number(req.params.episodeId);
       if (!Number.isFinite(episodeId) || episodeId <= 0) {
         res.status(400).json({ code: "INVALID_EPISODE_ID" });
@@ -249,7 +245,6 @@ router.get(
   requireRbac("physio", "physio_assessments", null, "view"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const physioId = getActorPhysioId(req);
       if (physioId == null) {
@@ -286,7 +281,6 @@ router.put(
   requireRbac("physio", "physio_assessments", null, "edit"),
   async (req, res) => {
     try {
-      await ensurePhysioTables();
       const orgId = getOrgId(req);
       const physioId = getActorPhysioId(req);
       if (physioId == null) {

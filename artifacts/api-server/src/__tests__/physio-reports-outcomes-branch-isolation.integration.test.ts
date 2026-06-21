@@ -35,7 +35,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1114_${process.pid}`;
@@ -124,7 +123,6 @@ beforeAll(async () => {
   const supertest = (await import("supertest")).default;
   request = () => supertest(app);
 
-  await ensurePhysioTables();
 
   // Fixtures: two branches, two patients (one per branch), one shared
   // doctor, two active care episodes (one per branch).

@@ -48,7 +48,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
@@ -84,12 +83,10 @@ async function insertBranch(id: number, code: string, name: string): Promise<voi
 }
 
 async function seedFixtures(): Promise<void> {
-  await ensurePhysioTables();
 
-  // `org_settings.org_id` + its unique index are now ensured by the
-  // physio bootstrap (services/physio/bootstrap.ts) and migration 0005
-  // (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test ALTER
-  // is required here.
+  // `org_settings.org_id` + its unique index are now provided by
+  // migration 0005 (lib/db/drizzle/0005_org_settings_org_id.sql), so no
+  // in-test ALTER is required here.
 
   await insertBranch(BRANCH_A, `PHY-BR-A-${TAG}`, `Physio Branch A ${TAG}`);
   await insertBranch(BRANCH_B, `PHY-BR-B-${TAG}`, `Physio Branch B ${TAG}`);

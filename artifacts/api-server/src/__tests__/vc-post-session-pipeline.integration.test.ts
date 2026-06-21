@@ -50,7 +50,6 @@ vi.mock("../services/vc/ai-service", () => {
   };
 });
 
-import { ensureVcTables } from "../services/vc/bootstrap";
 import {
   runSoapDraftStep,
   runSummaryAndFollowup,
@@ -153,7 +152,6 @@ async function makeAppointmentAndSession(opts: { transcript?: string; modality?:
 }
 
 beforeAll(async () => {
-  await ensureVcTables();
   await seedFixtures();
 });
 

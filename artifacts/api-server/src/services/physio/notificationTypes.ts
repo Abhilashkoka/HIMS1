@@ -42,7 +42,6 @@
  */
 import { db, doctorsTable, patientsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
-import { ensurePhysioTables } from "./bootstrap";
 
 export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_referral_created",
@@ -357,7 +356,6 @@ export async function recordPhysioNotification(
   rec: PhysioNotificationRecord,
 ): Promise<void> {
   try {
-    await ensurePhysioTables();
     const recipientType = rec.recipientType ?? null;
     const recipientId = rec.recipientId ?? null;
     const channel = rec.channel;

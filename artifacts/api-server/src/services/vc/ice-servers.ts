@@ -13,7 +13,6 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensureVcTables } from "./bootstrap";
 
 const ORG_ID_FALLBACK = 1;
 
@@ -65,7 +64,6 @@ function safeParseUrls(raw: string): string[] {
 export async function listIceServers(
   orgId: number | null | undefined,
 ): Promise<VcIceServerRow[]> {
-  await ensureVcTables();
   const id = resolveOrgId(orgId);
   const r = await db.execute(sql`
     SELECT * FROM vc_ice_servers WHERE org_id = ${id} ORDER BY id ASC;
@@ -77,7 +75,6 @@ export async function getIceServerById(
   orgId: number | null | undefined,
   id: number,
 ): Promise<VcIceServerRow | null> {
-  await ensureVcTables();
   const orgIdResolved = resolveOrgId(orgId);
   const r = await db.execute(sql`
     SELECT * FROM vc_ice_servers
@@ -100,7 +97,6 @@ export async function createIceServer(
   orgId: number | null | undefined,
   input: IceServerInput,
 ): Promise<VcIceServerRow> {
-  await ensureVcTables();
   const id = resolveOrgId(orgId);
   const urlsJson = JSON.stringify(input.urls);
   const r = await db.execute(sql`
@@ -120,7 +116,6 @@ export async function updateIceServer(
   id: number,
   input: Partial<IceServerInput>,
 ): Promise<VcIceServerRow | null> {
-  await ensureVcTables();
   const orgIdResolved = resolveOrgId(orgId);
   const existing = await getIceServerById(orgIdResolved, id);
   if (!existing) return null;
@@ -150,7 +145,6 @@ export async function deleteIceServer(
   orgId: number | null | undefined,
   id: number,
 ): Promise<boolean> {
-  await ensureVcTables();
   const orgIdResolved = resolveOrgId(orgId);
   const r = await db.execute(sql`
     DELETE FROM vc_ice_servers

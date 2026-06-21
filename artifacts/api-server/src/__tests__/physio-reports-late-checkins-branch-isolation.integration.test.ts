@@ -35,7 +35,6 @@ import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1194_${process.pid}`;
@@ -114,7 +113,6 @@ beforeAll(async () => {
   const supertest = (await import("supertest")).default;
   request = () => supertest(app);
 
-  await ensurePhysioTables();
 
   // The physio routes are mounted behind `physioFeatureGuard`, which
   // 403s when `org_settings.physio_module_enabled` is false. Flip it

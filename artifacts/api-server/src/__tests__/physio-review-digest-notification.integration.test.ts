@@ -26,7 +26,6 @@ import "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { __scheduler } from "../services/physio/scheduler";
 
 const TAG = `1155_${process.pid}`;
@@ -57,7 +56,6 @@ async function setRollup(enabled: boolean): Promise<void> {
 }
 
 beforeAll(async () => {
-  await ensurePhysioTables();
 
   await db.execute(sql`
     INSERT INTO auth_organizations (id, name, short_code, is_active)

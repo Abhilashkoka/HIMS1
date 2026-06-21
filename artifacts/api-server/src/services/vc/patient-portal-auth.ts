@@ -19,7 +19,6 @@ import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensureVcTables } from "./bootstrap";
 
 const OTP_TTL_SECONDS = 10 * 60;
 const OTP_LENGTH = 6;
@@ -173,7 +172,6 @@ export async function sendPatientPortalOtp(input: {
   patient: PatientLookup;
   channel: PortalChannel;
 }): Promise<SendPortalOtpResult> {
-  await ensureVcTables();
   const channel = input.channel;
   const destination =
     channel === "email" ? input.patient.email ?? "" : input.patient.phone ?? "";
@@ -228,7 +226,6 @@ export async function verifyPatientPortalOtp(
   patientId: number,
   submittedCode: string,
 ): Promise<VerifyPortalOtpOutcome> {
-  await ensureVcTables();
   if (!/^[0-9]{6}$/.test(submittedCode)) {
     return { ok: false, code: "OTP_INVALID" };
   }

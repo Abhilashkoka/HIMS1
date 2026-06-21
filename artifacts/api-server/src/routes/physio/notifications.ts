@@ -26,7 +26,6 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { authenticateToken, requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
-import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import {
   PHYSIO_NOTIFICATION_CHANNELS,
   PHYSIO_NOTIFICATION_TYPES,
@@ -78,7 +77,6 @@ router.get(
   requireAuth,
   requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
   async (req, res) => {
-    await ensurePhysioTables();
     const status = typeof req.query["status"] === "string" ? req.query["status"] : "";
     const channel = typeof req.query["channel"] === "string" ? req.query["channel"] : "";
     const type = typeof req.query["type"] === "string" ? req.query["type"] : "";
@@ -176,7 +174,6 @@ router.get(
   requireAuth,
   requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
   async (req, res) => {
-    await ensurePhysioTables();
     const lookbackHours = clampInt(req.query["lookbackHours"], 24, 1, 24 * 30);
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
@@ -355,7 +352,6 @@ function parseRecipientType(req: unknown): PhysioRecipientType {
 }
 
 router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
-  await ensurePhysioTables();
   const orgId = requireOrgScope(req, res);
   if (orgId == null) return;
   const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
@@ -474,7 +470,6 @@ router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
 router.get(
   "/physio/notifications/inbox/stream",
   async (req, res) => {
-    await ensurePhysioTables();
     const token =
       (typeof req.query["token"] === "string" ? req.query["token"] : "") ||
       req.headers.authorization?.replace(/^Bearer\s+/i, "") ||
@@ -574,7 +569,6 @@ router.post(
   "/physio/notifications/inbox/:id/read",
   requireAuth,
   async (req, res) => {
-    await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
     const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
@@ -643,7 +637,6 @@ router.post(
   "/physio/notifications/inbox/read-all",
   requireAuth,
   async (req, res) => {
-    await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
     const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
@@ -731,7 +724,6 @@ router.post(
   requireAuth,
   requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
   async (req, res) => {
-    await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
     const userId = Number(
@@ -816,7 +808,6 @@ router.post(
   requireAuth,
   requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
   async (req, res) => {
-    await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
     const body = (req.body ?? {}) as { limit?: number };
