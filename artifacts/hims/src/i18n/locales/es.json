@@ -54,7 +54,8 @@
     "loginFailed": "Error al iniciar sesión",
     "demoCredentials": "Credenciales de demostración",
     "vendorPortal": "Portal de proveedores (inicio de sesión separado)",
-    "autoLogout": "Cierre de sesión automático tras 30 minutos de inactividad"
+    "autoLogout": "Cierre de sesión automático tras 30 minutos de inactividad",
+    "sessionExpired": "Su sesión ha expirado — por favor, inicie sesión de nuevo."
   },
   "nav": {
     "dashboard": "Panel",

@@ -54,7 +54,8 @@
     "loginFailed": "Login failed",
     "demoCredentials": "Demo Credentials",
     "vendorPortal": "Vendor Portal (Separate Login)",
-    "autoLogout": "Auto-logout after 30 minutes of inactivity"
+    "autoLogout": "Auto-logout after 30 minutes of inactivity",
+    "sessionExpired": "Your session expired — please sign in again."
   },
   "nav": {
     "dashboard": "Dashboard",

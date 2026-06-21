@@ -54,7 +54,8 @@
     "loginFailed": "Échec de la connexion",
     "demoCredentials": "Identifiants de démonstration",
     "vendorPortal": "Portail Fournisseur (connexion séparée)",
-    "autoLogout": "Déconnexion automatique après 30 minutes d'inactivité"
+    "autoLogout": "Déconnexion automatique après 30 minutes d'inactivité",
+    "sessionExpired": "Votre session a expiré — veuillez vous reconnecter."
   },
   "nav": {
     "dashboard": "Tableau de bord",

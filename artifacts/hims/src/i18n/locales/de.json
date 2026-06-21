@@ -54,7 +54,8 @@
     "loginFailed": "Anmeldung fehlgeschlagen",
     "demoCredentials": "Demo-Zugangsdaten",
     "vendorPortal": "Lieferantenportal (separate Anmeldung)",
-    "autoLogout": "Automatische Abmeldung nach 30 Minuten Inaktivität"
+    "autoLogout": "Automatische Abmeldung nach 30 Minuten Inaktivität",
+    "sessionExpired": "Ihre Sitzung ist abgelaufen — bitte melden Sie sich erneut an."
   },
   "nav": {
     "dashboard": "Dashboard",
