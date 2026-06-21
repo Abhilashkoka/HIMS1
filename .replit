@@ -54,6 +54,10 @@ args = "Physio AI Service"
 task = "workflow.run"
 args = "typecheck-api-server"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "ddl-guard"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -142,6 +146,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "pnpm --filter @workspace/api-server typecheck"
+
+[workflows.workflow.metadata]
+isValidation = true
+
+[[workflows.workflow]]
+name = "ddl-guard"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm --filter @workspace/scripts run check-runtime-ddl"
 
 [workflows.workflow.metadata]
 isValidation = true

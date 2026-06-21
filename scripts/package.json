@@ -7,6 +7,7 @@
     "hello": "tsx ./src/hello.ts",
     "payments-sandbox-probe": "tsx ./src/payments-sandbox-probe.ts",
     "backfill-webhook-payload-sizes": "tsx ./src/backfill-webhook-payload-sizes.ts",
+    "check-runtime-ddl": "tsx ./src/check-runtime-ddl.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

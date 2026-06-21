@@ -26,38 +26,12 @@ export const AI_ZONE_LABELS: Record<AiZone, string> = {
   expiry_risk: "Expiry Risk Analysis",
 };
 
-export async function bootstrapAiSettings(): Promise<void> {
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS inv_ai_settings (
-        id SERIAL PRIMARY KEY,
-        scope VARCHAR(10) NOT NULL DEFAULT 'org',
-        scope_id INT NOT NULL DEFAULT 1,
-        master_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-        demand_forecast BOOLEAN NOT NULL DEFAULT TRUE,
-        anomaly_detection BOOLEAN NOT NULL DEFAULT TRUE,
-        indent_validation BOOLEAN NOT NULL DEFAULT TRUE,
-        vendor_scoring BOOLEAN NOT NULL DEFAULT TRUE,
-        nl_query BOOLEAN NOT NULL DEFAULT TRUE,
-        daily_narrative BOOLEAN NOT NULL DEFAULT TRUE,
-        drug_interaction BOOLEAN NOT NULL DEFAULT TRUE,
-        expiry_risk BOOLEAN NOT NULL DEFAULT TRUE,
-        updated_by INT,
-        updated_at TIMESTAMP DEFAULT NOW(),
-        UNIQUE(scope, scope_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_inv_ai_settings_scope
-        ON inv_ai_settings(scope, scope_id);
-
-      INSERT INTO inv_ai_settings (scope, scope_id, master_enabled)
-      VALUES ('org', 1, FALSE)
-      ON CONFLICT (scope, scope_id) DO NOTHING;
-    `);
-    console.log("[InvAI] Settings table bootstrapped");
-  } catch (e: any) {
-    console.error("[InvAI] Bootstrap error:", e.message);
-  }
+// Task #1166: the inv_ai_settings table / index / default seed row this
+// function used to create at boot now live in a versioned Drizzle migration
+// (lib/db/drizzle/0022_ai_hub_invai_tables.sql). Kept as a no-op so existing
+// callers stay stable.
+export function bootstrapAiSettings(): Promise<void> {
+  return Promise.resolve();
 }
 
 export async function getAiSettings(scope: "org" | "branch", scopeId: number): Promise<any> {

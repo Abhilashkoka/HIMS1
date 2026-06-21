@@ -150,17 +150,115 @@
       "breakpoints": true
     },
     {
-      "idx": 19,
+      "idx": 21,
       "version": "7",
       "when": 1782345613000,
       "tag": "0020_org_settings_physio_review_timezone",
       "breakpoints": true
     },
     {
-      "idx": 21,
+      "idx": 22,
       "version": "7",
       "when": 1782345614000,
       "tag": "0020_org_settings_physio_review_digest_rollup",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1782345615000,
+      "tag": "0021_mfa_auth_users_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1782345616000,
+      "tag": "0022_ai_hub_invai_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1782345617000,
+      "tag": "0023_narcotic_register_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1782345618000,
+      "tag": "0024_po_approval_audit_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1782345619000,
+      "tag": "0025_vendor_portal_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1782345620000,
+      "tag": "0026_tpa_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1782345621000,
+      "tag": "0027_gov_fraud_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1782345622000,
+      "tag": "0028_ot_room_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1782345623000,
+      "tag": "0029_financial_entity_id_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1782345624000,
+      "tag": "0030_hr_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1782345625000,
+      "tag": "0031_ipd_ward_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1782345626000,
+      "tag": "0032_opd_queue_branch_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1782345627000,
+      "tag": "0033_patient_bills_cancellation_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1782345628000,
+      "tag": "0034_patients_registered_at",
       "breakpoints": true
     }
   ]

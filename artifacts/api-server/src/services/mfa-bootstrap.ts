@@ -1,14 +1,8 @@
-import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+// Task #1166: the MFA auth_users columns this function used to add at boot now
+// live in a versioned Drizzle migration (lib/db/drizzle/0021_mfa_auth_users_columns.sql).
+// Kept as a no-op so the boot orchestration in index.ts stays stable.
+const NOOP = Promise.resolve();
 
-export async function bootstrapMfaColumns(): Promise<void> {
-  await db.execute(sql`
-    ALTER TABLE auth_users
-      ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-      ADD COLUMN IF NOT EXISTS mfa_secret TEXT,
-      ADD COLUMN IF NOT EXISTS mfa_pending_secret TEXT,
-      ADD COLUMN IF NOT EXISTS mfa_backup_codes TEXT[],
-      ADD COLUMN IF NOT EXISTS mfa_enrolled_at TIMESTAMPTZ
-  `);
-  console.log("[MFA] auth_users columns ensured");
+export function bootstrapMfaColumns(): Promise<void> {
+  return NOOP;
 }
