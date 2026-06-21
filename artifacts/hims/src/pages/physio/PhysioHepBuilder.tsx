@@ -47,6 +47,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  describePhysioSaveError,
   physioApi,
   type PhysioExerciseLibrary,
   type PhysioHep,
@@ -398,7 +399,7 @@ export default function PhysioHepBuilder() {
       toast({ title: `Draft saved (v${result.hepVersion} unchanged)` });
       return result;
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
       return null;
     } finally {
       setSaving(false);

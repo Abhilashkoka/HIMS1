@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import {
+  describePhysioSaveError,
   physioApi,
   resolveEnabledInstruments,
   unionEnabledInstruments,
@@ -491,7 +492,7 @@ export default function PhysioInitialAssessment() {
         setLocation(`/physio/episodes/${episodeId}/assessment/${created.id}`);
       }
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSaving(false);
     }

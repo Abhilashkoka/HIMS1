@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Search, Library } from "lucide-react";
 import {
+  describePhysioSaveError,
   physioApi,
   type PhysioExerciseLibrary,
   type ExerciseType,
@@ -168,7 +169,7 @@ export default function PhysioExerciseLibrary() {
       setOpen(false);
       await reload();
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSaving(false);
     }

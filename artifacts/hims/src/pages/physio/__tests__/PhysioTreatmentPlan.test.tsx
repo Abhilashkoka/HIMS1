@@ -45,9 +45,15 @@ const { api } = vi.hoisted(() => ({
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioTreatmentPlan from "../PhysioTreatmentPlan";
 
@@ -259,5 +265,46 @@ describe("Task #1083: <PhysioTreatmentPlan /> — AI generate + apply", () => {
     expect(body.sessionFrequency).toBe(3);
     expect(body.programmeDurationWeeks).toBe(6);
     expect(body.hepIncluded).toBe(true);
+  });
+});
+
+describe("Task #1091: <PhysioTreatmentPlan /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.createPlan.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            sessionFrequency: { _errors: ["Expected number"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioTreatmentPlan />);
+
+    fireEvent.change(screen.getByTestId("input-problem-0"), {
+      target: { value: "Reduced shoulder ROM" },
+    });
+    fireEvent.change(screen.getByTestId("input-stg-goal-0"), {
+      target: { value: "Sleep without pain" },
+    });
+    fireEvent.change(screen.getByTestId("input-ltg-goal-0"), {
+      target: { value: "Return to overhead lifting" },
+    });
+
+    fireEvent.click(screen.getByTestId("button-plan-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("sessionFrequency"),
+        }),
+      );
+    });
   });
 });

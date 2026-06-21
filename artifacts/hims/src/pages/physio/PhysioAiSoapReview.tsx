@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { ArrowLeft, CheckCircle2, RefreshCw } from "lucide-react";
-import { physioApi, type PhysioSession } from "@/lib/physio-api";
+import { describePhysioSaveError, physioApi, type PhysioSession } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -107,7 +107,7 @@ export default function PhysioAiSoapReview() {
       toast({ title: "SOAP notes confirmed and saved" });
       setLocation(`/physio/episodes/${episodeId}/session/${sessionId}`);
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setConfirming(false);
     }

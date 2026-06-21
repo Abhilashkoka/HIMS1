@@ -49,9 +49,15 @@ const { api } = vi.hoisted(() => ({
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioSessionNote from "../PhysioSessionNote";
 
@@ -260,5 +266,40 @@ describe("Task #1083: <PhysioSessionNote /> — AI SOAP button", () => {
     expect(screen.getByTestId("textarea-soap-o")).toHaveValue("AI-drafted objective");
     expect(screen.getByTestId("textarea-soap-a")).toHaveValue("AI-drafted assessment");
     expect(screen.getByTestId("textarea-soap-p")).toHaveValue("AI-drafted plan");
+  });
+});
+
+describe("Task #1091: <PhysioSessionNote /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.createSession.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            durationMinutes: { _errors: ["Expected number"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioSessionNote />);
+
+    fireEvent.change(screen.getByTestId("input-session-duration"), {
+      target: { value: "45" },
+    });
+
+    fireEvent.click(screen.getByTestId("button-session-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("durationMinutes"),
+        }),
+      );
+    });
   });
 });

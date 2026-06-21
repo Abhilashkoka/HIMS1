@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
 import { ArrowLeft, FileSignature, Sparkles, AlertTriangle } from "lucide-react";
 import {
+  describePhysioSaveError,
   physioApi,
   type PhysioSession,
   type AttendanceStatus,
@@ -294,7 +295,7 @@ export default function PhysioSessionNote() {
         setLocation(`/physio/episodes/${episodeId}/session/${created.id}`);
       }
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSaving(false);
     }

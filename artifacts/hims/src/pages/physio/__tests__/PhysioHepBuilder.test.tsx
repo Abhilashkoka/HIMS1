@@ -70,9 +70,15 @@ const { api } = vi.hoisted(() => ({
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioHepBuilder from "../PhysioHepBuilder";
 
@@ -351,5 +357,41 @@ describe("Task #1083: <PhysioHepBuilder /> — AI suggestions", () => {
     expect(exercises[0].sets).toBe(3);
     expect(exercises[0].reps).toBe(12);
     expect(exercises[0].displayOrder).toBe(1);
+  });
+});
+
+describe("Task #1091: <PhysioHepBuilder /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.createHep.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            hepName: { _errors: ["Required"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioHepBuilder />);
+
+    fireEvent.click(screen.getByTestId("button-hep-add-custom"));
+    fireEvent.change(screen.getByTestId("input-hep-name"), {
+      target: { value: "Knee post-op week 1" },
+    });
+
+    fireEvent.click(screen.getByTestId("button-hep-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("hepName"),
+        }),
+      );
+    });
   });
 });
