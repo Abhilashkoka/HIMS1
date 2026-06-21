@@ -19,6 +19,7 @@ import ipdOrdersRouter from "./ipd-orders";
 import notificationsRouter from "./notifications";
 import pushSubscriptionsRouter from "./push-subscriptions";
 import snoozesRouter from "./snoozes";
+import documentsRouter from "./documents";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -54,6 +55,7 @@ router.use(ipdOrdersRouter);
 router.use(notificationsRouter);
 router.use(pushSubscriptionsRouter);
 router.use(snoozesRouter);
+router.use(documentsRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };

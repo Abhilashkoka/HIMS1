@@ -20,9 +20,11 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, BellOff, CalendarPlus, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
+import { Activity, ArrowLeft, BellOff, CalendarPlus, Download, ExternalLink, FileSignature, FileText, Plus, Trash2, Upload } from "lucide-react";
 import {
   physioApi,
+  physioDocumentsApi,
+  PHYSIO_DOCUMENT_CATEGORIES,
   type PhysioEpisode,
   type EpisodeStatus,
   type PhysioAssessment,
@@ -37,6 +39,8 @@ import {
   type PhysioOutcomeScore,
   type PhysioAppointment,
   type AppointmentType,
+  type PhysioDocument,
+  type PhysioDocumentCategory,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1695,21 +1699,228 @@ function EpisodeBookingPanel({
   );
 }
 
-// ─── Phase 9: Documents tab (placeholder) ────────────────────────
+// ─── Phase 9: Documents tab ──────────────────────────────────────
+const DOCUMENT_ACCEPT =
+  ".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.tiff,.doc,.docx,.txt,.csv,application/pdf,image/*,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/csv";
+
+/** Max upload size mirrors the server's MAX_DOCUMENT_BYTES (25 MB). */
+const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+
+function formatFileSize(bytes: number | null): string {
+  if (bytes == null) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Read a File into a bare base64 string (no data: prefix). */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        reject(new Error("Unexpected file read result"));
+        return;
+      }
+      const comma = result.indexOf(",");
+      resolve(comma === -1 ? result : result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("File read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
 function DocumentsTab({ episodeId }: { episodeId: number }) {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<PhysioDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [storageConfigured, setStorageConfigured] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [category, setCategory] = useState<PhysioDocumentCategory>("other");
+  const [description, setDescription] = useState("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioDocumentsApi.list(episodeId);
+      setRows(r.documents);
+      setStorageConfigured(r.storageConfigured);
+    } catch (e) {
+      toast({ title: "Could not load documents", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const handleFile = async (file: File) => {
+    if (file.size > MAX_DOCUMENT_BYTES) {
+      toast({
+        title: "File too large",
+        description: `${file.name} is ${formatFileSize(file.size)}; the limit is 25 MB.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    setUploading(true);
+    try {
+      const fileBase64 = await fileToBase64(file);
+      await physioDocumentsApi.upload(episodeId, {
+        fileBase64,
+        fileName: file.name,
+        contentType: file.type || "application/octet-stream",
+        category,
+        description: description.trim() || undefined,
+      });
+      toast({ title: "Document uploaded", description: file.name });
+      setDescription("");
+      await reload();
+    } catch (e) {
+      toast({ title: "Upload failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) void handleFile(file);
+  };
+
+  const handleDelete = async (doc: PhysioDocument) => {
+    if (!window.confirm(`Remove "${doc.fileName}" from this episode?`)) return;
+    setDeletingId(doc.id);
+    try {
+      await physioDocumentsApi.remove(doc.id);
+      toast({ title: "Document removed", description: doc.fileName });
+      setRows((prev) => prev.filter((d) => d.id !== doc.id));
+    } catch (e) {
+      toast({ title: "Delete failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const categoryLabel = (value: PhysioDocumentCategory): string =>
+    PHYSIO_DOCUMENT_CATEGORIES.find((c) => c.value === value)?.label ?? "Other";
+
   return (
     <div className="space-y-3" data-testid="tab-content-physio-documents">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Documents</h2>
-        <Button size="sm" disabled data-testid="button-physio-document-upload">
-          <FileText className="h-4 w-4 mr-1" /> Upload document
-        </Button>
+        <div className="flex items-center gap-2">
+          <Select
+            value={category}
+            onValueChange={(v) => setCategory(v as PhysioDocumentCategory)}
+          >
+            <SelectTrigger className="h-9 w-40" data-testid="select-physio-document-category">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PHYSIO_DOCUMENT_CATEGORIES.map((c) => (
+                <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={DOCUMENT_ACCEPT}
+            className="hidden"
+            onChange={onInputChange}
+            data-testid="input-physio-document-file"
+          />
+          <Button
+            size="sm"
+            disabled={uploading || !storageConfigured}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="button-physio-document-upload"
+          >
+            <Upload className="h-4 w-4 mr-1" /> {uploading ? "Uploading…" : "Upload document"}
+          </Button>
+        </div>
       </div>
-      <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
-        <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
-        <p>No documents attached to episode #{episodeId} yet.</p>
-        <p className="text-xs mt-1">Document upload and attachment will be available in a future update.</p>
+
+      <div>
+        <Input
+          placeholder="Optional description (e.g. Pre-op consent, 12 Jun MRI)"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          disabled={uploading}
+          data-testid="input-physio-document-description"
+        />
       </div>
+
+      {!storageConfigured && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800" data-testid="text-physio-document-storage-warning">
+          Document storage is not configured for this environment. Uploads are disabled.
+        </div>
+      )}
+
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
+          <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
+          <p>No documents attached to episode #{episodeId} yet.</p>
+          <p className="text-xs mt-1">Attach consent forms, imaging reports, or referral letters.</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((doc) => (
+            <div
+              key={doc.id}
+              className="rounded-md border bg-card p-3 text-sm"
+              data-testid={`row-physio-document-${doc.id}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="font-medium truncate" title={doc.fileName}>{doc.fileName}</span>
+                  <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                    {categoryLabel(doc.category)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {doc.url && (
+                    <Button
+                      asChild
+                      size="sm"
+                      variant="ghost"
+                      className="text-xs"
+                      data-testid={`button-physio-document-download-${doc.id}`}
+                    >
+                      <a href={doc.url} target="_blank" rel="noopener noreferrer" download={doc.fileName}>
+                        <Download className="h-4 w-4 mr-1" /> Download
+                      </a>
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs text-destructive hover:text-destructive"
+                    disabled={deletingId === doc.id}
+                    onClick={() => void handleDelete(doc)}
+                    data-testid={`button-physio-document-delete-${doc.id}`}
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" /> {deletingId === doc.id ? "Removing…" : "Remove"}
+                  </Button>
+                </div>
+              </div>
+              {doc.description && (
+                <div className="mt-1 text-xs text-muted-foreground">{doc.description}</div>
+              )}
+              <div className="mt-1 text-xs text-muted-foreground">
+                {formatFileSize(doc.fileSize)} · {new Date(doc.createdAt).toLocaleString()}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

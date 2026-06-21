@@ -24,3 +24,4 @@
 - [Patients test-seed NOT-NULL cols](payments-patients-test-seed.md) — raw-SQL patients insert in api-server integration tests needs mrn/first_name/last_name/date_of_birth/gender/phone or cascading 23502.
 - [Validation run summary under-reports failures](validation-summary-under-reports.md) — runSummary/agent summary can omit real FAIL tests; always grep the log for `^ FAIL ` and `Tests  N failed` before trusting a pass/fail verdict.
 - [bootstrapWebhooks concurrent DDL race](bootstrap-webhooks-concurrent-ddl.md) — runs twice concurrently at boot; new tables must isolate CREATE TABLE + swallow 23505/42P07, then index separately.
+- [Physio episode documents storage](physio-episode-documents.md) — base64→backend→GCS pattern (mirror symptom-photo-storage); runtime DDL bootstrap, branch-scope via parent episode, signed GET URLs re-minted per list.

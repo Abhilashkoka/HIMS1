@@ -1876,3 +1876,74 @@ export const physioNotificationsApi = {
     return res.json() as Promise<{ mutedTypes: string[] }>;
   },
 };
+
+/* ───────────────────────── Episode documents ───────────────────────── */
+
+export type PhysioDocumentCategory =
+  | "consent"
+  | "imaging"
+  | "referral"
+  | "report"
+  | "other";
+
+export const PHYSIO_DOCUMENT_CATEGORIES: {
+  value: PhysioDocumentCategory;
+  label: string;
+}[] = [
+  { value: "consent", label: "Consent form" },
+  { value: "imaging", label: "Imaging report" },
+  { value: "referral", label: "Referral letter" },
+  { value: "report", label: "Clinical report" },
+  { value: "other", label: "Other" },
+];
+
+export interface PhysioDocument {
+  id: number;
+  episodeId: number;
+  patientId: number | null;
+  category: PhysioDocumentCategory;
+  fileName: string;
+  contentType: string | null;
+  fileSize: number | null;
+  description: string | null;
+  uploadedBy: number | null;
+  createdAt: string;
+  /** Short-lived signed GET URL; null when storage is unconfigured. */
+  url: string | null;
+}
+
+export interface UploadPhysioDocumentArgs {
+  /** Base64 (may include a `data:<mime>;base64,` prefix; the server strips it). */
+  fileBase64: string;
+  fileName: string;
+  contentType: string;
+  category?: PhysioDocumentCategory;
+  description?: string;
+}
+
+export const physioDocumentsApi = {
+  async list(episodeId: number): Promise<{
+    documents: PhysioDocument[];
+    storageConfigured: boolean;
+  }> {
+    const res = await authFetch(`/api/physio/episodes/${episodeId}/documents`);
+    return jsonOrThrow(res);
+  },
+  async upload(
+    episodeId: number,
+    args: UploadPhysioDocumentArgs,
+  ): Promise<PhysioDocument> {
+    const res = await authFetch(`/api/physio/episodes/${episodeId}/documents`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(args),
+    });
+    return jsonOrThrow(res);
+  },
+  async remove(documentId: number): Promise<{ ok: boolean; id: number }> {
+    const res = await authFetch(`/api/physio/documents/${documentId}`, {
+      method: "DELETE",
+    });
+    return jsonOrThrow(res);
+  },
+};
