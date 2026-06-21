@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -6,6 +7,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  type BodyRegion,
+  regionForJoint,
+  BODY_REGION_LABELS,
+} from "./bodyRegions";
 
 export interface RomEntry {
   joint: string;
@@ -20,6 +26,10 @@ export interface RomMeasurementTableProps {
   value: RomEntry[];
   onChange: (entries: RomEntry[]) => void;
   readOnly?: boolean;
+  // When provided and non-empty, only joints mapping to these regions are
+  // shown by default, with a "Show all joints" toggle to reveal the rest.
+  // Null/empty keeps the original behaviour of showing every joint.
+  relevantRegions?: BodyRegion[] | null;
 }
 
 const DEFAULT_JOINTS: { joint: string; plane: string; normal: number }[] = [
@@ -74,7 +84,14 @@ export function getDefaultRomEntries(): RomEntry[] {
   }));
 }
 
-export function RomMeasurementTable({ value, onChange, readOnly }: RomMeasurementTableProps) {
+export function RomMeasurementTable({
+  value,
+  onChange,
+  readOnly,
+  relevantRegions,
+}: RomMeasurementTableProps) {
+  const [showAll, setShowAll] = useState(false);
+
   const update = (idx: number, patch: Partial<RomEntry>) => {
     const next = [...value];
     next[idx] = { ...next[idx], ...patch };
@@ -93,10 +110,65 @@ export function RomMeasurementTable({ value, onChange, readOnly }: RomMeasuremen
     return match?.normal ?? null;
   };
 
+  const hasFilter = !!relevantRegions && relevantRegions.length > 0;
+  const regionSet = new Set(relevantRegions ?? []);
+
+  // Keep original indices so edits patch the right entry, and so a row that
+  // already has data is never hidden (the clinician must always see what they
+  // recorded). Rows are { row, idx }.
+  const indexed = value.map((row, idx) => ({ row, idx }));
+  const matchesFilter = (row: RomEntry) => {
+    const region = regionForJoint(row.joint);
+    return region !== null && regionSet.has(region);
+  };
+  const hasData = (row: RomEntry) =>
+    row.activeRom !== null ||
+    row.passiveRom !== null ||
+    (row.endFeel !== "" && row.endFeel !== "none") ||
+    row.painOnMovement;
+  const filtered = hasFilter
+    ? indexed.filter(({ row }) => matchesFilter(row) || hasData(row))
+    : indexed;
+  // If the filter would hide everything (e.g. relevant regions map to no ROM
+  // joint), fall back to showing all so the table is never empty.
+  const showFiltered = hasFilter && !showAll && filtered.length > 0;
+  const rows = showFiltered ? filtered : indexed;
+  const hiddenCount = indexed.length - filtered.length;
+
   let lastJoint = "";
 
   return (
     <div className="overflow-x-auto" data-testid="rom-measurement-table">
+      {hasFilter && (
+        <div
+          className="flex items-center justify-between gap-2 pb-2 text-xs flex-wrap"
+          data-testid="rom-region-filter"
+        >
+          <span className="text-muted-foreground">
+            {showFiltered ? (
+              <>
+                Showing{" "}
+                {relevantRegions!
+                  .map((r) => BODY_REGION_LABELS[r])
+                  .join(", ")}{" "}
+                — {hiddenCount} other joint{hiddenCount !== 1 ? "s" : ""} hidden
+              </>
+            ) : (
+              <>Showing all joints</>
+            )}
+          </span>
+          {(showFiltered || (showAll && filtered.length > 0)) && (
+            <button
+              type="button"
+              onClick={() => setShowAll((s) => !s)}
+              className="font-medium text-primary hover:underline"
+              data-testid="rom-toggle-show-all"
+            >
+              {showFiltered ? "Show all joints" : "Show relevant only"}
+            </button>
+          )}
+        </div>
+      )}
       <table className="w-full text-xs border-collapse">
         <thead>
           <tr className="border-b bg-muted/50">
@@ -110,7 +182,7 @@ export function RomMeasurementTable({ value, onChange, readOnly }: RomMeasuremen
           </tr>
         </thead>
         <tbody>
-          {value.map((row, idx) => {
+          {rows.map(({ row, idx }) => {
             const showJoint = row.joint !== lastJoint;
             lastJoint = row.joint;
             const norm = normalFor(row.joint, row.plane);

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Select,
   SelectContent,
@@ -5,6 +6,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  type BodyRegion,
+  regionsForMuscleGroup,
+  BODY_REGION_LABELS,
+} from "./bodyRegions";
 
 export interface StrengthEntry {
   muscleGroup: string;
@@ -17,6 +23,10 @@ export interface StrengthTestGridProps {
   value: StrengthEntry[];
   onChange: (entries: StrengthEntry[]) => void;
   readOnly?: boolean;
+  // When provided and non-empty, only muscle groups mapping to these regions
+  // are shown by default, with a "Show all muscles" toggle. Null/empty keeps
+  // the original behaviour of showing every muscle group.
+  relevantRegions?: BodyRegion[] | null;
 }
 
 const OXFORD_GRADES: { value: string; label: string }[] = [
@@ -65,17 +75,71 @@ export function getDefaultStrengthEntries(): StrengthEntry[] {
   }));
 }
 
-export function StrengthTestGrid({ value, onChange, readOnly }: StrengthTestGridProps) {
+export function StrengthTestGrid({
+  value,
+  onChange,
+  readOnly,
+  relevantRegions,
+}: StrengthTestGridProps) {
+  const [showAll, setShowAll] = useState(false);
+
   const update = (idx: number, patch: Partial<StrengthEntry>) => {
     const next = [...value];
     next[idx] = { ...next[idx], ...patch };
     onChange(next);
   };
 
+  const hasFilter = !!relevantRegions && relevantRegions.length > 0;
+  const regionSet = new Set(relevantRegions ?? []);
+
+  // Preserve original indices so edits patch the right entry, and never hide a
+  // muscle group that already has a grade recorded.
+  const indexed = value.map((row, idx) => ({ row, idx }));
+  const matchesFilter = (row: StrengthEntry) =>
+    regionsForMuscleGroup(row.muscleGroup).some((r) => regionSet.has(r));
+  const filtered = hasFilter
+    ? indexed.filter(({ row }) => matchesFilter(row) || row.grade !== null || row.painOnTesting)
+    : indexed;
+  // If the filter would hide everything (e.g. relevant regions map to no
+  // muscle group), fall back to showing all so the grid is never empty.
+  const showFiltered = hasFilter && !showAll && filtered.length > 0;
+  const rows = showFiltered ? filtered : indexed;
+  const hiddenCount = indexed.length - filtered.length;
+
   let lastGroup = "";
 
   return (
     <div className="overflow-x-auto" data-testid="strength-test-grid">
+      {hasFilter && (
+        <div
+          className="flex items-center justify-between gap-2 pb-2 text-xs flex-wrap"
+          data-testid="strength-region-filter"
+        >
+          <span className="text-muted-foreground">
+            {showFiltered ? (
+              <>
+                Showing{" "}
+                {relevantRegions!
+                  .map((r) => BODY_REGION_LABELS[r])
+                  .join(", ")}{" "}
+                — {hiddenCount} other muscle{hiddenCount !== 1 ? "s" : ""} hidden
+              </>
+            ) : (
+              <>Showing all muscles</>
+            )}
+          </span>
+          {(showFiltered || (showAll && filtered.length > 0)) && (
+            <button
+              type="button"
+              onClick={() => setShowAll((s) => !s)}
+              className="font-medium text-primary hover:underline"
+              data-testid="strength-toggle-show-all"
+            >
+              {showFiltered ? "Show all muscles" : "Show relevant only"}
+            </button>
+          )}
+        </div>
+      )}
       <table className="w-full text-xs border-collapse">
         <thead>
           <tr className="border-b bg-muted/50">
@@ -86,7 +150,7 @@ export function StrengthTestGrid({ value, onChange, readOnly }: StrengthTestGrid
           </tr>
         </thead>
         <tbody>
-          {value.map((row, idx) => {
+          {rows.map(({ row, idx }) => {
             const showGroup = row.muscleGroup !== lastGroup;
             lastGroup = row.muscleGroup;
             const isWeak = row.grade !== null && row.grade < 3;

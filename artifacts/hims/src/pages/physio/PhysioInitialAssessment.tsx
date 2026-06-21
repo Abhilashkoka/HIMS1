@@ -35,8 +35,14 @@ import { AiInsightCard } from "./components/AiInsightCard";
 import { BodyChartCanvas, type PainMarker } from "./components/BodyChartCanvas";
 import { RomMeasurementTable, getDefaultRomEntries, type RomEntry } from "./components/RomMeasurementTable";
 import { StrengthTestGrid, getDefaultStrengthEntries, type StrengthEntry } from "./components/StrengthTestGrid";
-import { SpecialTestsPanel, getDefaultSpecialTests, type SpecialTestEntry } from "./components/SpecialTestsPanel";
+import { SpecialTestsPanel, getDefaultSpecialTests, type SpecialTestEntry, TESTS_BY_REGION } from "./components/SpecialTestsPanel";
 import { OutcomeScoreForm, type OutcomeScoreEntry } from "./components/OutcomeScoreForm";
+import {
+  type BodyRegion,
+  deriveRelevantRegions,
+  BODY_REGION_LABELS,
+  SPECIAL_TEST_REGION_TO_BODY,
+} from "./components/bodyRegions";
 
 const RED_FLAGS = [
   "Cauda equina syndrome signs",
@@ -181,6 +187,7 @@ export default function PhysioInitialAssessment() {
 
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestedTests, setAiSuggestedTests] = useState<string[]>([]);
+  const [aiSuggestedRegions, setAiSuggestedRegions] = useState<BodyRegion[]>([]);
   const [aiDiagnosisSuggestions, setAiDiagnosisSuggestions] = useState<string[]>([]);
   const [aiDiagnosisLabels, setAiDiagnosisLabels] = useState<Record<string, string>>({});
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
@@ -225,6 +232,19 @@ export default function PhysioInitialAssessment() {
     }
     return unionEnabledInstruments(outcomeConfig);
   }, [outcomeConfig, outcomeSpecialty]);
+
+  // Regions worth assessing, derived from the chief complaint + body-chart
+  // pain markers, augmented by any regions the AI recommended. Drives the
+  // default filtering of the ROM table and strength grid.
+  const relevantRegions = useMemo<BodyRegion[]>(
+    () =>
+      deriveRelevantRegions({
+        chiefComplaint: form.chiefComplaint,
+        markers: bodyChartData,
+        extra: aiSuggestedRegions,
+      }),
+    [form.chiefComplaint, bodyChartData, aiSuggestedRegions],
+  );
 
   const toggleSection = useCallback((key: SectionKey) => {
     setOpenSections((prev) => {
@@ -459,7 +479,21 @@ export default function PhysioInitialAssessment() {
         diagnosis_text: form.physioDiagnosis || form.chiefComplaint,
         onset_type: form.onsetType || undefined,
       });
-      setAiSuggestedTests(result.data.special_tests ?? []);
+      const suggestedTests = result.data.special_tests ?? [];
+      setAiSuggestedTests(suggestedTests);
+      // Translate the AI's recommended special tests into body regions so the
+      // ROM / strength filters surface exactly what the AI thinks needs work.
+      const regionSet = new Set<BodyRegion>();
+      for (const testName of suggestedTests) {
+        for (const [specialRegion, tests] of Object.entries(TESTS_BY_REGION)) {
+          if (tests.includes(testName)) {
+            for (const r of SPECIAL_TEST_REGION_TO_BODY[specialRegion] ?? []) {
+              regionSet.add(r);
+            }
+          }
+        }
+      }
+      setAiSuggestedRegions(Array.from(regionSet));
       const icd = result.data.icd10_suggestion;
       if (icd) {
         setAiDiagnosisSuggestions([icd.code]);
@@ -864,7 +898,12 @@ export default function PhysioInitialAssessment() {
             ) : undefined
           }
         >
-          <RomMeasurementTable value={romEntries} onChange={setRomEntries} readOnly={isReadOnly} />
+          <RomMeasurementTable
+            value={romEntries}
+            onChange={setRomEntries}
+            readOnly={isReadOnly}
+            relevantRegions={relevantRegions}
+          />
         </Section>
 
         {/* Strength */}
@@ -881,7 +920,12 @@ export default function PhysioInitialAssessment() {
             ) : undefined
           }
         >
-          <StrengthTestGrid value={strengthEntries} onChange={setStrengthEntries} readOnly={isReadOnly} />
+          <StrengthTestGrid
+            value={strengthEntries}
+            onChange={setStrengthEntries}
+            readOnly={isReadOnly}
+            relevantRegions={relevantRegions}
+          />
         </Section>
 
         {/* Special tests */}
@@ -1053,6 +1097,18 @@ export default function PhysioInitialAssessment() {
               latencyMs={aiMeta.latencyMs}
               content={
                 <div className="space-y-3">
+                  {aiSuggestedRegions.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium mb-1">Regions to assess (filters ROM &amp; strength):</p>
+                      <div className="flex flex-wrap gap-1">
+                        {aiSuggestedRegions.map((r) => (
+                          <span key={r} className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                            {BODY_REGION_LABELS[r]}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {aiSuggestedTests.length > 0 && (
                     <div>
                       <p className="text-xs font-medium mb-1">Suggested special tests:</p>

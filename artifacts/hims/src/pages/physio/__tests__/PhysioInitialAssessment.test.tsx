@@ -51,6 +51,9 @@ vi.mock("../components/StrengthTestGrid", () => ({
 vi.mock("../components/SpecialTestsPanel", () => ({
   SpecialTestsPanel: () => <div data-testid="stub-special-tests" />,
   getDefaultSpecialTests: () => [],
+  TESTS_BY_REGION: {
+    Shoulder: ["Hawkins-Kennedy", "Empty can (Jobe's)"],
+  },
 }));
 vi.mock("../components/OutcomeScoreForm", () => ({
   OutcomeScoreForm: () => <div data-testid="stub-outcome-form" />,

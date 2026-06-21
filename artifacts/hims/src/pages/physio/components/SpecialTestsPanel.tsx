@@ -25,7 +25,7 @@ export interface SpecialTestsPanelProps {
   highlightedTests?: string[];
 }
 
-const TESTS_BY_REGION: Record<string, string[]> = {
+export const TESTS_BY_REGION: Record<string, string[]> = {
   Shoulder: [
     "Neer's impingement",
     "Hawkins-Kennedy",
