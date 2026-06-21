@@ -32,49 +32,24 @@ import type {
   AiTranslate,
 } from "./aiTypes";
 
-export const MCID_THRESHOLDS: Record<string, number> = {
-  NPRS: 2,
-  KOOS: 10,
-  OKS: 5,
-  DASH: 10.2,
-  NDI: 10,
-  ODI: 10,
-  LEFS: 9,
-  TUG: 2.5,
-  BBS: 4,
-  HOOS: 10,
-  WOMAC: 9.1,
-  Barthel: 2,
-  MAS: 1,
-  PSFS: 2,
-};
+import {
+  SCORE_MCIDS,
+  SCORE_IMPROVE_DIRECTION,
+  type ScoreImproveDirection,
+} from "@workspace/shared";
 
 /**
- * Per-instrument direction of improvement. `decrease` means a *lower*
- * raw score is better (e.g. pain on NPRS, disability on ODI). `increase`
- * means a *higher* raw score is better (functional scales like LEFS,
- * KOOS-overall, OKS, BBS). Treating both directions uniformly with
- * `Math.abs(delta) >= MCID` would flag clinical *deterioration* as a
- * positive MCID hit — a serious safety bug. Default for unknowns is
- * `decrease` (most ICF measures are deficit-anchored).
+ * MCID thresholds + improvement directions are owned by the shared
+ * `physio-mcid` table so this rule-engine, the outcomes route that
+ * stamps `mcid_achieved`, and the frontend trend-signal chip can never
+ * drift apart. Re-exported under the historical names this module
+ * already exposes.
  */
-type ImprovementDirection = "decrease" | "increase";
-export const IMPROVE_DIRECTION: Record<string, ImprovementDirection> = {
-  NPRS: "decrease",
-  ODI: "decrease",
-  NDI: "decrease",
-  DASH: "decrease",
-  TUG: "decrease",
-  WOMAC: "decrease",
-  MAS: "decrease",
-  KOOS: "increase",
-  OKS: "increase",
-  LEFS: "increase",
-  BBS: "increase",
-  HOOS: "increase",
-  Barthel: "increase",
-  PSFS: "increase",
-};
+export const MCID_THRESHOLDS: Record<string, number> = SCORE_MCIDS;
+
+type ImprovementDirection = ScoreImproveDirection;
+export const IMPROVE_DIRECTION: Record<string, ImprovementDirection> =
+  SCORE_IMPROVE_DIRECTION;
 
 const FALLBACK_MARK = "rule_engine_inproc";
 

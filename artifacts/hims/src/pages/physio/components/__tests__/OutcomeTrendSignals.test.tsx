@@ -10,7 +10,9 @@ import { render, screen, cleanup } from "@testing-library/react";
 import {
   OutcomeTrendSignals,
   computeOutcomeTrendSignals,
+  SCORE_MCIDS,
 } from "../OutcomeTrendSignals";
+import { computeMcidAchieved } from "@workspace/shared";
 import type { PhysioOutcomeScore } from "@/lib/physio-api";
 
 function score(
@@ -390,6 +392,80 @@ describe("computeOutcomeTrendSignals", () => {
         message: "ODI is 12 worse than baseline (MCID 10)",
       });
     });
+  });
+});
+
+// Task #1161 — the chip's "meaningful change" threshold and the
+// backend-stamped `mcidAchieved` flag must read the *same* per-
+// instrument MCID, so they can never contradict each other on a
+// borderline reading. Both pull from the shared `SCORE_MCIDS` table.
+describe("MCID agreement between the trend chip and mcidAchieved", () => {
+  it("uses the same shared MCID table the backend flag is derived from", () => {
+    // The chip re-exports the shared table; computeMcidAchieved (the
+    // backend producer of the column) reads it too. Spot-check a value.
+    expect(SCORE_MCIDS.NPRS).toBe(2);
+  });
+
+  it("agrees on a borderline NPRS reading (lower-better)", () => {
+    const mcid = SCORE_MCIDS.NPRS!;
+    expect(mcid).toBe(2);
+
+    // Exactly at the threshold: an improvement of `mcid` clears the
+    // flag, and the mirror-image worsening lights up the chip.
+    expect(computeMcidAchieved("NPRS", 6, 6 - mcid)).toBe(true);
+    const worsened = computeOutcomeTrendSignals([
+      score({ id: 1, scoreDate: "2026-04-01", scoreName: "NPRS", rawScore: "4" }),
+      score({
+        id: 2,
+        scoreDate: "2026-04-15",
+        scoreName: "NPRS",
+        rawScore: String(4 + mcid),
+      }),
+    ]);
+    expect(worsened).toHaveLength(1);
+    expect(worsened[0].kind).toBe("regressed");
+
+    // Just under the threshold: neither surface fires.
+    expect(computeMcidAchieved("NPRS", 6, 6 - (mcid - 0.1))).toBe(false);
+    const subThreshold = computeOutcomeTrendSignals([
+      score({ id: 1, scoreDate: "2026-04-01", scoreName: "NPRS", rawScore: "4" }),
+      score({
+        id: 2,
+        scoreDate: "2026-04-15",
+        scoreName: "NPRS",
+        rawScore: String(4 + (mcid - 0.1)),
+      }),
+    ]);
+    expect(subThreshold).toEqual([]);
+  });
+
+  it("agrees on a borderline KOOS reading (higher-better)", () => {
+    const mcid = SCORE_MCIDS.KOOS!;
+    expect(mcid).toBe(10);
+
+    // Improvement of exactly `mcid` clears the flag; a drop of the
+    // same magnitude trips the regression chip.
+    expect(computeMcidAchieved("KOOS", 50, 50 + mcid)).toBe(true);
+    const worsened = computeOutcomeTrendSignals([
+      score({
+        id: 1,
+        scoreDate: "2026-04-01",
+        scoreName: "KOOS",
+        rawScore: "60",
+        maxScore: "100",
+      }),
+      score({
+        id: 2,
+        scoreDate: "2026-04-15",
+        scoreName: "KOOS",
+        rawScore: String(60 - mcid),
+        maxScore: "100",
+      }),
+    ]);
+    expect(worsened).toHaveLength(1);
+    expect(worsened[0].kind).toBe("regressed");
+
+    expect(computeMcidAchieved("KOOS", 50, 50 + (mcid - 0.1))).toBe(false);
   });
 });
 

@@ -28,7 +28,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
-import { MCID_THRESHOLDS, IMPROVE_DIRECTION } from "../../services/physio/aiFallback";
+import { computeMcidAchieved } from "@workspace/shared";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -41,9 +41,6 @@ const MEASUREMENT_POINTS = [
   "baseline", "week_2", "week_4", "mid_treatment", "discharge",
   "follow_up_3m", "follow_up_6m",
 ] as const;
-
-/** Re-exported from aiFallback.ts for convenience in this module. */
-const MCID = MCID_THRESHOLDS;
 
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
@@ -151,13 +148,11 @@ router.post(
           const base = Number(baseline.rawScore);
           if (Number.isFinite(base)) {
             changeFromBaseline = parsed.data.rawScore - base;
-            const mcid = MCID[parsed.data.scoreName];
-            if (mcid != null) {
-              const dir = IMPROVE_DIRECTION[parsed.data.scoreName] ?? "decrease";
-              mcidAchieved = dir === "decrease"
-                ? changeFromBaseline <= -mcid
-                : changeFromBaseline >= mcid;
-            }
+            mcidAchieved = computeMcidAchieved(
+              parsed.data.scoreName,
+              base,
+              parsed.data.rawScore,
+            );
           }
         }
       }

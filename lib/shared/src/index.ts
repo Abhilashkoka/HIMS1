@@ -28,3 +28,9 @@ export type {
 export { MODULE_PATH_MAP, findModuleForPath } from "./module-paths";
 export type { ModulePathEntry } from "./module-paths";
 export { BILL_PURPOSE_LABELS, formatBillPurpose } from "./bill-purpose";
+export {
+  SCORE_MCIDS,
+  SCORE_IMPROVE_DIRECTION,
+  computeMcidAchieved,
+} from "./physio-mcid";
+export type { ScoreImproveDirection } from "./physio-mcid";

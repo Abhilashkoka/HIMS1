@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { TrendingDown, Minus, AlertTriangle } from "lucide-react";
+import { SCORE_MCIDS as SHARED_SCORE_MCIDS } from "@workspace/shared";
 import type { PhysioOutcomeScore, OutcomeScoreName } from "@/lib/physio-api";
 
 export type ScoreDirection = "lower_better" | "higher_better";
@@ -60,33 +61,14 @@ interface NumericReading {
  * treat as clinically significant change, so we prefer them over
  * the generic 5% heuristic when available.
  *
- * Citations:
- *  - NPRS: 2 points — Farrar et al. (2001), Pain 94(2):149–158.
- *  - ODI: 10 points — Ostelo et al. (2008), Spine 33(1):90–94.
- *  - NDI: 7 points — Cleland et al. (2008), Spine 33(22):2459–2463.
- *  - KOOS: 10 points (within published 8–10 range) —
- *    Roos & Lohmander (2003), Health Qual Life Outcomes 1:64.
- *  - HOOS: 10 points — Nilsdotter et al. (2003), BMC Musculoskelet
- *    Disord 4:10 (mirrors KOOS subscale change).
- *  - OKS: 5 points — Beard et al. (2015), J Bone Joint Surg Br
- *    97-B(11):1538–1544.
- *  - DASH: 10 points — Beaton et al. (2001), J Hand Ther 14(2):128–146.
- *  - LEFS: 9 points — Binkley et al. (1999), Phys Ther 79(4):371–383.
- *  - BBS: 4 points — Donoghue & Stokes (2009), J Rehabil Med 41(5):343–346.
- *  - PSFS: 2 points — Stratford (1995), Physiother Can 47(4):258–263.
+ * The table itself lives in `@workspace/shared` (`physio-mcid`) so the
+ * trend-signal chip here and the backend that stamps `mcid_achieved`
+ * on each outcome row read identical thresholds and can never drift.
+ * Re-exported here (narrowed to `OutcomeScoreName`) for the existing
+ * consumers and tests in this module.
  */
-export const SCORE_MCIDS: Partial<Record<OutcomeScoreName, number>> = {
-  NPRS: 2,
-  ODI: 10,
-  NDI: 7,
-  KOOS: 10,
-  HOOS: 10,
-  OKS: 5,
-  DASH: 10,
-  LEFS: 9,
-  BBS: 4,
-  PSFS: 2,
-};
+export const SCORE_MCIDS: Partial<Record<OutcomeScoreName, number>> =
+  SHARED_SCORE_MCIDS as Partial<Record<OutcomeScoreName, number>>;
 
 /**
  * Minimum change we treat as clinically meaningful.
