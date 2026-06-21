@@ -12506,6 +12506,50 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to re-enable", description: e.message, variant: "destructive" }),
   });
 
+  // Task #1048 — wrap the one-click Re-enable in the same
+  // UndoCountdownAction recovery window the Delete flow already uses,
+  // so a fat-fingered re-enable can be reversed before it hits the
+  // server. Unlike Delete (which fires the DELETE immediately and
+  // replays a server-issued undo token to restore), re-enable has no
+  // restore token — so here we DEFER the PATCH instead: the mutation
+  // only fires when the countdown's auto-dismiss expires
+  // (`onDismiss`), and clicking "Undo" simply flips the `undone` flag
+  // and tears down the toast so the PATCH never leaves the browser.
+  // No optimistic local flip happens during the window, so a peer
+  // admin's SSE 'updated' frame can't arrive until the deferred PATCH
+  // actually commits — the row stays visibly disabled until then.
+  const handleReactivateWithUndo = (s: Subscription) => {
+    let undone = false;
+    const t = toast({
+      title: "Re-enabling subscription",
+      description:
+        "Delivery resumes when the countdown ends. Undo cancels it before it reaches the server.",
+      action: (
+        <UndoCountdownAction
+          seconds={UNDO_COUNTDOWN_SECONDS}
+          dismissMs={UNDO_TOAST_DISMISS_MS}
+          altText={`Undo re-enabling the subscription ${s.url ?? ""}`}
+          onUndo={() => {
+            undone = true;
+            t.dismiss();
+          }}
+          onDismiss={() => {
+            t.dismiss();
+            // Commit the deferred PATCH only if the admin didn't undo
+            // (or manually dismiss) the toast during the window.
+            if (!undone) reactivate.mutate(s.id);
+          }}
+          testId={`button-undo-reactivate-webhook-${s.id}`}
+        />
+      ),
+    });
+    // Defensive: some lighter-weight test stubs return undefined from
+    // `toast`. Without a real handle there's no countdown lifecycle to
+    // drive the deferred PATCH, so fall back to firing it immediately
+    // rather than silently dropping the re-enable.
+    if (!t) reactivate.mutate(s.id);
+  };
+
   // Task #475 — hard-delete a soft-deleted (active=false) subscription.
   // Companion to `remove` above (which only flips active=false).
   // Server refuses to purge an active row, so the per-row affordance is
@@ -22066,7 +22110,7 @@ export default function WebhookSubscriptions() {
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={() => reactivate.mutate(s.id)}
+                                  onClick={() => handleReactivateWithUndo(s)}
                                   disabled={
                                     reactivate.isPending
                                     && reactivate.variables === s.id

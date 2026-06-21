@@ -2335,6 +2335,11 @@ describe("WebhookSubscriptions retention staleness", () => {
     const callsBefore = authFetchMock.mock.calls.length;
 
     // Enter activates the focused button (keyboard-only operability).
+    // Task #1048 note: re-enable now defers its PATCH behind an undo
+    // countdown in production, but the default no-op toast spy returns
+    // undefined here, which trips handleReactivateWithUndo's
+    // immediate-fire fallback — so the keyboard activation still
+    // surfaces the PATCH synchronously for this accessibility check.
     await user.keyboard("{Enter}");
 
     await waitFor(() => {
@@ -2349,6 +2354,129 @@ describe("WebhookSubscriptions retention staleness", () => {
       const body = JSON.parse((matched![1]?.body as string) ?? "{}");
       expect(body).toEqual({ active: true });
     });
+  });
+
+  // Task #1048 — Re-enable defers its PATCH behind the shared
+  // UndoCountdownAction recovery window. These two tests drive the
+  // action element's onDismiss / onUndo closures directly (rather than
+  // burning the real ~12s countdown) to prove the deferred commit and
+  // the cancel-before-server paths.
+  const patchReactivateCalls = (
+    mock: ReturnType<typeof vi.fn>,
+    fromIndex: number,
+  ) =>
+    mock.mock.calls.slice(fromIndex).filter(([u, init]) => {
+      const url = typeof u === "string" ? u : (u as URL).toString();
+      return (
+        url.endsWith("/public-api/webhooks/202") &&
+        (init?.method ?? "GET").toUpperCase() === "PATCH"
+      );
+    });
+
+  const renderDisabledRowAndGetUndoAction = async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    subsListResponse = {
+      rows: [
+        {
+          id: 202,
+          url: "https://hooks.example.com/disabled",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: false,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+      ],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    // The deferral relies on `const t = toast({...})` returning a real
+    // handle so `t.dismiss()` exists; the default no-op spy returns
+    // undefined, which would trip the immediate-fire fallback.
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    renderPage();
+    const reactivateBtn = await screen.findByTestId(
+      "button-reactivate-webhook-202",
+    );
+
+    const authFetchMock = vi.mocked(
+      (await import("@/lib/authFetch")).authFetch,
+    );
+    const callsBefore = authFetchMock.mock.calls.length;
+
+    fireEvent.click(reactivateBtn);
+
+    // The click must NOT have fired the PATCH yet — it's deferred.
+    expect(patchReactivateCalls(authFetchMock, callsBefore)).toHaveLength(0);
+
+    const toastCall = toastSpy.mock.calls.find(
+      ([arg]: [{ title?: string } | undefined]) =>
+        arg?.title === "Re-enabling subscription",
+    );
+    expect(toastCall).toBeDefined();
+    const action = (toastCall![0] as { action?: ReactElement })
+      .action as ReactElement<{ onUndo: () => void; onDismiss: () => void }>;
+    expect(action).toBeTruthy();
+    return { action, authFetchMock, callsBefore };
+  };
+
+  it("Task #1048: defers the re-enable PATCH until the countdown expires (onDismiss)", async () => {
+    const { action, authFetchMock, callsBefore } =
+      await renderDisabledRowAndGetUndoAction();
+    try {
+      // Simulate the countdown auto-dismiss firing.
+      await act(async () => {
+        action.props.onDismiss();
+      });
+
+      await waitFor(() => {
+        const calls = patchReactivateCalls(authFetchMock, callsBefore);
+        expect(calls).toHaveLength(1);
+        const body = JSON.parse((calls[0]![1]?.body as string) ?? "{}");
+        expect(body).toEqual({ active: true });
+      });
+    } finally {
+      toastSpy.mockReset();
+    }
+  });
+
+  it("Task #1048: clicking Undo cancels the re-enable before it hits the server", async () => {
+    const { action, authFetchMock, callsBefore } =
+      await renderDisabledRowAndGetUndoAction();
+    try {
+      // Admin clicks Undo within the window.
+      await act(async () => {
+        action.props.onUndo();
+      });
+      // Even if the dismiss timer subsequently fires, the `undone`
+      // guard must keep the PATCH from ever leaving the browser.
+      await act(async () => {
+        action.props.onDismiss();
+      });
+
+      // Give any (unwanted) async mutation a chance to fire.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(patchReactivateCalls(authFetchMock, callsBefore)).toHaveLength(0);
+    } finally {
+      toastSpy.mockReset();
+    }
   });
 
   it("Task #414: surfaces a 'filter is hiding rows' banner with a one-click Show all on the Recent deliveries log when a localStorage-rehydrated filter empties the table", async () => {

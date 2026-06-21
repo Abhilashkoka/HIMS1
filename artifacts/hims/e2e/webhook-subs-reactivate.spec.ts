@@ -148,12 +148,20 @@ test("admin can re-enable a disabled subscription; peer admin sees the realtime 
     const reactivateBtn = pageA.getByTestId(`button-reactivate-webhook-${subId}`);
     await expect(reactivateBtn).toBeVisible();
 
+    // Task #1048 — Re-enable now DEFERS the PATCH behind an
+    // UndoCountdownAction recovery window (UNDO_TOAST_DISMISS_MS ≈ 12s):
+    // the request only leaves the browser once the countdown's
+    // auto-dismiss fires. Allow well past that window so the wait
+    // covers the full deferral plus CI jitter. The in-progress
+    // "Re-enabling subscription" toast appears immediately on click;
+    // the matching "Subscription re-enabled" success toast (asserted
+    // below) only follows once the deferred PATCH commits.
     const patchResp = pageA.waitForResponse(
       (r) =>
         r.url().endsWith(`/public-api/webhooks/${subId}`)
         && r.request().method() === "PATCH"
         && r.status() < 400,
-      { timeout: 15_000 },
+      { timeout: 25_000 },
     );
     await reactivateBtn.click();
     await patchResp;
