@@ -30,3 +30,4 @@
 - [Physio integration tests branch gate](physio-integration-test-branch-gate.md) — all physio IPD tests 403 BRANCH_PHYSIO_DISABLED when dev DB has non-empty physio_enabled_branches excluding the test branch; clear to '[]' to verify, then restore.
 - [Playwright e2e local run pitfalls](playwright-poll-pgrep-self-match.md) — `pgrep -f "playwright test"` self-matches the polling shell (false "still running"); `list` reporter block-buffers to pipes. Pre-start vite preview, run foreground with `timeout`.
 - [Physio discharge letter sends](physio-discharge-letter-sends.md) — email audit trail: one row per send (jsonb recipients[role,name,email]), failures recorded, shown as history strip; GET letter-sends, view RBAC + branch scope.
+- [Physio routes behind addon feature guard](physio-hep-send-feature-guard.md) — every /physio/* route 403s PHYSIO_MODULE_DISABLED unless tests seed org module enablement; default OFF, admins not exempt.

@@ -67,10 +67,18 @@ async function seedFixtures(): Promise<void> {
       phone = EXCLUDED.phone,
       first_name = EXCLUDED.first_name;
   `);
-  // The /physio/hep/:id/send route doesn't gate on physio_module_enabled
-  // (it only requires auth + RBAC + episode visibility), so we don't need
-  // to seed org_settings — and the org_settings/org_id mismatch in the
-  // existing test environment makes that insert unsafe anyway.
+  // The /physio/* routers sit behind `physioFeatureGuard`, which 403s
+  // with PHYSIO_MODULE_DISABLED unless the org has the addon turned on.
+  // Upsert by org_id (the per-tenant key normalised in Task #1148) so the
+  // gate lets the send route through. The JWT carries a null branchId, so
+  // an empty physio_enabled_branches list passes the branch sub-check.
+  await db.execute(sql`
+    INSERT INTO org_settings (org_id, physio_module_enabled, physio_enabled_branches)
+    VALUES (${ORG_ID}, true, '[]'::jsonb)
+    ON CONFLICT (org_id) DO UPDATE
+      SET physio_module_enabled  = EXCLUDED.physio_module_enabled,
+          physio_enabled_branches = EXCLUDED.physio_enabled_branches
+  `);
 }
 
 async function setPatientConsents(opts: { whatsapp: boolean; sms: boolean }): Promise<void> {
@@ -79,6 +87,12 @@ async function setPatientConsents(opts: { whatsapp: boolean; sms: boolean }): Pr
        SET whatsapp_consent = ${opts.whatsapp},
            sms_consent      = ${opts.sms}
      WHERE id = ${PATIENT_ID}
+  `);
+}
+
+async function setPatientPhone(phone: string | null): Promise<void> {
+  await db.execute(sql`
+    UPDATE patients SET phone = ${phone} WHERE id = ${PATIENT_ID}
   `);
 }
 
@@ -261,6 +275,74 @@ describe("Task #1077 — physio HEP send dispatches patient link", () => {
     expect(rows.map((r) => r.channel)).toEqual(["whatsapp", "sms"]);
     expect(rows[0]!.delivered).toBe(false); // skipped audit row
     expect(rows[1]!.delivered).toBe(true);
+  });
+
+  it("skips both channels and audits 'invalid_phone' for a stale phone number", async () => {
+    // A non-empty but garbage phone (no "+", letters) must be rejected
+    // before any provider call so we don't burn a real send + bury the
+    // cause under a generic provider error.
+    await setPatientPhone("not-a-phone");
+    const episodeId = await createEpisode();
+    const hepId = await createHep(episodeId);
+
+    const wa = vi.fn();
+    const sms = vi.fn();
+    setWhatsAppProvider({ send: wa });
+    setSmsProvider({ send: sms });
+
+    const res = await request()
+      .post(`/api/physio/hep/${hepId}/send`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.sentToPatient).toBe(true);
+    expect(res.body.delivery.sentChannel).toBeNull();
+    // Neither provider should have been contacted.
+    expect(wa).not.toHaveBeenCalled();
+    expect(sms).not.toHaveBeenCalled();
+
+    const attempts = res.body.delivery.attempts as Array<{
+      channel: string;
+      skipped?: string;
+      error?: string;
+    }>;
+    expect(attempts.map((a) => a.channel)).toEqual(["whatsapp", "sms"]);
+    expect(attempts.every((a) => a.skipped === "invalid_phone")).toBe(true);
+
+    const rows = await fetchAuditRows(episodeId);
+    expect(rows.map((r) => r.channel)).toEqual(["whatsapp", "sms"]);
+    expect(rows.every((r) => !r.delivered)).toBe(true);
+    // The audit message must name the real cause (bad number on file),
+    // not regress to a noisy generic provider error.
+    expect(rows.every((r) => /not a valid number/i.test(r.message ?? ""))).toBe(true);
+
+    // Restore the valid phone so later tests are unaffected.
+    await setPatientPhone("+19999991077");
+  });
+
+  it("skips both channels and audits 'no_phone' for a blank phone number", async () => {
+    await setPatientPhone("   ");
+    const episodeId = await createEpisode();
+    const hepId = await createHep(episodeId);
+
+    const wa = vi.fn();
+    const sms = vi.fn();
+    setWhatsAppProvider({ send: wa });
+    setSmsProvider({ send: sms });
+
+    const res = await request()
+      .post(`/api/physio/hep/${hepId}/send`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.delivery.sentChannel).toBeNull();
+    expect(wa).not.toHaveBeenCalled();
+    expect(sms).not.toHaveBeenCalled();
+
+    const attempts = res.body.delivery.attempts as Array<{ skipped?: string }>;
+    expect(attempts.every((a) => a.skipped === "no_phone")).toBe(true);
+
+    await setPatientPhone("+19999991077");
   });
 
   it("is idempotent so 'Resend link' can call /send again", async () => {

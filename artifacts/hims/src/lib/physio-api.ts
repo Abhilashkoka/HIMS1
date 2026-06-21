@@ -1684,7 +1684,7 @@ export interface HepDeliveryAttempt {
   ok: boolean;
   providerMessageId?: string | null;
   error?: string;
-  skipped?: "no_consent" | "no_phone" | "no_base_url";
+  skipped?: "no_consent" | "no_phone" | "invalid_phone" | "no_base_url";
 }
 export interface HepDeliveryResult {
   attempts: HepDeliveryAttempt[];

@@ -482,7 +482,17 @@ interface HepDeliveryAttempt {
   ok: boolean;
   providerMessageId?: string | null;
   error?: string;
-  skipped?: "no_consent" | "no_phone" | "no_base_url";
+  skipped?: "no_consent" | "no_phone" | "invalid_phone" | "no_base_url";
+}
+
+// E.164 sanity check: a leading "+" followed by a non-zero country-code
+// digit and 6–14 further digits (7–15 digits total). This is deliberately
+// permissive — it rejects obviously-stale values (empty/whitespace, missing
+// "+", letters, too short/long) before we spend a provider call + audit a
+// noisy "provider rejected" error, without trying to be a full libphonenumber.
+const E164_RE = /^\+[1-9]\d{6,14}$/;
+function isValidE164(phone: string): boolean {
+  return E164_RE.test(phone);
 }
 
 async function dispatchHepLink(args: {
@@ -535,10 +545,34 @@ async function dispatchHepLink(args: {
     url,
     hepName: args.hepName,
   });
-  const phone = patient?.phone?.trim() ?? "";
+  // Validate the patient's phone *before* we ever reach out to a
+  // provider. A stale/blank/garbage number used to slip through and be
+  // rejected by the provider — that cost us a real provider call and
+  // buried the real cause ("the number on file is bad") under a generic
+  // provider error. We classify the phone once here so both channels
+  // share a single, clear skip reason.
+  const rawPhone = patient?.phone?.trim() ?? "";
+  const phoneSkip: "no_phone" | "invalid_phone" | null = !rawPhone
+    ? "no_phone"
+    : isValidE164(rawPhone)
+      ? null
+      : "invalid_phone";
+  const phone = phoneSkip === null ? rawPhone : "";
+
+  function phoneSkipReason(channelLabel: string): { skipped: "no_phone" | "invalid_phone"; error: string } {
+    return phoneSkip === "invalid_phone"
+      ? {
+          skipped: "invalid_phone",
+          error: `patient phone "${rawPhone}" is not a valid number — update the patient record`,
+        }
+      : {
+          skipped: "no_phone",
+          error: `patient has no phone on file — cannot ${channelLabel}`,
+        };
+  }
 
   // Try WhatsApp first when the patient has consented and we have a
-  // phone number on file. We only count the dispatch as needing a
+  // valid phone number on file. We only count the dispatch as needing a
   // fallback when the provider explicitly rejects the message; if
   // the patient simply hasn't consented to WhatsApp, SMS is the
   // primary channel.
@@ -560,12 +594,14 @@ async function dispatchHepLink(args: {
         error: e instanceof Error ? e.message : String(e),
       });
     }
+  } else if (phoneSkip !== null) {
+    attempts.push({ channel: "whatsapp", ok: false, ...phoneSkipReason("send WhatsApp") });
   } else {
     attempts.push({
       channel: "whatsapp",
       ok: false,
-      skipped: !phone ? "no_phone" : "no_consent",
-      error: !phone ? "patient has no phone on file" : "patient has not consented to WhatsApp",
+      skipped: "no_consent",
+      error: "patient has not consented to WhatsApp",
     });
   }
 
@@ -588,12 +624,14 @@ async function dispatchHepLink(args: {
           error: e instanceof Error ? e.message : String(e),
         });
       }
+    } else if (phoneSkip !== null) {
+      attempts.push({ channel: "sms", ok: false, ...phoneSkipReason("send SMS") });
     } else {
       attempts.push({
         channel: "sms",
         ok: false,
-        skipped: !phone ? "no_phone" : "no_consent",
-        error: !phone ? "patient has no phone on file" : "patient has not consented to SMS",
+        skipped: "no_consent",
+        error: "patient has not consented to SMS",
       });
     }
   }

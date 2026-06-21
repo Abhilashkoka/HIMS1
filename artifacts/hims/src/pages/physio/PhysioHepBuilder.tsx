@@ -464,14 +464,32 @@ export default function PhysioHepBuilder() {
       } else {
         // Provider/consent prevented a real send. Still surface the
         // chip below so the therapist can hand-deliver.
-        const reasons = (updated.delivery?.attempts ?? [])
-          .map((a) => a.error)
-          .filter((s): s is string => Boolean(s));
-        toast({
-          title: "HEP marked sent — couldn't auto-deliver the link",
-          description: reasons[0] ?? "Share the link from the chip below with the patient.",
-          variant: "destructive",
-        });
+        const attempts = updated.delivery?.attempts ?? [];
+        const phoneIssue = attempts.find(
+          (a) => a.skipped === "no_phone" || a.skipped === "invalid_phone",
+        );
+        if (phoneIssue) {
+          // The patient's phone is missing or doesn't look like a real
+          // number, so we never reached the provider. Point the therapist
+          // straight at the fix instead of a cryptic provider error.
+          toast({
+            title: "Patient phone missing — update the patient record",
+            description:
+              phoneIssue.skipped === "invalid_phone"
+                ? "This patient's phone number doesn't look valid. Fix it on the patient record, then resend the link."
+                : "There's no phone number on file for this patient. Add one to the patient record, then resend the link.",
+            variant: "destructive",
+          });
+        } else {
+          const reasons = attempts
+            .map((a) => a.error)
+            .filter((s): s is string => Boolean(s));
+          toast({
+            title: "HEP marked sent — couldn't auto-deliver the link",
+            description: reasons[0] ?? "Share the link from the chip below with the patient.",
+            variant: "destructive",
+          });
+        }
       }
     } catch (e) {
       toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" });
