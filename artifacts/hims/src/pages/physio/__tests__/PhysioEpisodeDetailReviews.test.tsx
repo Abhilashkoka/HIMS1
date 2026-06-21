@@ -348,6 +348,128 @@ describe("Task #1093 — episode Reviews tab pending banner", () => {
     });
   });
 
+  // Task #1174 — the "Custom…" snooze picker lets clinicians park the
+  // review-due nag for an arbitrary 1–90 day window alongside the
+  // existing 3-day / 1-week presets. These tests pin the open →
+  // validate → apply → close flow so a future ReviewsTab refactor
+  // can't quietly break it.
+  describe("Task #1174 — custom snooze picker", () => {
+    async function openCustomPicker() {
+      api.listReviews.mockResolvedValue({
+        reviews: [],
+        pending: makeReview({
+          id: 600,
+          reviewStatus: "pending",
+          scheduledDate: "2099-06-15",
+        }),
+      });
+
+      await openReviewsTab();
+
+      const banner = await screen.findByTestId("pending-physio-review-600");
+      // Presets stay visible; the picker is collapsed behind "Custom…".
+      expect(
+        within(banner).queryByTestId("input-physio-review-snooze-custom-days"),
+      ).toBeNull();
+      fireEvent.click(
+        within(banner).getByTestId("button-physio-review-snooze-custom"),
+      );
+      return banner;
+    }
+
+    it("snoozes for the typed number of days when Apply is clicked", async () => {
+      const banner = await openCustomPicker();
+
+      const input = within(banner).getByTestId(
+        "input-physio-review-snooze-custom-days",
+      );
+      fireEvent.change(input, { target: { value: "21" } });
+
+      const apply = within(banner).getByTestId(
+        "button-physio-review-snooze-custom-apply",
+      );
+      expect(apply).not.toBeDisabled();
+      fireEvent.click(apply);
+
+      await waitFor(() => {
+        expect(api.snoozeReview).toHaveBeenCalledWith(EPISODE_ID, 21);
+      });
+
+      // A successful apply collapses the picker back to the "Custom…"
+      // trigger and surfaces the active-snooze state.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("input-physio-review-snooze-custom-days"),
+        ).toBeNull();
+      });
+      await screen.findByTestId("text-physio-review-snooze-active");
+    });
+
+    it("keeps the picker open and snoozes nothing when Cancel is clicked", async () => {
+      const banner = await openCustomPicker();
+
+      fireEvent.change(
+        within(banner).getByTestId("input-physio-review-snooze-custom-days"),
+        { target: { value: "30" } },
+      );
+      fireEvent.click(
+        within(banner).getByTestId("button-physio-review-snooze-custom-cancel"),
+      );
+
+      expect(
+        within(banner).queryByTestId("input-physio-review-snooze-custom-days"),
+      ).toBeNull();
+      expect(api.snoozeReview).not.toHaveBeenCalled();
+      // The "Custom…" trigger is back so the clinician can reopen it.
+      expect(
+        within(banner).getByTestId("button-physio-review-snooze-custom"),
+      ).toBeInTheDocument();
+    });
+
+    it("disables Apply for out-of-range / non-integer values", async () => {
+      const banner = await openCustomPicker();
+
+      const input = within(banner).getByTestId(
+        "input-physio-review-snooze-custom-days",
+      );
+      const apply = within(banner).getByTestId(
+        "button-physio-review-snooze-custom-apply",
+      );
+
+      // 0 is below the 1-day floor.
+      fireEvent.change(input, { target: { value: "0" } });
+      expect(apply).toBeDisabled();
+
+      // 91 is above the 90-day ceiling.
+      fireEvent.change(input, { target: { value: "91" } });
+      expect(apply).toBeDisabled();
+
+      // Blank value.
+      fireEvent.change(input, { target: { value: "" } });
+      expect(apply).toBeDisabled();
+
+      // Non-integer (fractional) value.
+      fireEvent.change(input, { target: { value: "3.5" } });
+      expect(apply).toBeDisabled();
+
+      // A valid in-range integer re-enables Apply.
+      fireEvent.change(input, { target: { value: "45" } });
+      expect(apply).not.toBeDisabled();
+
+      // Boundary values 1 and 90 are both accepted.
+      fireEvent.change(input, { target: { value: "1" } });
+      expect(apply).not.toBeDisabled();
+      fireEvent.change(input, { target: { value: "90" } });
+      expect(apply).not.toBeDisabled();
+
+      // Even with the input focused, an out-of-range value must never
+      // reach the API on a click attempt.
+      fireEvent.change(input, { target: { value: "91" } });
+      fireEvent.click(apply);
+      expect(api.snoozeReview).not.toHaveBeenCalled();
+    });
+  });
+
   it("visually distinguishes the completed history rows with a Completed badge", async () => {
     api.listReviews.mockResolvedValue({
       reviews: [makeReview({ id: 100, reviewStatus: "completed" })],
