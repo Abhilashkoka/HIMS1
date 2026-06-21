@@ -33,7 +33,10 @@ import {
   PHYSIO_RECIPIENT_TYPES,
   type PhysioRecipientType,
 } from "../../services/physio/notificationTypes";
-import { dispatchPendingPhysioNotifications } from "../../services/physio/notifications-dispatcher";
+import {
+  dispatchPendingPhysioNotifications,
+  dispatchPhysioNotificationById,
+} from "../../services/physio/notifications-dispatcher";
 import emitter from "../../realtime/realtimeEmitter";
 
 const router = Router();
@@ -674,6 +677,133 @@ router.post(
     `);
     const rows = (r as unknown as { rows: Array<{ id: number }> }).rows;
     res.json({ updated: rows.length });
+  },
+);
+
+/**
+ * Task #1106 — re-queue a single FAILED notification row and try to
+ * dispatch it again.
+ *
+ * The bulk "Run dispatch" action only drains rows still in `queued`
+ * state, so once a row fails (carrier rejection, missing SMTP, no
+ * recipient on file) an admin had no way to recover it from the UI.
+ * This per-row Retry:
+ *   1. clears the failure (`status='queued'`, `error_message=NULL`,
+ *      `failed_at=NULL`) for a row that is currently `failed` AND owned
+ *      by the caller's org (tenant scope is the security boundary);
+ *   2. optionally overwrites `recipient` first — handy when the row
+ *      failed because no recipient was on file and the admin has since
+ *      found the correct address;
+ *   3. immediately dispatches that one row via
+ *      `dispatchPhysioNotificationById` so the admin gets the new
+ *      outcome in the same response (sent / failed-again).
+ *
+ * Gated through the same `physio_dashboard:view` capability as the
+ * rest of the admin viewer. Every retry is audit-logged (who retried
+ * which row, and whether the recipient was edited) to `physio_ai_logs`
+ * — the same audit sink the scheduler uses.
+ */
+async function auditRetry(
+  orgId: number,
+  detail: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await db.execute(sql`
+      INSERT INTO physio_ai_logs
+        (org_id, ai_function, model_used, endpoint_called, latency_ms, success, response_preview)
+      VALUES
+        (${orgId}, 'admin:notification-retry', 'admin', 'inproc:notification-retry', 0, TRUE,
+         ${JSON.stringify(detail).slice(0, 400)})
+    `);
+  } catch (e) {
+    // Audit is best-effort — never block the retry on a failed audit write.
+    // eslint-disable-next-line no-console
+    console.warn("[physio/notifications] retry audit write failed", e);
+  }
+}
+
+router.post(
+  "/physio/notifications/:id/retry",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
+  async (req, res) => {
+    await ensurePhysioTables();
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    const userId = Number(
+      (req as unknown as { user?: { userId?: number } }).user?.userId,
+    );
+
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid notification id" });
+      return;
+    }
+
+    // Optional inline recipient edit — used when the original row
+    // failed with "no recipient address resolved". Trimmed; an empty
+    // string is treated as "leave the existing recipient untouched".
+    const body = (req.body ?? {}) as { recipient?: unknown };
+    const newRecipient =
+      typeof body.recipient === "string" && body.recipient.trim().length > 0
+        ? body.recipient.trim()
+        : null;
+    if (newRecipient != null && newRecipient.length > 320) {
+      res.status(400).json({ error: "Recipient address is too long" });
+      return;
+    }
+
+    const sets: ReturnType<typeof sql>[] = [
+      sql`status = 'queued'`,
+      sql`error_message = NULL`,
+      sql`failed_at = NULL`,
+      sql`updated_at = NOW()`,
+    ];
+    if (newRecipient != null) sets.push(sql`recipient = ${newRecipient}`);
+
+    // Only a row that is currently `failed` and owned by this org can
+    // be re-queued. Anything else (already queued/sent, or another
+    // org's row) returns 0 rows → 404 below.
+    const upd = await db.execute(sql`
+      UPDATE physio_notifications_log
+         SET ${sql.join(sets, sql`, `)}
+       WHERE id = ${id}
+         AND org_id = ${orgId}
+         AND status = 'failed'
+       RETURNING id
+    `);
+    const updated = (upd as unknown as { rows: Array<{ id: number }> }).rows;
+    if (updated.length === 0) {
+      // Distinguish "doesn't exist / not yours" from "not in failed
+      // state" so the admin gets an actionable message without leaking
+      // cross-org existence.
+      const cur = await db.execute(sql`
+        SELECT status FROM physio_notifications_log
+         WHERE id = ${id} AND org_id = ${orgId}
+      `);
+      const curRow = (cur as unknown as {
+        rows: Array<{ status: string }>;
+      }).rows[0];
+      if (!curRow) {
+        res.status(404).json({ error: "Notification not found" });
+        return;
+      }
+      res.status(409).json({
+        error: `Only failed notifications can be retried (this row is '${curRow.status}').`,
+        code: "NOT_FAILED",
+        status: curRow.status,
+      });
+      return;
+    }
+
+    await auditRetry(orgId, {
+      notificationId: id,
+      retriedBy: Number.isFinite(userId) && userId > 0 ? userId : null,
+      recipientEdited: newRecipient != null,
+    });
+
+    const result = await dispatchPhysioNotificationById(id);
+    res.json({ id, ...result });
   },
 );
 

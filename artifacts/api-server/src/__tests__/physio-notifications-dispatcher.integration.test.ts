@@ -659,6 +659,159 @@ describe("Physio notifications dispatcher", () => {
       await db.execute(sql`DELETE FROM auth_organizations WHERE id = ${OTHER_ORG}`).catch(() => {});
     });
 
+    it("POST /api/physio/notifications/:id/retry re-queues a failed row and re-sends it (Task #1106)", async () => {
+      // Seed a row that's already in the terminal `failed` state.
+      const ins = await db.execute(sql`
+        INSERT INTO physio_notifications_log
+          (org_id, recipient_type, recipient_id, recipient,
+           notification_type, channel, message, status,
+           error_message, failed_at, created_at, updated_at)
+        VALUES (${ORG}, 'patient', ${PATIENT_ID}, '+910001081010',
+                'physio_reminder_1h', 'sms', 'retry me', 'failed',
+                'carrier rejected first time', NOW(), NOW(), NOW())
+        RETURNING id
+      `);
+      const id = Number(
+        (ins as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const send = vi.fn(async () => ({ ok: true as const, providerMessageId: "retry-ok" }));
+      setSmsProvider({ send } as SmsProvider);
+
+      const res = await request(app)
+        .post(`/api/physio/notifications/${id}/retry`)
+        .set("Authorization", authHeader())
+        .send({});
+      expect(res.status).toBe(200);
+      expect(res.body.sent).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      const r = await db.execute(sql`
+        SELECT status, error_message, failed_at, provider_message_id
+          FROM physio_notifications_log WHERE id = ${id}
+      `);
+      const row = (r as unknown as {
+        rows: Array<{
+          status: string;
+          error_message: string | null;
+          failed_at: Date | null;
+          provider_message_id: string | null;
+        }>;
+      }).rows[0]!;
+      expect(row.status).toBe("sent");
+      expect(row.error_message).toBeNull();
+      expect(row.provider_message_id).toBe("retry-ok");
+
+      // An audit row was written naming who retried.
+      const a = await db.execute(sql`
+        SELECT response_preview FROM physio_ai_logs
+         WHERE org_id = ${ORG} AND ai_function = 'admin:notification-retry'
+         ORDER BY id DESC LIMIT 1
+      `);
+      const auditRow = (a as unknown as {
+        rows: Array<{ response_preview: string | null }>;
+      }).rows[0];
+      expect(auditRow?.response_preview).toBeTruthy();
+      const parsed = JSON.parse(auditRow!.response_preview!) as {
+        notificationId: number;
+        retriedBy: number | null;
+      };
+      expect(parsed.notificationId).toBe(id);
+      expect(parsed.retriedBy).toBe(authUserId);
+    });
+
+    it("POST /api/physio/notifications/:id/retry can overwrite the recipient before retrying", async () => {
+      const ins = await db.execute(sql`
+        INSERT INTO physio_notifications_log
+          (org_id, recipient_type, recipient_id, recipient,
+           notification_type, channel, message, status,
+           error_message, failed_at, created_at, updated_at)
+        VALUES (${ORG}, 'patient', ${PATIENT_ID}, NULL,
+                'physio_reminder_1h', 'sms', 'no recipient on file', 'failed',
+                'no recipient address resolved', NOW(), NOW(), NOW())
+        RETURNING id
+      `);
+      const id = Number(
+        (ins as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const send = vi.fn(async () => ({ ok: true as const, providerMessageId: "retry-edited" }));
+      setSmsProvider({ send } as SmsProvider);
+
+      const res = await request(app)
+        .post(`/api/physio/notifications/${id}/retry`)
+        .set("Authorization", authHeader())
+        .send({ recipient: "+919876500000" });
+      expect(res.status).toBe(200);
+      expect(res.body.sent).toBe(true);
+      const arg = (send.mock.calls as unknown as Array<[{ to: string }]>)[0]![0];
+      expect(arg.to).toBe("+919876500000");
+
+      const r = await db.execute(sql`
+        SELECT status, recipient FROM physio_notifications_log WHERE id = ${id}
+      `);
+      const row = (r as unknown as {
+        rows: Array<{ status: string; recipient: string }>;
+      }).rows[0]!;
+      expect(row.status).toBe("sent");
+      expect(row.recipient).toBe("+919876500000");
+    });
+
+    it("POST /api/physio/notifications/:id/retry rejects a non-failed row with 409", async () => {
+      const ins = await db.execute(sql`
+        INSERT INTO physio_notifications_log
+          (org_id, recipient_type, recipient_id, recipient,
+           notification_type, channel, message, status, created_at, updated_at)
+        VALUES (${ORG}, 'patient', ${PATIENT_ID}, '+910001081010',
+                'physio_reminder_1h', 'sms', 'already sent', 'sent', NOW(), NOW())
+        RETURNING id
+      `);
+      const id = Number(
+        (ins as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+      const res = await request(app)
+        .post(`/api/physio/notifications/${id}/retry`)
+        .set("Authorization", authHeader())
+        .send({});
+      expect(res.status).toBe(409);
+      expect(res.body?.code).toBe("NOT_FAILED");
+    });
+
+    it("POST /api/physio/notifications/:id/retry will not retry another org's row (404)", async () => {
+      const OTHER_ORG = ORG + 888;
+      await db.execute(sql`
+        INSERT INTO auth_organizations (id, name, short_code, is_active)
+        VALUES (${OTHER_ORG}, 'Other Org 1106', ${'O' + OTHER_ORG}, true)
+        ON CONFLICT (id) DO NOTHING
+      `);
+      const ins = await db.execute(sql`
+        INSERT INTO physio_notifications_log
+          (org_id, recipient_type, recipient_id, recipient,
+           notification_type, channel, message, status,
+           error_message, failed_at, created_at, updated_at)
+        VALUES (${OTHER_ORG}, 'patient', ${PATIENT_ID}, '+910001081010',
+                'physio_reminder_1h', 'sms', 'other org row', 'failed',
+                'carrier rejected', NOW(), NOW(), NOW())
+        RETURNING id
+      `);
+      const id = Number(
+        (ins as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+      const res = await request(app)
+        .post(`/api/physio/notifications/${id}/retry`)
+        .set("Authorization", authHeader())
+        .send({});
+      expect(res.status).toBe(404);
+      // The other org's row is untouched.
+      const r = await db.execute(sql`
+        SELECT status FROM physio_notifications_log WHERE id = ${id}
+      `);
+      const row = (r as unknown as { rows: Array<{ status: string }> }).rows[0]!;
+      expect(row.status).toBe("failed");
+      await db.execute(sql`DELETE FROM physio_notifications_log WHERE org_id = ${OTHER_ORG}`);
+      await db.execute(sql`DELETE FROM auth_organizations WHERE id = ${OTHER_ORG}`).catch(() => {});
+    });
+
     it("POST /api/physio/notifications/run-dispatch rejects tokens missing orgId", async () => {
       const tokenNoOrg = jwt.sign(
         {

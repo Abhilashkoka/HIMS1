@@ -2143,6 +2143,42 @@ export const physioNotificationsApi = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<{ scanned: number; sent: number; failed: number }>;
   },
+  // Task #1106 — re-queue a single FAILED row and dispatch it again.
+  // Pass `recipient` to overwrite the destination first (used when the
+  // row failed because no recipient was on file). The response echoes
+  // the dispatch outcome so the caller can show sent / failed-again.
+  async retry(
+    id: number,
+    recipient?: string,
+  ): Promise<
+    | { id: number; sent: true }
+    | { id: number; sent: false; reason: "not_queued"; status?: string }
+    | { id: number; sent: false; reason: "send_failed"; error: string }
+  > {
+    const res = await authFetch(`/api/physio/notifications/${id}/retry`, {
+      method: "POST",
+      body: JSON.stringify(
+        recipient && recipient.trim().length > 0
+          ? { recipient: recipient.trim() }
+          : {},
+      ),
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = (await res.json()) as { error?: string };
+        if (j?.error) msg = j.error;
+      } catch {
+        /* fall through with the status code */
+      }
+      throw new Error(msg);
+    }
+    return res.json() as Promise<
+      | { id: number; sent: true }
+      | { id: number; sent: false; reason: "not_queued"; status?: string }
+      | { id: number; sent: false; reason: "send_failed"; error: string }
+    >;
+  },
   // Task #1157 — per-physio mute prefs. `mutedTypes` is the full,
   // exhaustive list of currently-muted notification types — PUT
   // replaces (not patches) the set so the UI just sends back what

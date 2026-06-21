@@ -13,7 +13,13 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "wouter";
-import { ArrowLeft, RefreshCw, AlertTriangle, Send } from "lucide-react";
+import {
+  ArrowLeft,
+  RefreshCw,
+  AlertTriangle,
+  Send,
+  RotateCw,
+} from "lucide-react";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import {
   physioNotificationsApi,
@@ -62,6 +68,16 @@ export default function PhysioNotifications() {
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [runMessage, setRunMessage] = useState<string | null>(null);
+
+  // Task #1106 — per-row retry state. `retryingId` disables the row's
+  // button while a retry is in flight; `editingId` opens an inline
+  // recipient editor (used when the row failed with no recipient on
+  // file); `editRecipient` holds the draft address; `retryMessage`
+  // surfaces the outcome of the most recent retry.
+  const [retryingId, setRetryingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editRecipient, setEditRecipient] = useState<string>("");
+  const [retryMessage, setRetryMessage] = useState<string | null>(null);
 
   const [filterStatus, setFilterStatus] = useState<string>("");
   const [filterChannel, setFilterChannel] = useState<string>("");
@@ -121,6 +137,32 @@ export default function PhysioNotifications() {
     }
   };
 
+  const handleRetry = async (id: number, recipient?: string) => {
+    setRetryingId(id);
+    setRetryMessage(null);
+    try {
+      const r = await physioNotificationsApi.retry(id, recipient);
+      if (r.sent) {
+        setRetryMessage(`Row #${id} re-sent successfully.`);
+      } else if (r.reason === "send_failed") {
+        setRetryMessage(`Row #${id} failed again: ${r.error}`);
+      } else {
+        setRetryMessage(
+          `Row #${id} could not be re-queued${r.status ? ` (now '${r.status}')` : ""}.`,
+        );
+      }
+      setEditingId(null);
+      setEditRecipient("");
+      await Promise.all([loadList(), loadSummary()]);
+    } catch (e) {
+      setRetryMessage(
+        `Retry failed for row #${id}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const currentPage = Math.floor(offset / limit) + 1;
 
@@ -166,6 +208,12 @@ export default function PhysioNotifications() {
       {runMessage ? (
         <div className="mb-4 rounded border border-border bg-muted/30 p-3 text-sm" data-testid="physio-notifications-run-message">
           {runMessage}
+        </div>
+      ) : null}
+
+      {retryMessage ? (
+        <div className="mb-4 rounded border border-border bg-muted/30 p-3 text-sm" data-testid="physio-notifications-retry-message">
+          {retryMessage}
         </div>
       ) : null}
 
@@ -303,15 +351,16 @@ export default function PhysioNotifications() {
               <th className="px-3 py-2 text-left">Recipient</th>
               <th className="px-3 py-2 text-left">Status</th>
               <th className="px-3 py-2 text-left">Detail</th>
+              <th className="px-3 py-2 text-left">Action</th>
             </tr>
           </thead>
           <tbody>
             {loading && rows.length === 0 ? (
-              <tr><td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">Loading…</td></tr>
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">Loading…</td></tr>
             ) : error ? (
-              <tr><td colSpan={6} className="px-3 py-6 text-center text-red-700 dark:text-red-300">{error}</td></tr>
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-red-700 dark:text-red-300">{error}</td></tr>
             ) : rows.length === 0 ? (
-              <tr><td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">No notifications match these filters.</td></tr>
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">No notifications match these filters.</td></tr>
             ) : (
               rows.map((r) => (
                 <tr key={r.id} className="border-t border-border" data-testid={`physio-notifications-row-${r.id}`}>
@@ -338,6 +387,67 @@ export default function PhysioNotifications() {
                       <span className="text-xs text-muted-foreground">id: {r.providerMessageId}</span>
                     ) : r.sentAt ? (
                       <span className="text-xs text-muted-foreground">sent {formatTime(r.sentAt)}</span>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    {r.status === "failed" ? (
+                      editingId === r.id ? (
+                        <div className="flex flex-col gap-1" data-testid={`physio-notifications-retry-editor-${r.id}`}>
+                          <input
+                            type="text"
+                            className="rounded border border-border bg-background px-2 py-1 text-xs"
+                            value={editRecipient}
+                            placeholder="new recipient (phone / email)"
+                            onChange={(e) => setEditRecipient(e.target.value)}
+                            data-testid={`physio-notifications-retry-input-${r.id}`}
+                          />
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                              onClick={() => void handleRetry(r.id, editRecipient)}
+                              disabled={retryingId === r.id}
+                              data-testid={`physio-notifications-retry-save-${r.id}`}
+                            >
+                              <RotateCw className={retryingId === r.id ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+                              {retryingId === r.id ? "Retrying…" : "Save & retry"}
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+                              onClick={() => { setEditingId(null); setEditRecipient(""); }}
+                              disabled={retryingId === r.id}
+                              data-testid={`physio-notifications-retry-cancel-${r.id}`}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+                            onClick={() => void handleRetry(r.id)}
+                            disabled={retryingId === r.id}
+                            data-testid={`physio-notifications-retry-${r.id}`}
+                          >
+                            <RotateCw className={retryingId === r.id ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+                            {retryingId === r.id ? "Retrying…" : "Retry"}
+                          </button>
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50"
+                            onClick={() => { setEditingId(r.id); setEditRecipient(r.recipient ?? ""); }}
+                            disabled={retryingId === r.id}
+                            data-testid={`physio-notifications-retry-edit-${r.id}`}
+                          >
+                            Edit recipient
+                          </button>
+                        </div>
+                      )
                     ) : (
                       <span className="text-muted-foreground">—</span>
                     )}
