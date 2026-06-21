@@ -468,6 +468,23 @@ export const physioApi = {
       }),
     ),
 
+  // ── Task #1249 — admin: active snoozes across the team ─────────
+  // Org/branch admins list every currently-active review snooze
+  // (snoozed_until > NOW()) for their org/branch scope, and can
+  // clear one from the row. Backed by `GET /physio/admin/snoozes`
+  // and `DELETE /physio/admin/snoozes/:physioId/:episodeId`.
+  listActiveSnoozes: async () =>
+    jsonOrThrow<PhysioActiveSnoozeList>(
+      await authFetch(`/api/physio/admin/snoozes`),
+    ),
+  clearTeamSnooze: async (physioId: number, episodeId: number) =>
+    jsonOrThrow<{ ok: true }>(
+      await authFetch(
+        `/api/physio/admin/snoozes/${physioId}/${episodeId}`,
+        { method: "DELETE" },
+      ),
+    ),
+
   // ── Phase 6 — HEP ─────────────────────────────────────────────
   listHeps: async (episodeId: number) =>
     jsonOrThrow<{ heps: PhysioHep[] }>(
@@ -1657,6 +1674,34 @@ export interface PhysioOverdueReviewList {
   reviews: PhysioOverdueReview[];
   count: number;
   physioId: number | null;
+}
+
+/**
+ * Task #1249 — one currently-active review snooze, enriched for the
+ * admin "active snoozes across the team" page. Each row identifies
+ * the physio who silenced the reminder, the episode/patient it was
+ * silenced for, when it lapses, why, and who set it.
+ */
+export interface PhysioActiveSnooze {
+  physioId: number;
+  episodeId: number;
+  patientId: number | null;
+  branchId: number | null;
+  snoozedUntil: string;
+  reason: string | null;
+  createdAt: string;
+  createdBy: number | null;
+  physioName: string | null;
+  episodeNumber: string | null;
+  diagnosis: string | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+  patientMrn: string | null;
+  setByName: string | null;
+}
+export interface PhysioActiveSnoozeList {
+  snoozes: PhysioActiveSnooze[];
+  count: number;
 }
 export interface PhysioProgressReview {
   id: number;

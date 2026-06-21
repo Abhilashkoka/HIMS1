@@ -11,6 +11,7 @@ const TABS: { href: string; label: string }[] = [
   { href: "/physio/library",    label: "Exercise Library" },
   { href: "/physio/reports",    label: "Reports" },
   { href: "/physio/notifications", label: "Notifications" },
+  { href: "/physio/snoozes",    label: "Snoozes" },
   { href: "/physio/settings",   label: "Settings" },
 ];
 

@@ -37,6 +37,7 @@ import {
   clearReviewSnoozeForPhysio,
   getActiveReviewSnooze,
   getMutedNotificationTypes,
+  listActiveReviewSnoozes,
   setNotificationMute,
   snoozeReviewForPhysio,
   REVIEW_SNOOZE_PRESETS,
@@ -321,6 +322,90 @@ router.put(
     } catch (err) {
       req.log?.error?.({ err }, "physio notification prefs update failed");
       res.status(500).json({ code: "PHYSIO_NOTIF_PREFS_UPDATE_FAILED" });
+    }
+  },
+);
+
+// ─── Admin: active snoozes across the team (Task #1249) ──────────
+//
+// Org/branch admins have no visibility today into which physios have
+// silenced which episodes' review reminders. This pair of endpoints
+// surfaces every currently-active snooze (`snoozed_until > NOW()`)
+// and lets an admin clear one from the row — answering "why isn't
+// Dr. X being nagged about this stale episode?" without ad-hoc SQL.
+//
+// Gating: `physio_assessments` view/edit (same resource the snooze
+// silences) PLUS an explicit admin-role check. `requireRbac` already
+// bypasses for org_admin / super_admin, but a plain therapist with
+// view rights must not see the whole team's snoozes — so we re-check
+// the role here and 403 non-admins.
+
+const ADMIN_ROLES = new Set(["org_admin", "super_admin", "branch_admin"]);
+
+function isAdminRole(req: any): boolean {
+  return ADMIN_ROLES.has(String(req.user?.role ?? ""));
+}
+
+router.get(
+  "/physio/admin/snoozes",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "view"),
+  async (req, res) => {
+    try {
+      if (!isAdminRole(req)) {
+        res.status(403).json({ code: "ADMIN_ONLY" });
+        return;
+      }
+      const orgId = getOrgId(req);
+      const scope = resolveRequestBranchScope(req);
+      const snoozes = await listActiveReviewSnoozes({
+        orgId,
+        branchIds: scope,
+      });
+      res.json({ snoozes, count: snoozes.length });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio admin snoozes list failed");
+      res.status(500).json({ code: "PHYSIO_ADMIN_SNOOZES_FAILED" });
+    }
+  },
+);
+
+router.delete(
+  "/physio/admin/snoozes/:physioId/:episodeId",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "edit"),
+  async (req, res) => {
+    try {
+      if (!isAdminRole(req)) {
+        res.status(403).json({ code: "ADMIN_ONLY" });
+        return;
+      }
+      const physioId = Number(req.params.physioId);
+      const episodeId = Number(req.params.episodeId);
+      if (!Number.isFinite(physioId) || physioId <= 0) {
+        res.status(400).json({ code: "INVALID_PHYSIO_ID" });
+        return;
+      }
+      if (!Number.isFinite(episodeId) || episodeId <= 0) {
+        res.status(400).json({ code: "INVALID_EPISODE_ID" });
+        return;
+      }
+      // Branch-scope the target episode so a branch_admin cannot clear
+      // a snooze on an episode outside their allowed branches.
+      const ep = await loadVisibleEpisode(req, episodeId);
+      if (!ep) {
+        res.status(404).json({ code: "EPISODE_NOT_FOUND" });
+        return;
+      }
+      await clearReviewSnoozeForPhysio({
+        orgId: ep.orgId,
+        physioId,
+        episodeId: ep.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio admin snooze clear failed");
+      res.status(500).json({ code: "PHYSIO_ADMIN_SNOOZE_CLEAR_FAILED" });
     }
   },
 );

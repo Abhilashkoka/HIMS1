@@ -206,6 +206,118 @@ export async function getActiveReviewSnooze(opts: {
 }
 
 /**
+ * Admin row shape for the "active snoozes across the team" list
+ * (Task #1249). Enriched with patient / episode / physio / actor
+ * context so the admin page can render an actionable row without a
+ * follow-up fetch per snooze.
+ */
+export interface ActiveSnoozeAdminRow {
+  physioId: number;
+  episodeId: number;
+  patientId: number | null;
+  branchId: number | null;
+  snoozedUntil: string;
+  reason: string | null;
+  createdAt: string;
+  createdBy: number | null;
+  physioName: string | null;
+  episodeNumber: string | null;
+  diagnosis: string | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+  patientMrn: string | null;
+  setByName: string | null;
+}
+
+/**
+ * List every currently-active snooze (snoozed_until > NOW()) for an
+ * org, optionally constrained to a set of branch ids (the caller's
+ * branch scope). Joins through the episode for branch / patient /
+ * diagnosis, the doctor for the physio's display name, and
+ * auth_users for who set the snooze.
+ *
+ * `physio_id` is a `doctors.id` and `created_by` is an
+ * `auth_users.id` (see the module header) — the two joins are
+ * intentionally against different tables.
+ *
+ * Rows are ordered by `snoozed_until` ascending so the snoozes about
+ * to lapse (and resume nagging) surface first.
+ */
+export async function listActiveReviewSnoozes(opts: {
+  orgId: number;
+  branchIds?: number[] | null;
+}): Promise<ActiveSnoozeAdminRow[]> {
+  const { orgId } = opts;
+  const scope = opts.branchIds ?? null;
+  // Empty scope = caller has no allowed branches → no rows. Avoid
+  // firing a `branch_id IN ()` query.
+  if (scope !== null && scope.length === 0) return [];
+  const branchClause =
+    scope === null
+      ? sql`TRUE`
+      : scope.length === 1
+        ? sql`e.branch_id = ${scope[0]}`
+        : sql`e.branch_id = ANY(ARRAY[${sql.join(
+            scope.map((id) => sql`${id}`),
+            sql`, `,
+          )}]::int[])`;
+
+  const r = await db.execute(sql`
+    SELECT
+      s.physio_id,
+      s.episode_id,
+      s.snoozed_until,
+      s.reason,
+      s.created_at,
+      s.created_by,
+      e.patient_id,
+      e.branch_id,
+      e.episode_number,
+      e.diagnosis,
+      d.first_name AS physio_first_name,
+      d.last_name  AS physio_last_name,
+      p.first_name AS patient_first_name,
+      p.last_name  AS patient_last_name,
+      p.mrn        AS patient_mrn,
+      u.full_name  AS set_by_name
+    FROM physio_review_snoozes s
+    JOIN physio_care_episodes e
+      ON e.id = s.episode_id AND e.org_id = s.org_id
+    LEFT JOIN doctors d ON d.id = s.physio_id
+    LEFT JOIN patients p ON p.id = e.patient_id
+    LEFT JOIN auth_users u ON u.id = s.created_by
+    WHERE s.org_id = ${orgId}
+      AND s.snoozed_until > NOW()
+      AND ${branchClause}
+    ORDER BY s.snoozed_until ASC, s.episode_id ASC
+  `);
+  const rows = (r as unknown as { rows: Array<Record<string, unknown>> }).rows ?? [];
+  return rows.map((row) => {
+    const first = (row["physio_first_name"] as string | null) ?? null;
+    const last = (row["physio_last_name"] as string | null) ?? null;
+    const physioName =
+      first || last ? `${first ?? ""} ${last ?? ""}`.trim() : null;
+    return {
+      physioId: Number(row["physio_id"]),
+      episodeId: Number(row["episode_id"]),
+      patientId: row["patient_id"] == null ? null : Number(row["patient_id"]),
+      branchId: row["branch_id"] == null ? null : Number(row["branch_id"]),
+      snoozedUntil: toIso(row["snoozed_until"]),
+      reason: (row["reason"] as string | null) ?? null,
+      createdAt: toIso(row["created_at"]),
+      createdBy: row["created_by"] == null ? null : Number(row["created_by"]),
+      physioName,
+      episodeNumber: (row["episode_number"] as string | null) ?? null,
+      diagnosis: (row["diagnosis"] as string | null) ?? null,
+      patientFirstName: (row["patient_first_name"] as string | null) ?? null,
+      patientLastName: (row["patient_last_name"] as string | null) ?? null,
+      patientMrn: (row["patient_mrn"] as string | null) ?? null,
+      setByName: (row["set_by_name"] as string | null) ?? null,
+    };
+  });
+}
+
+/**
  * Set or unset a per-physio mute for a notification type. Presence
  * of a row == muted. Only `physio_review_due` is currently consulted
  * by the scheduler; passing other types is allowed (so the prefs UI

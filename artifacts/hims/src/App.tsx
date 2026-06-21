@@ -53,6 +53,7 @@ const PhysioEpisodes = lazy(() => import("@/pages/physio/PhysioEpisodes"));
 const PhysioEpisodeDetail = lazy(() => import("@/pages/physio/PhysioEpisodeDetail"));
 const PhysioReports = lazy(() => import("@/pages/physio/PhysioReports"));
 const PhysioNotifications = lazy(() => import("@/pages/physio/PhysioNotifications"));
+const PhysioSnoozes = lazy(() => import("@/pages/physio/PhysioSnoozes"));
 const PhysioSettings = lazy(() => import("@/pages/physio/PhysioSettings"));
 const PhysioSchedule = lazy(() => import("@/pages/physio/PhysioSchedule"));
 const PhysioInitialAssessment = lazy(() => import("@/pages/physio/PhysioInitialAssessment"));
@@ -275,6 +276,7 @@ function ProtectedRoutes() {
             <Route path="/physio/schedule" component={PhysioSchedule} />
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/physio/notifications" component={PhysioNotifications} />
+            <Route path="/physio/snoozes" component={PhysioSnoozes} />
             <Route path="/physio/settings" component={PhysioSettings} />
             <Route path="/mch" component={MchDashboard} />
             <Route path="/mch/couples" component={MchCouples} />
