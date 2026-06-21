@@ -32,17 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      # Same composite action the e2e/typecheck/vitest jobs use, so the
+      # deploy job shares their node_modules cache (keyed on the lockfile)
+      # — not just the dist cache below. Right after CI on the same commit
+      # this collapses the install to a fast offline verify.
+      - name: Install dependencies (cached)
+        uses: ./.github/actions/pnpm-install
 
       # Reuses the cached `artifacts/hims/dist` produced by the e2e job
       # whenever the inputs are unchanged. On a cache miss this builds
