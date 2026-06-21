@@ -54,6 +54,17 @@ const { api } = vi.hoisted(() => ({
     packageStats: vi.fn(),
     rescheduleQueue: vi.fn(),
     clearReschedule: vi.fn(),
+    // Task #1154 — the "Complete review" modal renders the shared
+    // ProgressReviewForm, which loads episode context on mount and
+    // submits via createReview. Stub the form's data calls so the
+    // dialog can render inside the dashboard tests.
+    getReview: vi.fn(),
+    listSessions: vi.fn(),
+    listReviews: vi.fn(),
+    listOutcomes: vi.fn(),
+    getEpisode: vi.fn(),
+    updateReview: vi.fn(),
+    ai: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -140,6 +151,18 @@ beforeEach(() => {
   // stays hidden for tests that don't exercise it.
   api.rescheduleQueue.mockResolvedValue({ appointments: [], count: 0 });
   api.clearReschedule.mockResolvedValue({});
+  // Task #1154 — ProgressReviewForm (rendered inside the "Complete
+  // review" modal) loads episode context on mount. Default to benign
+  // empty payloads so the dialog can open without throwing; tests that
+  // submit override createReview.
+  api.getReview.mockResolvedValue(null);
+  api.listSessions.mockResolvedValue({ sessions: [] });
+  api.listReviews.mockResolvedValue({ reviews: [] });
+  api.listOutcomes.mockResolvedValue({ scores: [] });
+  api.getEpisode.mockResolvedValue({ episode: { id: 10 } });
+  api.ai.mockResolvedValue({});
+  api.createReview.mockResolvedValue({ id: 999 });
+  api.rescheduleReview.mockResolvedValue({ id: 1 });
   api.listAppointments.mockResolvedValue({
     appointments: [
       // Two late check-ins (different therapists/times) plus one
@@ -677,6 +700,130 @@ describe("Task #1120: <PhysioDashboard /> — next reviews due widget", () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
+  });
+});
+
+describe("Task #1154: <PhysioDashboard /> — inline complete / reschedule on next reviews due", () => {
+  it("opens the full review form in a modal, pre-filled with the row's episode", async () => {
+    api.upcomingReviews.mockResolvedValue({
+      reviews: [
+        review({
+          id: 1,
+          episodeId: 42,
+          scheduledDate: new Date().toISOString().slice(0, 10),
+          patientFirstName: "Asha",
+          patientLastName: "Rao",
+          episodeNumber: "EP-2026-001",
+        }),
+      ],
+    });
+
+    render(<PhysioDashboard />);
+
+    const completeBtn = await screen.findByTestId(
+      "button-physio-dashboard-upcoming-review-complete-1",
+    );
+    fireEvent.click(completeBtn);
+
+    // The modal renders and shows the patient/episode context label.
+    const dialog = await screen.findByTestId(
+      "dialog-physio-dashboard-complete-review",
+    );
+    expect(dialog).toBeInTheDocument();
+    const ctx = screen.getByTestId(
+      "text-physio-dashboard-complete-review-context",
+    );
+    expect(ctx.textContent).toContain("EP-2026-001");
+    expect(ctx.textContent).toContain("Asha Rao");
+
+    // The form loads the surfaced episode's context (id 42) on mount.
+    await waitFor(() => {
+      expect(api.listSessions).toHaveBeenCalledWith(42);
+    });
+    expect(api.listReviews).toHaveBeenCalledWith(42);
+  });
+
+  it("drops the row and updates the summary after the form submits a new review", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    api.upcomingReviews.mockResolvedValue({
+      reviews: [
+        review({ id: 1, episodeId: 42, scheduledDate: today }),
+        review({ id: 2, episodeId: 43, scheduledDate: today }),
+      ],
+    });
+
+    render(<PhysioDashboard />);
+
+    // Two "today" rows → summary shows 2 today.
+    const summary = await screen.findByTestId(
+      "text-physio-dashboard-upcoming-reviews-summary",
+    );
+    expect(summary.textContent).toContain("2 today");
+
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-upcoming-review-complete-1",
+      ),
+    );
+    await screen.findByTestId("dialog-physio-dashboard-complete-review");
+
+    // Submit the form (Save button inside the modal form).
+    fireEvent.click(await screen.findByTestId("button-physio-review-save"));
+
+    await waitFor(() => {
+      expect(api.createReview).toHaveBeenCalled();
+    });
+
+    // The completed row disappears and the summary updates to 1 today.
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-upcoming-review-1"),
+      ).toBeNull();
+    });
+    expect(
+      screen.getByTestId("text-physio-dashboard-upcoming-reviews-summary")
+        .textContent,
+    ).toContain("1 today");
+    expect(
+      screen.getByTestId("row-physio-dashboard-upcoming-review-2"),
+    ).toBeInTheDocument();
+  });
+
+  it("reschedules a row inline and removes it from the widget", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    api.upcomingReviews.mockResolvedValue({
+      reviews: [review({ id: 1, episodeId: 42, scheduledDate: today })],
+    });
+
+    render(<PhysioDashboard />);
+
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-upcoming-review-reschedule-1",
+      ),
+    );
+
+    const dateInput = await screen.findByTestId(
+      "input-physio-dashboard-upcoming-review-reschedule-1",
+    );
+    fireEvent.change(dateInput, { target: { value: nextWeek } });
+    fireEvent.click(
+      screen.getByTestId(
+        "button-physio-dashboard-upcoming-review-reschedule-save-1",
+      ),
+    );
+
+    await waitFor(() => {
+      expect(api.rescheduleReview).toHaveBeenCalledWith(1, nextWeek);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-upcoming-review-1"),
+      ).toBeNull();
+    });
   });
 });
 

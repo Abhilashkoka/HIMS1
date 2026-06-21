@@ -16,6 +16,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import {
   physioApi,
@@ -36,6 +43,7 @@ import {
   type PhysioPushStatus,
 } from "@/lib/physio-push";
 import { PhysioSubNav } from "./components/PhysioSubNav";
+import { ProgressReviewForm } from "./components/ProgressReviewForm";
 import { PhysioInboxRowItem, useInbox } from "./components/PhysioInbox";
 import { useOptionalAuth } from "@/contexts/AuthContext";
 
@@ -566,7 +574,14 @@ export default function PhysioDashboard() {
         onDisable={handleDisablePush}
       />
 
-      <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
+      <UpcomingReviewsCard
+        reviews={upcomingReviews}
+        today={today}
+        loading={loading}
+        onResolve={(id) =>
+          setUpcomingReviews((prev) => prev.filter((r) => r.id !== id))
+        }
+      />
 
       <OverdueReviewsCard
         reviews={overdueReviews}
@@ -833,11 +848,17 @@ function UpcomingReviewsCard({
   reviews,
   today,
   loading,
+  onResolve,
 }: {
   reviews: PhysioUpcomingReview[];
   today: string;
   loading: boolean;
+  // Task #1154 — invoked when an inline Complete or Reschedule action
+  // resolves a row so the parent can drop it from the widget and the
+  // overdue / today summary updates in place (no full reload).
+  onResolve: (id: number) => void;
 }) {
+  const { toast } = useToast();
   const overdueCount = useMemo(
     () => reviews.filter((r) => bucketReview(r.scheduledDate, today) === "overdue").length,
     [reviews, today],
@@ -846,6 +867,38 @@ function UpcomingReviewsCard({
     () => reviews.filter((r) => bucketReview(r.scheduledDate, today) === "today").length,
     [reviews, today],
   );
+
+  // Task #1154 — the row whose review form is open in the modal (or
+  // `null` when the dialog is closed). The full clinical review form
+  // (shared with the episode page) renders inside, pre-filled with the
+  // episode this row surfaced.
+  const [completing, setCompleting] = useState<PhysioUpcomingReview | null>(null);
+  // Inline reschedule state: the row id whose date picker is open, the
+  // edited date, and a busy flag so the Save button can show progress
+  // and disable the right row.
+  const [reschedulingId, setReschedulingId] = useState<number | null>(null);
+  const [editingDate, setEditingDate] = useState<string>("");
+  const [rescheduleBusy, setRescheduleBusy] = useState<number | null>(null);
+
+  const handleReschedule = async (r: PhysioUpcomingReview) => {
+    if (!editingDate || editingDate === r.scheduledDate) return;
+    setRescheduleBusy(r.id);
+    try {
+      await physioApi.rescheduleReview(r.id, editingDate);
+      onResolve(r.id);
+      setReschedulingId(null);
+      setEditingDate("");
+      toast({ title: "Review rescheduled" });
+    } catch (e) {
+      toast({
+        title: "Could not reschedule review",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setRescheduleBusy(null);
+    }
+  };
 
   return (
     <div
@@ -905,47 +958,170 @@ function UpcomingReviewsCard({
                 : bucket === "today"
                   ? "bg-amber-50/60"
                   : "";
+            const isRescheduling = reschedulingId === r.id;
+            const isSavingReschedule = rescheduleBusy === r.id;
             return (
               <li
                 key={r.id}
-                className={`px-4 py-2 flex items-center gap-3 ${rowClass}`}
+                className={`px-4 py-2 flex flex-col gap-2 ${rowClass}`}
                 data-testid={`row-physio-dashboard-upcoming-review-${r.id}`}
                 data-bucket={bucket}
               >
-                <span
-                  className={`h-2 w-2 rounded-full ${dotClass}`}
-                  aria-label={bucket}
-                  data-testid={`dot-physio-dashboard-upcoming-review-${r.id}`}
-                />
-                <span className="font-mono text-xs">
-                  {r.episodeNumber ?? `EP-${r.episodeId}`}
-                </span>
-                <span className="text-sm font-medium">{fmtPatientName(r)}</span>
-                {r.patientMrn && (
-                  <span className="text-xs text-muted-foreground">{r.patientMrn}</span>
-                )}
-                <span className="text-sm text-muted-foreground truncate max-w-[32ch]">
-                  {r.diagnosis ?? r.bodyRegion ?? "—"}
-                </span>
-                <span
-                  className={`ml-auto text-xs font-medium ${labelClass}`}
-                  data-testid={`label-physio-dashboard-upcoming-review-${r.id}`}
-                >
-                  {fmtDaysOffset(r.scheduledDate, today)}
-                </span>
-                <Link href={`/physio/episodes/${r.episodeId}`}>
-                  <a
-                    className="text-xs text-emerald-700 hover:underline"
-                    data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span
+                    className={`h-2 w-2 rounded-full ${dotClass}`}
+                    aria-label={bucket}
+                    data-testid={`dot-physio-dashboard-upcoming-review-${r.id}`}
+                  />
+                  <span className="font-mono text-xs">
+                    {r.episodeNumber ?? `EP-${r.episodeId}`}
+                  </span>
+                  <span className="text-sm font-medium">{fmtPatientName(r)}</span>
+                  {r.patientMrn && (
+                    <span className="text-xs text-muted-foreground">{r.patientMrn}</span>
+                  )}
+                  <span className="text-sm text-muted-foreground truncate max-w-[32ch]">
+                    {r.diagnosis ?? r.bodyRegion ?? "—"}
+                  </span>
+                  <span
+                    className={`ml-auto text-xs font-medium ${labelClass}`}
+                    data-testid={`label-physio-dashboard-upcoming-review-${r.id}`}
                   >
-                    Open
-                  </a>
-                </Link>
+                    {fmtDaysOffset(r.scheduledDate, today)}
+                  </span>
+                  {/*
+                    Task #1154 — inline actions. "Complete review" opens
+                    the full clinical review form in a modal (pre-filled
+                    with this episode); "Reschedule" parks the pending
+                    placeholder on a new date inline. Server-side RBAC
+                    matches the episode page (createReview →
+                    physio_assessments.create; rescheduleReview →
+                    physio_assessments.edit), so a clinician without
+                    permission gets a 403 toast on submit rather than a
+                    hidden button — same pattern as the overdue card.
+                  */}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setCompleting(r)}
+                    disabled={isRescheduling}
+                    data-testid={`button-physio-dashboard-upcoming-review-complete-${r.id}`}
+                  >
+                    <Check className="h-3 w-3 mr-1" />
+                    Complete review
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setReschedulingId(r.id);
+                      setEditingDate(r.scheduledDate ?? today);
+                    }}
+                    disabled={isRescheduling}
+                    data-testid={`button-physio-dashboard-upcoming-review-reschedule-${r.id}`}
+                  >
+                    <CalendarDays className="h-3 w-3 mr-1" />
+                    Reschedule
+                  </Button>
+                  <Link href={`/physio/episodes/${r.episodeId}`}>
+                    <a
+                      className="text-xs text-emerald-700 hover:underline"
+                      data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
+                    >
+                      Open
+                    </a>
+                  </Link>
+                </div>
+                {isRescheduling && (
+                  <div
+                    className="flex items-center gap-2 flex-wrap pl-1"
+                    data-testid={`row-physio-dashboard-upcoming-review-reschedule-${r.id}`}
+                  >
+                    <label
+                      className="text-xs text-muted-foreground"
+                      htmlFor={`upcoming-reschedule-${r.id}`}
+                    >
+                      New date:
+                    </label>
+                    <Input
+                      id={`upcoming-reschedule-${r.id}`}
+                      type="date"
+                      className="h-8 w-44 text-xs"
+                      value={editingDate}
+                      onChange={(e) => setEditingDate(e.target.value)}
+                      data-testid={`input-physio-dashboard-upcoming-review-reschedule-${r.id}`}
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => void handleReschedule(r)}
+                      disabled={
+                        isSavingReschedule ||
+                        !editingDate ||
+                        editingDate === r.scheduledDate
+                      }
+                      data-testid={`button-physio-dashboard-upcoming-review-reschedule-save-${r.id}`}
+                    >
+                      {isSavingReschedule ? "Saving…" : "Save"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setReschedulingId(null);
+                        setEditingDate("");
+                      }}
+                      disabled={isSavingReschedule}
+                      data-testid={`button-physio-dashboard-upcoming-review-reschedule-cancel-${r.id}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           })}
         </ul>
       )}
+
+      {/*
+        Task #1154 — the "Complete review" modal. Renders the same
+        clinical review form used on the episode page (layout="modal"),
+        pre-filled with the surfaced episode. On a successful create the
+        row is dropped from the widget and the dialog closes; the form
+        owns its own success/error toasts.
+      */}
+      <Dialog
+        open={completing != null}
+        onOpenChange={(open) => {
+          if (!open) setCompleting(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-3xl max-h-[85vh] overflow-y-auto"
+          data-testid="dialog-physio-dashboard-complete-review"
+        >
+          <DialogHeader>
+            <DialogTitle>Complete progress review</DialogTitle>
+            {completing && (
+              <DialogDescription data-testid="text-physio-dashboard-complete-review-context">
+                {(completing.episodeNumber ?? `EP-${completing.episodeId}`)} ·{" "}
+                {fmtPatientName(completing)}
+              </DialogDescription>
+            )}
+          </DialogHeader>
+          {completing && (
+            <ProgressReviewForm
+              layout="modal"
+              episodeId={completing.episodeId}
+              onSaved={(_review, isEdit) => {
+                if (!isEdit && completing) onResolve(completing.id);
+                setCompleting(null);
+              }}
+              onCancel={() => setCompleting(null)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
