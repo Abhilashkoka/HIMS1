@@ -28,14 +28,23 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import {
   createPatientBillRow,
+  processBillItems,
   type CreatePatientBillItem,
 } from "../billing/create-bill";
+import {
+  emitBillingCancelled,
+  resolveCancellationCategory,
+} from "../public-api/domain-events";
 import {
   DEFAULT_PHYSIO_BILLING_RATES,
   PHYSIO_BILLING_RATE_KEYS,
   type PhysioBillingRates,
   type PhysioSettings,
 } from "./settings";
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
 
 /**
  * Either the global db or a drizzle transaction handle. Both expose
@@ -309,4 +318,232 @@ export async function applyPackageToSession(
     sessionsRemaining: consumed.totalSessions - consumed.sessionsUsed,
     billId: consumed.packageBillId,
   };
+}
+
+// ── Reversal path (Task #1072) ───────────────────────────────────
+// When a *signed* session is later cancelled, unlinked from its
+// package, or has its duration amended, the billing side-effects of
+// the original sign-off must be undone:
+//   - per-session bills are voided/refunded via the shared
+//     billing-engine cancellation path (`voidBillForSession`);
+//   - package-covered sessions hand their slot back to the package
+//     (`revertPackageForSession`);
+//   - duration amendments on an unpaid per-session bill re-price the
+//     existing row in place (`repriceBillForSession`).
+
+/**
+ * Inverse of `consumePackageForSession`: return one slot to a
+ * package row. Decrements `sessions_used` (floored at 0) and, when
+ * the package had just been exhausted, flips status `consumed` →
+ * `active` so it can take the freed slot again. Mirrors the
+ * package-only scope of `consumePackageForSession` — the caller is
+ * responsible for clearing the session's `billing_package_id` /
+ * `billing_item_id` linkage.
+ *
+ * Returns the post-update package row, or null when no matching
+ * active/consumed package was found (already cancelled/expired, or
+ * wrong patient) so the caller can decide whether that's an error.
+ */
+export async function revertPackageForSession(
+  packageId: number,
+  orgId: number,
+  patientId: number,
+  tx?: DbOrTx,
+): Promise<{ packageId: number; sessionsUsed: number; status: string; reopened: boolean } | null> {
+  const runner: DbOrTx = tx ?? db;
+  const r = await runner.execute(sql`
+    UPDATE physio_billing_packages
+       SET sessions_used = GREATEST(sessions_used - 1, 0),
+           status = CASE
+             WHEN status = 'consumed' AND sessions_used - 1 < total_sessions THEN 'active'
+             ELSE status
+           END,
+           updated_at = NOW()
+     WHERE id = ${packageId}
+       AND org_id = ${orgId}
+       AND patient_id = ${patientId}
+       AND status IN ('active', 'consumed')
+   RETURNING id, sessions_used AS "sessionsUsed", status,
+             (status = 'active') AS "wasReopenedCandidate"
+  `);
+  const rows = (r as unknown as { rows: Array<{ id: number; sessionsUsed: number; status: string }> }).rows;
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    packageId: row.id,
+    sessionsUsed: row.sessionsUsed,
+    status: row.status,
+    // We can't tell from the row alone whether THIS update reopened
+    // it, only that it's now active; callers treat `status === active`
+    // after a revert as "package is available again".
+    reopened: row.status === "active",
+  };
+}
+
+/**
+ * Void/refund a per-session `patient_bills` row using the exact same
+ * cancellation side-effects as `POST /billing/engine/bills/:id/cancel`:
+ * stamp `is_cancelled` + `cancellation_*`, force `payment_status` to
+ * `refunded`, and emit the `billing.cancelled` domain event so finance
+ * / public-api consumers stay in sync.
+ *
+ * Scoped by `patientId` (the bill must belong to the same patient as
+ * the session that referenced it) as a tenancy guard, since the
+ * caller already proved org/branch visibility of that session.
+ *
+ * Idempotent: a bill that is already cancelled returns
+ * `{ alreadyCancelled: true }` with no second event. When called
+ * inside a transaction the `billing.cancelled` emit is deferred via
+ * `emitDeferredEvent` so a rolled-back amend can't leave a ghost
+ * event — the caller MUST fire it once after the outer tx commits.
+ */
+export async function voidBillForSession(
+  billId: number,
+  orgId: number,
+  patientId: number,
+  opts: { reason: string; cancelledBy: number | null },
+  tx?: DbOrTx,
+): Promise<{ billId: number; alreadyCancelled: boolean; emitDeferredEvent?: () => void } | null> {
+  const runner: DbOrTx = tx ?? db;
+  const sel = await runner.execute(sql`
+    SELECT id, branch_id, bill_number, patient_id, bill_type, net_amount,
+           amount_paid, balance_due, payment_status, is_cancelled
+      FROM patient_bills
+     WHERE id = ${billId} AND patient_id = ${patientId}
+  `);
+  const bill = (sel as unknown as { rows: Array<Record<string, any>> }).rows[0];
+  if (!bill) return null;
+  if (bill.is_cancelled === true) {
+    return { billId, alreadyCancelled: true };
+  }
+
+  const cancellationCategory = await resolveCancellationCategory(orgId, opts.reason);
+
+  await runner.execute(sql`
+    UPDATE patient_bills SET
+      is_cancelled = true,
+      cancellation_reason = ${opts.reason},
+      cancellation_category = ${cancellationCategory},
+      cancelled_by = ${opts.cancelledBy},
+      cancelled_at = NOW(),
+      payment_status = 'refunded',
+      last_updated_at = NOW()
+    WHERE id = ${billId}
+  `);
+
+  // Best-effort resolution of the canceller's display name/role so
+  // partner consumers don't have to translate the user id.
+  let cancelledByName: string | null = null;
+  let cancelledByRole: string | null = null;
+  if (opts.cancelledBy != null) {
+    try {
+      const u = await runner.execute(sql`
+        SELECT full_name, role FROM auth_users WHERE id = ${opts.cancelledBy} LIMIT 1
+      `);
+      const row = (u as unknown as { rows: Array<Record<string, any>> }).rows[0];
+      if (row) {
+        cancelledByName = row.full_name ?? null;
+        cancelledByRole = row.role ?? null;
+      }
+    } catch {
+      // Non-fatal — the event still fires without the display name.
+    }
+  }
+
+  const emit = () =>
+    emitBillingCancelled({
+      orgId,
+      bill: {
+        id: Number(bill.id),
+        bill_number: bill.bill_number,
+        patient_id: bill.patient_id,
+        bill_type: bill.bill_type,
+        branch_id: bill.branch_id,
+        net_amount: bill.net_amount,
+        amount_paid: bill.amount_paid,
+        balance_due: bill.balance_due,
+        payment_status: "refunded",
+      },
+      reason: opts.reason,
+      cancelledBy: opts.cancelledBy,
+      cancelledByName,
+      cancelledByRole,
+      cancellationCategory,
+    });
+
+  // Defer the emit when running inside a transaction so a later
+  // rollback can't strand a `billing.cancelled` event; otherwise fire
+  // it synchronously to preserve standalone semantics.
+  if (tx) {
+    return { billId, alreadyCancelled: false, emitDeferredEvent: emit };
+  }
+  emit();
+  return { billId, alreadyCancelled: false };
+}
+
+/**
+ * Re-price an existing per-session `patient_bills` row after the
+ * session's duration was amended. Recomputes the single line item
+ * (rate × ceil(duration/30) for treatment sessions) and rewrites the
+ * bill's totals in place.
+ *
+ * Refuses (throws 409) when the bill can no longer be safely
+ * re-priced — already cancelled, or any money has been collected
+ * (`amount_paid > 0` / a paid/partial/refunded status). The caller
+ * surfaces these as a warning so the operator issues a manual
+ * adjustment instead.
+ */
+export async function repriceBillForSession(
+  session: SessionForBilling,
+  billId: number,
+  settings: PhysioSettings,
+  tx?: DbOrTx,
+): Promise<{ billId: number; netAmount: number; quantity: number; unitRate: number; rateKey: keyof PhysioBillingRates }> {
+  const runner: DbOrTx = tx ?? db;
+  const sel = await runner.execute(sql`
+    SELECT id, is_cancelled, payment_status, amount_paid
+      FROM patient_bills
+     WHERE id = ${billId} AND patient_id = ${session.patientId}
+  `);
+  const bill = (sel as unknown as { rows: Array<Record<string, any>> }).rows[0];
+  if (!bill) {
+    throw Object.assign(new Error("bill not found"), { status: 404, code: "BILL_NOT_FOUND" });
+  }
+  if (bill.is_cancelled === true) {
+    throw Object.assign(new Error("bill cancelled"), { status: 409, code: "BILL_LOCKED" });
+  }
+  const amountPaid = Number(bill.amount_paid) || 0;
+  const status = String(bill.payment_status ?? "");
+  if (amountPaid > 0 || ["paid", "partial", "refunded"].includes(status)) {
+    throw Object.assign(new Error("bill already paid"), {
+      status: 409,
+      code: "BILL_ALREADY_PAID",
+      message: "Bill already has a payment; cancel and re-issue to change the amount",
+    });
+  }
+
+  const rateKey = rateKeyForSession(session.sessionType, session.ipdSession);
+  const unitRate = unitRateFromSettings(settings, rateKey);
+  const quantity = quantityForSession(rateKey, session.durationMinutes);
+  const gstRate = Number(settings.physioBillingGstRate) || 0;
+  const items: CreatePatientBillItem[] = [
+    { serviceName: descriptionFor(rateKey, quantity), quantity, unitRate, gstRate },
+  ];
+  const totals = processBillItems(items);
+  const netAmount = round2(totals.totalNet);
+
+  await runner.execute(sql`
+    UPDATE patient_bills SET
+      items = ${JSON.stringify(totals.processed)}::jsonb,
+      subtotal = ${String(round2(totals.subtotal))},
+      discount_amount = ${String(round2(totals.totalDiscount))},
+      taxable_amount = ${String(round2(totals.totalTaxable))},
+      gst_amount = ${String(round2(totals.totalGst))},
+      net_amount = ${String(netAmount)},
+      balance_due = ${String(netAmount)},
+      last_updated_at = NOW()
+    WHERE id = ${billId}
+  `);
+
+  return { billId, netAmount, quantity, unitRate, rateKey };
 }

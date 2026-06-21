@@ -26,3 +26,4 @@
 - [bootstrapWebhooks concurrent DDL race](bootstrap-webhooks-concurrent-ddl.md) — runs twice concurrently at boot; new tables must isolate CREATE TABLE + swallow 23505/42P07, then index separately.
 - [Physio episode documents storage](physio-episode-documents.md) — base64→backend→GCS pattern (mirror symptom-photo-storage); runtime DDL bootstrap, branch-scope via parent episode, signed GET URLs re-minted per list.
 - [Physio patient bills org-scope](physio-patient-bills-org-scope.md) — patient_bills.org_id is unreliable (defaults 1, never set); scope physio bills via physio_billing_packages/physio_session_notes subquery.
+- [Physio billing test doctor_id FK](physio-bill-doctor-fk.md) — dev DB has patient_bills.doctor_id→doctors FK; per-session bill uses physio_id (defaults to JWT user, not a doctor) so tests must create sessions with a seeded DOCTOR_ID as physioId.

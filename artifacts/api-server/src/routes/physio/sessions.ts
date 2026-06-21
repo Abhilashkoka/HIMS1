@@ -38,6 +38,9 @@ import { patientsTable } from "@workspace/db";
 import {
   applyPackageToSession,
   createBillForSession,
+  repriceBillForSession,
+  revertPackageForSession,
+  voidBillForSession,
   PHYSIO_SESSION_TYPES,
   type SessionForBilling,
 } from "../../services/physio/billing";
@@ -640,7 +643,13 @@ router.get(
 );
 
 // ── PUT /sessions/:id ────────────────────────────────────────────
-const updateBody = createBody.partial().extend({});
+// `billingPackageId` is additionally made `nullable` here (the create
+// schema only accepts a positive id) so an operator can *unlink* a
+// signed session from its package by sending `null`, which triggers
+// the Task #1072 package-revert reversal path.
+const updateBody = createBody.partial().extend({
+  billingPackageId: z.number().int().positive().nullable().optional(),
+});
 
 router.put(
   "/physio/sessions/:id",
@@ -663,9 +672,15 @@ router.put(
             id: physioSessionNotesTable.id,
             episodeId: physioSessionNotesTable.episodeId,
             patientId: physioSessionNotesTable.patientId,
+            branchId: physioSessionNotesTable.branchId,
             sessionDate: physioSessionNotesTable.sessionDate,
             sessionTime: physioSessionNotesTable.sessionTime,
+            durationMinutes: physioSessionNotesTable.durationMinutes,
             attendanceStatus: physioSessionNotesTable.attendanceStatus,
+            sessionType: physioSessionNotesTable.sessionType,
+            ipdSession: physioSessionNotesTable.ipdSession,
+            billingItemId: physioSessionNotesTable.billingItemId,
+            billingPackageId: physioSessionNotesTable.billingPackageId,
             signedAt: physioSessionNotesTable.signedAt,
           })
           .from(physioSessionNotesTable)
@@ -679,8 +694,27 @@ router.put(
         if (!existing) {
           throw Object.assign(new Error("not found"), { status: 404, code: "NOT_FOUND" });
         }
-        if (existing.signedAt) {
-          throw Object.assign(new Error("locked"), { status: 409, code: "SESSION_LOCKED" });
+        const isSigned = !!existing.signedAt;
+        // Task #1072 — a signed session note is otherwise immutable, but
+        // we now allow a *narrow* set of billing-affecting amendments so
+        // the matching bill / package counter can be reversed instead of
+        // leaving operators to do it by hand. Any edit touching clinical
+        // content is still rejected with SESSION_LOCKED. The allowed keys
+        // are: cancelling attendance, amending duration (re-price), and
+        // unlinking the package (billingPackageId → null).
+        if (isSigned) {
+          const ALLOWED_ON_SIGNED = new Set<string>([
+            "attendanceStatus",
+            "cancellationReason",
+            "durationMinutes",
+            "billingPackageId",
+          ]);
+          const disallowed = Object.keys(parsed.data).filter(
+            (k) => !ALLOWED_ON_SIGNED.has(k),
+          );
+          if (disallowed.length > 0) {
+            throw Object.assign(new Error("locked"), { status: 409, code: "SESSION_LOCKED" });
+          }
         }
         const ep = await loadVisibleEpisode(req, existing.episodeId);
         if (!ep) {
@@ -798,6 +832,106 @@ router.put(
             `);
           }
         }
+        // Task #1072 — reverse the sign-off billing side-effects when a
+        // signed session is cancelled, unlinked from a package, or has
+        // its duration amended. Runs inside the same tx so the bill /
+        // package row and the session edit commit (or roll back)
+        // together. `billingEmit` carries the deferred billing.cancelled
+        // event so it fires only after the tx commits.
+        let billing: Record<string, unknown> | undefined;
+        let billingEmit: (() => void) | undefined;
+        if (isSigned) {
+          const wasAttended = ATTENDED_STATUSES.has(
+            existing.attendanceStatus as AttendanceStatus,
+          );
+          const nowCancelled =
+            parsed.data.attendanceStatus !== undefined &&
+            !ATTENDED_STATUSES.has(finalStatus);
+          const unlinkPackage =
+            parsed.data.billingPackageId === null && existing.billingPackageId != null;
+          const durationChanged =
+            parsed.data.durationMinutes !== undefined &&
+            parsed.data.durationMinutes !== existing.durationMinutes;
+
+          if ((nowCancelled && wasAttended) || unlinkPackage) {
+            if (existing.billingPackageId != null) {
+              // Package-covered session: return the slot to the package
+              // and drop the session's billing linkage. No patient_bills
+              // row is touched — the package's purchase bill covers many
+              // sessions.
+              const reverted = await revertPackageForSession(
+                existing.billingPackageId,
+                orgId,
+                existing.patientId,
+                tx,
+              );
+              patch.billingPackageId = null;
+              patch.billingItemId = null;
+              billing = {
+                reversed: "package",
+                packageId: existing.billingPackageId,
+                packageReopened: reverted?.reopened ?? false,
+                sessionsUsed: reverted?.sessionsUsed ?? null,
+              };
+            } else if (existing.billingItemId != null) {
+              // Per-session bill: void/refund via the shared cancellation
+              // path. billing_item_id keeps pointing at the now-cancelled
+              // bill for audit.
+              const voided = await voidBillForSession(
+                existing.billingItemId,
+                orgId,
+                existing.patientId,
+                {
+                  reason:
+                    (parsed.data.cancellationReason as string | undefined) ??
+                    "Physiotherapy session cancelled after sign-off",
+                  cancelledBy: req.user?.userId ?? null,
+                },
+                tx,
+              );
+              billingEmit = voided?.emitDeferredEvent;
+              billing = {
+                reversed: "bill",
+                billId: existing.billingItemId,
+                alreadyCancelled: voided?.alreadyCancelled ?? false,
+              };
+            }
+          } else if (
+            durationChanged &&
+            existing.billingItemId != null &&
+            existing.billingPackageId == null &&
+            wasAttended
+          ) {
+            // Duration amended on a still-attended per-session bill —
+            // re-price it in place. Throws BILL_ALREADY_PAID / BILL_LOCKED
+            // (→ 409) when money has been collected, rolling back the
+            // whole amend so the operator is warned instead of silently
+            // diverging the bill from the note.
+            const settings = await getPhysioSettings(orgId);
+            const repriced = await repriceBillForSession(
+              {
+                id: existing.id,
+                orgId,
+                branchId: existing.branchId,
+                patientId: existing.patientId,
+                physioId: null,
+                sessionType: existing.sessionType as SessionForBilling["sessionType"],
+                durationMinutes:
+                  parsed.data.durationMinutes ?? existing.durationMinutes,
+                ipdSession: !!existing.ipdSession,
+              },
+              existing.billingItemId,
+              settings,
+              tx,
+            );
+            billing = {
+              repriced: true,
+              billId: repriced.billId,
+              netAmount: repriced.netAmount,
+              quantity: repriced.quantity,
+            };
+          }
+        }
         const [row] = await tx
           .update(physioSessionNotesTable)
           .set(patch as any)
@@ -808,8 +942,10 @@ router.put(
             ),
           )
           .returning();
-        return { row, lateNotify, ep };
+        return { row, lateNotify, ep, billing, billingEmit };
       });
+      // Tx committed — safe to fire the deferred billing.cancelled event.
+      result.billingEmit?.();
       // Post-commit late-arrival notify (Task #1126). Mirrors the POST
       // path: fire only after the transaction commits so a rolled-back
       // edit can never produce a stranded notification row.
@@ -827,12 +963,16 @@ router.put(
           lateByMinutes: result.lateNotify.lateByMinutes,
         });
       }
-      res.json(result.row);
+      res.json(
+        result.billing
+          ? { ...(result.row as Record<string, unknown>), billing: result.billing }
+          : result.row,
+      );
     } catch (err: any) {
       const status = err?.status ?? 500;
       const code = err?.code ?? "PHYSIO_SESSION_UPDATE_FAILED";
       if (status >= 500) req.log?.error?.({ err }, "physio session update failed");
-      res.status(status).json({ code });
+      res.status(status).json({ code, ...(err?.message ? { message: err.message } : {}) });
     }
   },
 );
