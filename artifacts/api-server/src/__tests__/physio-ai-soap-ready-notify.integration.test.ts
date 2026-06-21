@@ -31,6 +31,7 @@ import { sql } from "drizzle-orm";
 
 import { updatePhysioSettings } from "../services/physio/settings";
 import { buildPhysioEpisodeSoapDraftUrl } from "../services/physio/scheduler";
+import { renderForRow } from "../services/physio/notifications-dispatcher";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1233${process.pid}`;
@@ -53,9 +54,9 @@ async function seedFixtures(): Promise<void> {
     ON CONFLICT (id) DO NOTHING;
   `);
   await db.execute(sql`
-    INSERT INTO doctors (id, first_name, last_name, specialization, department_id, phone, license_number, is_available, org_id)
+    INSERT INTO doctors (id, first_name, last_name, specialization, department_id, phone, email, license_number, is_available, org_id)
     VALUES (${DOCTOR_ID}, 'AI', 'Therapist', 'Physiotherapy', ${DEPT_ID}, '+10000001233',
-            ${`PHY-AI-${TAG}`}, true, ${ORG_ID})
+            ${`phy-ai-${TAG}@test.local`}, ${`PHY-AI-${TAG}`}, true, ${ORG_ID})
     ON CONFLICT (id) DO NOTHING;
   `);
   await db.execute(sql`
@@ -231,10 +232,10 @@ describe("Task #1233 — physio_ai_soap_ready emit", () => {
     await flushEmit();
 
     const notifs = await fetchSoapReadyNotifs();
-    // Registry: physio_ai_soap_ready ships in_app only.
-    expect(notifs).toHaveLength(1);
-    const row = notifs[0]!;
-    expect(row.channel).toBe("in_app");
+    // Task #1240 — the registry now fans out in_app + email.
+    expect(notifs).toHaveLength(2);
+    const row = notifs.find((n) => n.channel === "in_app")!;
+    expect(row).toBeTruthy();
     expect(row.recipient_type).toBe("physio");
     expect(row.recipient_id).toBe(DOCTOR_ID);
     expect(row.episode_id).toBe(epId);
@@ -253,6 +254,74 @@ describe("Task #1233 — physio_ai_soap_ready emit", () => {
     expect(String(payload["link"])).toContain(`soapDraftId=${sId}`);
   });
 
+  it("also emails the assigned physio with the deep-link in the body", async () => {
+    const epId = await createEpisode(DOCTOR_ID);
+    const sId = await createSession(epId);
+
+    const res = await callGenerateSoap(epId, sId);
+    expect(res.status).toBe(200);
+    await flushEmit();
+
+    const notifs = await fetchSoapReadyNotifs();
+    const email = notifs.find((n) => n.channel === "email")!;
+    expect(email, "expected an email row").toBeTruthy();
+    expect(email.recipient_type).toBe("physio");
+    expect(email.recipient_id).toBe(DOCTOR_ID);
+    expect(email.episode_id).toBe(epId);
+    const link = buildPhysioEpisodeSoapDraftUrl(epId, sId);
+    expect(email.payload?.["link"]).toBe(link);
+
+    // Body shape: the dispatcher renderer produces a subject + a
+    // plaintext "Open: <link>" line and an HTML anchor to the same
+    // deep-link, so a therapist who hasn't opened HIMS today can
+    // jump straight to the draft from their inbox.
+    const rendered = renderForRow({
+      id: email.id,
+      org_id: ORG_ID,
+      episode_id: email.episode_id,
+      appointment_id: null,
+      recipient_type: email.recipient_type,
+      recipient_id: email.recipient_id,
+      recipient: `phy-ai-${TAG}@test.local`,
+      notification_type: "physio_ai_soap_ready",
+      channel: "email",
+      message: email.message,
+      payload: email.payload,
+    } as any);
+    expect(rendered.subject).toMatch(/AI SOAP draft/i);
+    expect(rendered.text).toContain(`Open: ${link}`);
+    // The HTML anchor href escapes `&` to `&amp;`, so assert on the
+    // un-escaped path segments rather than the whole URL string.
+    expect(rendered.html).toContain(`/physio/episodes/${epId}`);
+    expect(rendered.html).toContain(`soapDraftId=${sId}`);
+    expect(rendered.html).toContain("Open in HIMS");
+  });
+
+  it("emails the physio at most once per day across multiple sessions", async () => {
+    const epId = await createEpisode(DOCTOR_ID);
+    const sId1 = await createSession(epId);
+    const sId2 = await createSession(epId);
+
+    let res = await callGenerateSoap(epId, sId1);
+    expect(res.status).toBe(200);
+    await flushEmit();
+
+    res = await callGenerateSoap(epId, sId2);
+    expect(res.status).toBe(200);
+    // Give the second emit a chance to write its rows.
+    await new Promise((r) => setTimeout(r, 200));
+
+    const notifs = await fetchSoapReadyNotifs();
+    const inApp = notifs.filter((n) => n.channel === "in_app");
+    const emails = notifs.filter((n) => n.channel === "email");
+    // Both sessions light up the bell, but only the first session
+    // ships an email — the per-(org, physio, day) dedup suppresses
+    // the second.
+    expect(inApp).toHaveLength(2);
+    expect(emails).toHaveLength(1);
+    expect(emails[0]!.payload?.["sessionId"]).toBe(sId1);
+  });
+
   it("does not stack the inbox when the same session is regenerated", async () => {
     const epId = await createEpisode(DOCTOR_ID);
     const sId = await createSession(epId);
@@ -260,13 +329,15 @@ describe("Task #1233 — physio_ai_soap_ready emit", () => {
     let res = await callGenerateSoap(epId, sId);
     expect(res.status).toBe(200);
     await flushEmit();
-    expect(await fetchSoapReadyNotifs()).toHaveLength(1);
+    // First generation writes both the in_app + email rows.
+    expect(await fetchSoapReadyNotifs()).toHaveLength(2);
 
     res = await callGenerateSoap(epId, sId);
     expect(res.status).toBe(200);
     // Give the second emit a chance to (try to) write a row.
     await new Promise((r) => setTimeout(r, 200));
-    expect(await fetchSoapReadyNotifs()).toHaveLength(1);
+    // Per-session dedup blocks the whole event, so still 2 rows.
+    expect(await fetchSoapReadyNotifs()).toHaveLength(2);
   });
 
   it("skips when the episode has no primary physio", async () => {

@@ -170,7 +170,18 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // (which only renders physio-addressed rows).
   { type: "physio_review_digest_admin",   channels: ["email"],             recipient: "department", label: "Daily review digest (admin roll-up)" },
   { type: "physio_discharge_letter_sent", channels: ["email"],             recipient: "doctor",     label: "Discharge letter sent" },
-  { type: "physio_ai_soap_ready",         channels: ["in_app"],            recipient: "physio",     label: "AI SOAP draft ready" },
+  // Task #1240 — AI SOAP drafts ride both the in-app bell (so the
+  // assigned physio sees them on next sign-in) and email (so a
+  // therapist who hasn't opened HIMS today still hears a draft is
+  // waiting). Mirrors the physio_review_due pattern from Task #1119:
+  // the dispatcher renders the email body with the `payload.link`
+  // deep-link to the episode's Sessions tab. The email channel is
+  // de-duped per (org, physio, day) at the emit site (routes/physio/
+  // ai.ts emitPhysioAiSoapReady) so re-generating a draft — or new
+  // drafts across several sessions in one day — never spams the
+  // therapist's inbox with more than one email per day, while the
+  // in-app bell still records one row per session.
+  { type: "physio_ai_soap_ready",         channels: ["in_app", "email"],   recipient: "physio",     label: "AI SOAP draft ready" },
   { type: "physio_noshow_risk_high",      channels: ["in_app"],            recipient: "coordinator",label: "High no-show risk patient" },
   { type: "physio_ipd_surgeon_alert",     channels: ["in_app", "sms"],     recipient: "surgeon",    label: "IPD physio alert" },
   { type: "physio_ipd_alert_acknowledged",channels: ["in_app"],            recipient: "physio",     label: "IPD alert acknowledged" },

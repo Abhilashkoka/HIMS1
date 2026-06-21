@@ -27,7 +27,11 @@ import {
   type PhysioSettings,
 } from "../../services/physio/settings";
 import type { PhysioAiFn } from "../../services/physio/aiTypes";
-import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import {
+  recordPhysioEvent,
+  recordPhysioNotification,
+  type PhysioNotificationChannel,
+} from "../../services/physio/notificationTypes";
 import { buildPhysioEpisodeSoapDraftUrl } from "../../services/physio/scheduler";
 import { isNotificationMuted } from "../../services/physio/snoozes";
 
@@ -256,10 +260,36 @@ async function emitPhysioAiSoapReady(p: {
   const dupeRows = (dupeRes as unknown as { rows?: Array<{ n: number }> }).rows ?? [];
   if (dupeRows.length > 0) return;
 
+  // Task #1240 — the in-app bell row is written for every new draft
+  // (one per session, already guarded by the per-session dupe check
+  // above), but the email channel is de-duped per (org, physio, day):
+  // a therapist who generates drafts across several sessions in one
+  // day — or whose draft is regenerated for a fresh session — gets at
+  // most one "draft ready" email per day, while every session still
+  // lights up the bell. We resolve the channel set here rather than
+  // letting `recordPhysioEvent` fan out the full registry list so the
+  // email row is skipped once one already exists for today.
+  const channels: PhysioNotificationChannel[] = ["in_app"];
+  const emailDupeRes = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+      FROM physio_notifications_log
+     WHERE org_id = ${p.orgId}
+       AND recipient_type = 'physio'
+       AND recipient_id = ${physioId}
+       AND notification_type = 'physio_ai_soap_ready'
+       AND channel = 'email'
+       AND created_at >= date_trunc('day', NOW())
+     LIMIT 1
+  `);
+  const emailDupeRows =
+    (emailDupeRes as unknown as { rows?: Array<{ n: number }> }).rows ?? [];
+  if (emailDupeRows.length === 0) channels.push("email");
+
   const link = buildPhysioEpisodeSoapDraftUrl(p.episodeId, p.sessionId);
-  await recordPhysioEvent("physio_ai_soap_ready", {
+  const base = {
     orgId: p.orgId,
     episodeId: p.episodeId,
+    recipientType: "physio" as const,
     recipientId: physioId,
     message: "AI SOAP draft ready for review",
     payload: {
@@ -269,7 +299,16 @@ async function emitPhysioAiSoapReady(p: {
       episodeId: p.episodeId,
       link,
     },
-  });
+  };
+  await Promise.all(
+    channels.map((channel) =>
+      recordPhysioNotification({
+        ...base,
+        notificationType: "physio_ai_soap_ready",
+        channel,
+      }),
+    ),
+  );
 }
 
 /** Normalise a protocol/surgery label for fuzzy matching. */
