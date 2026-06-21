@@ -251,6 +251,16 @@ import {
   getSlowVisitsQueryRetentionStats,
   getSlowVisitsQueryDetail,
 } from "../services/public-api/visits-slow-queries";
+import {
+  bootstrapPatientsSlowQueries,
+  getSlowPatientsQueryConfig,
+  setSlowPatientsQueryConfig,
+  recordSlowPatientsQuery,
+  summarizePatientsPlan,
+  listSlowPatientsQueries,
+  getSlowPatientsQueryRetentionStats,
+  getSlowPatientsQueryDetail,
+} from "../services/public-api/patients-slow-queries";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 // Reused to render the `/v1/bills` and `/v1/visits` SELECTs to
@@ -274,6 +284,7 @@ void Promise.all([
   bootstrapPatientsRegisteredAtIndexes(),
   bootstrapBillsSlowQueries(),
   bootstrapVisitsSlowQueries(),
+  bootstrapPatientsSlowQueries(),
 ]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
 );
@@ -6398,7 +6409,13 @@ router.get(
     const toFilter = range.to
       ? sql`AND ${dateColumn} <= ${range.to.toISOString()}`
       : sql``;
-    const rows = await db.execute(sql`
+    // Build the SELECT once so we can re-issue it through EXPLAIN if the
+    // call ends up being slow. Using the same Drizzle SQL fragment keeps
+    // the planner-visible query text byte-identical between the SELECT
+    // below and the EXPLAIN we run only on the slow path — which is what
+    // makes "the plan we capture matches the plan that ran" hold without
+    // paying for ANALYZE on every request.
+    const patientsSelect = sql`
       SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
              p.phone, p.email, p.blood_group, p.abha_id, p.status,
              p.registered_at, p.created_at
@@ -6408,10 +6425,66 @@ router.get(
         ${toFilter}
       ORDER BY p.id ASC
       LIMIT ${limit}
-    `);
+    `;
+    const k = req.apiKey!;
+    const t0 = Date.now();
+    const rows = await db.execute(patientsSelect);
+    const dbTimeMs = Date.now() - t0;
     const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;
     const nextCursor = data.length === limit ? data[data.length - 1].id : null;
     res.json({ data, nextCursor });
+
+    // Slow-call audit — happens AFTER res.json so the partner's TTFB is
+    // unaffected by the EXPLAIN + INSERT we may run here. Errors are
+    // swallowed: we never want a slow-log write to surface as a
+    // partner-facing failure. Mirrors the `/v1/bills` + `/v1/visits`
+    // slow-query audit.
+    try {
+      const cfg = await getSlowPatientsQueryConfig(k.orgId);
+      if (dbTimeMs >= cfg.thresholdMs && Math.random() < cfg.sampleRate) {
+        const planRows = (await db.execute(sql`
+          EXPLAIN (FORMAT JSON) ${patientsSelect}
+        `)) as unknown as { rows: Array<{ "QUERY PLAN": unknown }> };
+        const rawPlan = planRows.rows[0]?.["QUERY PLAN"];
+        const plan = summarizePatientsPlan(rawPlan);
+        if (plan) {
+          // Render the exact SELECT to parametrised SQL so the admin
+          // drill-in drawer can show the query an engineer needs to
+          // reproduce the plan. Rendering is best-effort — never let it
+          // sink the audit write.
+          let sqlText: string | null = null;
+          let sqlParams: unknown[] | null = null;
+          try {
+            const rendered = billsSlowQueryDialect.sqlToQuery(patientsSelect);
+            sqlText = rendered.sql;
+            sqlParams = rendered.params as unknown[];
+          } catch {
+            sqlText = null;
+            sqlParams = null;
+          }
+          await recordSlowPatientsQuery({
+            orgId: k.orgId,
+            branchId: k.branchId ?? null,
+            apiKeyId: k.id,
+            filters: {
+              limit,
+              cursor,
+              from: range.from ? range.from.toISOString() : null,
+              to: range.to ? range.to.toISOString() : null,
+              dateField: dateFieldRes.value,
+            },
+            dbTimeMs,
+            rowCount: data.length,
+            plan,
+            planJson: rawPlan ?? null,
+            sqlText,
+            sqlParams,
+          });
+        }
+      }
+    } catch (e) {
+      console.error("[PublicAPI] slow-patients audit write failed:", (e as Error).message);
+    }
   }
 );
 
@@ -7199,6 +7272,148 @@ router.get(
     }
     const scope = resolveRequestBranchScope(req);
     const detail = await getSlowVisitsQueryDetail(orgId, scope, id);
+    if (!detail) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    res.json(detail);
+  }
+);
+
+// ── Admin: slow `/v1/patients` audit log ─────────────────────────────────
+//
+// Reads the per-org slow-query log captured by the `/v1/patients` route
+// above. Same semantics as the bills + visits listings so the admin
+// Webhooks page can render all three surfaces side by side:
+//
+//   - org-admin / super-admin see every row in their org
+//   - branch-scoped admins see rows for their branch_id PLUS rows from
+//     org-wide (NULL branch) API keys, since a regression on a root key
+//     would otherwise be invisible to the only admin watching the page
+//
+// Pagination matches the bills listing: limit (1-500) + offset, response
+// carries { rows, total, limit, offset }.
+router.get(
+  "/public-api/patients/slow-queries",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const limit = Number(req.query.limit) || 50;
+    const offset = Number(req.query.offset) || 0;
+    const out = await listSlowPatientsQueries(orgId, scope, { limit, offset });
+    res.json(out);
+  }
+);
+
+// Read the per-org slow-query threshold + sampling rate + retention.
+// Defaults are returned when no row exists yet so the admin UI always
+// renders a well-formed config form. Registered BEFORE the `:id` route
+// below so Express matches `config` to its own handler.
+router.get(
+  "/public-api/patients/slow-queries/config",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const cfg = await getSlowPatientsQueryConfig(orgId);
+    res.json(cfg);
+  }
+);
+
+// Update the per-org slow-query config. Branch admins are intentionally
+// NOT allowed to mutate this — it's a tenant-wide knob that affects
+// every API key in the org, so writes are restricted to org/super
+// admins (matching the bills + visits config routes).
+router.put(
+  "/public-api/patients/slow-queries/config",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      thresholdMs?: unknown;
+      sampleRate?: unknown;
+      retentionDays?: unknown;
+    };
+    const thresholdMs = Number(body.thresholdMs);
+    const sampleRate = Number(body.sampleRate);
+    // retentionDays is optional — omit to preserve the current value.
+    const retentionDays =
+      body.retentionDays === undefined || body.retentionDays === null
+        ? undefined
+        : Number(body.retentionDays);
+    try {
+      const cfg = await setSlowPatientsQueryConfig(orgId, {
+        thresholdMs,
+        sampleRate,
+        retentionDays,
+        updatedBy: userIdOf(req),
+      });
+      res.json(cfg);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  }
+);
+
+// Retention stats for the slow-query log. Surfaces the configured
+// window, the last background purge tick, and the org's current row
+// count + approximate bytes held. Branch admins see org-wide +
+// their-branch rows only (matching the listing).
+router.get(
+  "/public-api/patients/slow-queries/retention-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const stats = await getSlowPatientsQueryRetentionStats(orgId, scope);
+    res.json(stats);
+  }
+);
+
+// Drill into one slow-query row. Registered LAST among the
+// `/patients/slow-queries*` routes so the literal `/config` and
+// `/retention-stats` paths above win — a `:id` param route declared
+// earlier would otherwise swallow those literal segments. Returns the
+// full record including the raw EXPLAIN tree + rendered SQL the list
+// omits. Same RBAC + branch-scope rules: anything outside scope (or a
+// missing id) returns 404 so ids can't be probed.
+router.get(
+  "/public-api/patients/slow-queries/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid id" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const detail = await getSlowPatientsQueryDetail(orgId, scope, id);
     if (!detail) {
       res.status(404).json({ error: "not found" });
       return;

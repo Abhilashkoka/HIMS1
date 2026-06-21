@@ -1,0 +1,623 @@
+/**
+ * Slow `/v1/patients` query audit log.
+ *
+ * The partner `/v1/patients` endpoint reads `patients` bounded by the
+ * caller's tenant scope and an optional registration-date window
+ * (`registered_at` / `created_at`, see the `dateField=` toggle). Indexes
+ * exist for that scan (`bootstrapVisitsPatientsIndexes` +
+ * `bootstrapPatientsRegisteredAtIndexes`), but there's no way to *notice*
+ * when the planner stops picking them — a regression (a stats blowup, an
+ * extreme date window, or a missing ANALYZE flipping the plan to a
+ * sequential scan over `patients`) would be invisible until a partner
+ * complains the endpoint got slow.
+ *
+ * This service mirrors the slow `/v1/bills` + `/v1/visits` audit logs
+ * (`bills-slow-queries.ts` / `visits-slow-queries.ts`) for the patients
+ * endpoint: it captures slow `/v1/patients` calls into a dedicated
+ * per-org log so ops can triage regressions proactively. Recording is
+ * gated behind a per-org threshold + sampling rate so chatty partners
+ * can't fill the log during a single regression. Each slow row stores:
+ *
+ *   - org_id / branch_id (the API key's tenant scope)
+ *   - api_key_id of the caller (for fingerprinting)
+ *   - filters JSONB (from, to, dateField, limit, cursor)
+ *   - db_time_ms (how long the SELECT itself took)
+ *   - row_count (how many rows the partner pulled)
+ *   - top_node_type (`Limit`, `Index Scan`, `Seq Scan`, …)
+ *   - plan_summary (one-line `Limit -> Index Scan using …`)
+ *   - indexes_used (TEXT[])
+ *   - seq_scan (true when any node in the plan is a Seq Scan over patients)
+ *
+ * The capture path runs `EXPLAIN (FORMAT JSON)` (without ANALYZE — the
+ * actual SELECT was already executed and we don't want to double the
+ * cost) on the same SQL text the route built. The query text is byte-
+ * identical so the planner picks the same plan it just used.
+ *
+ * Config (per-org singleton row):
+ *   - thresholdMs    (default 250)
+ *   - sampleRate     (default 1.0 — log every slow call)
+ *   - retentionDays  (default 30)
+ *
+ * RBAC: lifecycle and listing are admin-only (`org_admin`,
+ * `super_admin`, `branch_admin`). Branch-scoped admins only see rows for
+ * branches in their scope (and the always-NULL "org-wide" rows that
+ * came from non-branch-scoped API keys are also visible to them so a
+ * regression on the root key isn't invisible to a branch-pinned admin).
+ */
+
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+
+let bootstrapped = false;
+
+export const DEFAULT_SLOW_PATIENTS_THRESHOLD_MS = 250;
+export const DEFAULT_SLOW_PATIENTS_SAMPLE_RATE = 1.0;
+// How long a sampled slow-query row is kept before the background
+// purger deletes it. Per-org config (parallel to the threshold +
+// sample-rate knobs). 30 days matches the bills/visits slow-query purger.
+export const DEFAULT_SLOW_PATIENTS_RETENTION_DAYS = 30;
+// Upper bound on the retention knob so a fat-finger can't effectively
+// disable purging by setting a multi-year window. ~5 years.
+export const MAX_SLOW_PATIENTS_RETENTION_DAYS = 1825;
+
+export async function bootstrapPatientsSlowQueries(): Promise<void> {
+  if (bootstrapped) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS public_api_patients_slow_queries (
+      id              BIGSERIAL PRIMARY KEY,
+      org_id          INTEGER NOT NULL,
+      branch_id       INTEGER,
+      api_key_id      BIGINT,
+      filters         JSONB NOT NULL,
+      db_time_ms      INTEGER NOT NULL,
+      row_count       INTEGER NOT NULL,
+      top_node_type   TEXT,
+      plan_summary    TEXT NOT NULL,
+      indexes_used    TEXT[] NOT NULL DEFAULT '{}',
+      seq_scan        BOOLEAN NOT NULL DEFAULT false,
+      plan_json       JSONB,
+      sql_text        TEXT,
+      sql_params      JSONB,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS public_api_patients_slow_queries_org_idx
+      ON public_api_patients_slow_queries (org_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS public_api_patients_slow_queries_branch_idx
+      ON public_api_patients_slow_queries (org_id, branch_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS public_api_patients_slow_query_config (
+      org_id        INTEGER PRIMARY KEY,
+      threshold_ms  INTEGER NOT NULL,
+      sample_rate   DOUBLE PRECISION NOT NULL,
+      retention_days INTEGER NOT NULL DEFAULT ${sql.raw(
+        String(DEFAULT_SLOW_PATIENTS_RETENTION_DAYS),
+      )},
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by    INTEGER
+    );
+
+    -- Singleton row that records the last purger tick so the admin UI
+    -- (and any other replica) sees the same "last ran" / rows-cleared
+    -- figures even after a restart. Mirrors the bills purge-state table.
+    CREATE TABLE IF NOT EXISTS public_api_patients_slow_query_purge_state (
+      id                 INTEGER PRIMARY KEY DEFAULT 1,
+      last_purge_at      TIMESTAMPTZ,
+      last_purge_cleared INTEGER NOT NULL DEFAULT 0,
+      cumulative_cleared BIGINT NOT NULL DEFAULT 0,
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT public_api_patients_slow_query_purge_state_singleton CHECK (id = 1)
+    );
+  `);
+  bootstrapped = true;
+}
+
+export interface SlowQueryConfig {
+  thresholdMs: number;
+  sampleRate: number;
+  retentionDays: number;
+}
+
+export async function getSlowPatientsQueryConfig(
+  orgId: number,
+): Promise<SlowQueryConfig> {
+  await bootstrapPatientsSlowQueries();
+  const r = (await db.execute(sql`
+    SELECT threshold_ms, sample_rate, retention_days
+    FROM public_api_patients_slow_query_config
+    WHERE org_id = ${orgId}
+    LIMIT 1
+  `)) as unknown as {
+    rows: Array<{ threshold_ms: number; sample_rate: number; retention_days: number }>;
+  };
+  const row = r.rows[0];
+  if (!row) {
+    return {
+      thresholdMs: DEFAULT_SLOW_PATIENTS_THRESHOLD_MS,
+      sampleRate: DEFAULT_SLOW_PATIENTS_SAMPLE_RATE,
+      retentionDays: DEFAULT_SLOW_PATIENTS_RETENTION_DAYS,
+    };
+  }
+  return {
+    thresholdMs: Number(row.threshold_ms),
+    sampleRate: Number(row.sample_rate),
+    retentionDays: Number(row.retention_days),
+  };
+}
+
+/**
+ * Validate + persist new config for an org. Threshold must be a
+ * non-negative integer (0 = log every call — useful for tests) and at
+ * most 60_000ms (one minute) so a fat-finger doesn't silently disable
+ * logging by setting a number larger than any real query. Sample rate
+ * must be in [0, 1]. Retention must be a positive integer day count
+ * (>= 1 — zero would purge everything immediately) capped at
+ * MAX_SLOW_PATIENTS_RETENTION_DAYS so an absurd window can't effectively
+ * disable purging.
+ */
+export async function setSlowPatientsQueryConfig(
+  orgId: number,
+  opts: {
+    thresholdMs: number;
+    sampleRate: number;
+    retentionDays?: number;
+    updatedBy?: number | null;
+  },
+): Promise<SlowQueryConfig> {
+  await bootstrapPatientsSlowQueries();
+  const t = Math.floor(Number(opts.thresholdMs));
+  if (!Number.isFinite(t) || t < 0 || t > 60_000) {
+    throw new Error("thresholdMs must be an integer between 0 and 60000");
+  }
+  const s = Number(opts.sampleRate);
+  if (!Number.isFinite(s) || s < 0 || s > 1) {
+    throw new Error("sampleRate must be a number between 0 and 1");
+  }
+  // Retention is optional in the payload — when omitted we preserve the
+  // org's current value (or the default if none) so an old client that
+  // only knows about threshold + sample-rate can't silently reset it.
+  let retentionDays: number;
+  if (opts.retentionDays === undefined || opts.retentionDays === null) {
+    retentionDays = (await getSlowPatientsQueryConfig(orgId)).retentionDays;
+  } else {
+    const r = Math.floor(Number(opts.retentionDays));
+    if (!Number.isFinite(r) || r < 1 || r > MAX_SLOW_PATIENTS_RETENTION_DAYS) {
+      throw new Error(
+        `retentionDays must be an integer between 1 and ${MAX_SLOW_PATIENTS_RETENTION_DAYS}`,
+      );
+    }
+    retentionDays = r;
+  }
+  await db.execute(sql`
+    INSERT INTO public_api_patients_slow_query_config
+      (org_id, threshold_ms, sample_rate, retention_days, updated_at, updated_by)
+    VALUES (${orgId}, ${t}, ${s}, ${retentionDays}, NOW(), ${opts.updatedBy ?? null})
+    ON CONFLICT (org_id) DO UPDATE SET
+      threshold_ms   = EXCLUDED.threshold_ms,
+      sample_rate    = EXCLUDED.sample_rate,
+      retention_days = EXCLUDED.retention_days,
+      updated_at     = NOW(),
+      updated_by     = EXCLUDED.updated_by
+  `);
+  return { thresholdMs: t, sampleRate: s, retentionDays };
+}
+
+/**
+ * Lightweight plan inspector. EXPLAIN (FORMAT JSON) returns either a
+ * parsed array or a JSON-encoded string depending on the driver — we
+ * accept both. Returns null when the shape is unrecognised so the
+ * caller can skip recording rather than persisting garbage.
+ */
+type PlanNode = {
+  "Node Type"?: string;
+  "Index Name"?: string;
+  "Relation Name"?: string;
+  "Plans"?: PlanNode[];
+};
+
+export interface PlanSummary {
+  topNodeType: string | null;
+  indexesUsed: string[];
+  seqScan: boolean;
+  planSummary: string;
+}
+
+export function summarizePatientsPlan(raw: unknown): PlanSummary | null {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try { parsed = JSON.parse(raw); } catch { return null; }
+  }
+  const top = Array.isArray(parsed) && parsed[0] ? (parsed[0] as { Plan?: PlanNode }) : null;
+  const root = top?.Plan ?? null;
+  if (!root) return null;
+  const indexes = new Set<string>();
+  let seq = false;
+  const walk = (n: PlanNode) => {
+    if (typeof n["Index Name"] === "string" && n["Index Name"]) {
+      indexes.add(n["Index Name"]);
+    }
+    // The patients route's tenant scope + date filter live on
+    // `patients`; a Seq Scan over that table is the regression we want
+    // to flag (the planner falling off the org/registration-date index).
+    if (
+      n["Node Type"] === "Seq Scan" &&
+      typeof n["Relation Name"] === "string" &&
+      n["Relation Name"] === "patients"
+    ) {
+      seq = true;
+    }
+    if (Array.isArray(n.Plans)) for (const c of n.Plans) walk(c);
+  };
+  walk(root);
+  // Build a one-line summary by walking the leftmost child chain — that
+  // mirrors how EXPLAIN's text output reads top-down. Cap depth so
+  // pathological plans can't blow up the audit row.
+  const chain: string[] = [];
+  let cursor: PlanNode | null = root;
+  for (let i = 0; i < 6 && cursor; i += 1) {
+    const node = cursor["Node Type"] ?? "Unknown";
+    const idx = cursor["Index Name"];
+    chain.push(idx ? `${node} using ${idx}` : node);
+    cursor = Array.isArray(cursor.Plans) && cursor.Plans.length > 0
+      ? cursor.Plans[0]!
+      : null;
+  }
+  return {
+    topNodeType: typeof root["Node Type"] === "string" ? root["Node Type"] : null,
+    indexesUsed: Array.from(indexes).sort(),
+    seqScan: seq,
+    planSummary: chain.join(" -> "),
+  };
+}
+
+export interface RecordSlowQueryInput {
+  orgId: number;
+  branchId: number | null;
+  apiKeyId: number | null;
+  filters: Record<string, unknown>;
+  dbTimeMs: number;
+  rowCount: number;
+  plan: PlanSummary;
+  /** Raw `EXPLAIN (FORMAT JSON)` output, stored verbatim for the drill-in drawer. */
+  planJson?: unknown;
+  /** The rendered (parametrised) SELECT text the planner saw. */
+  sqlText?: string | null;
+  /** Parameter values bound to `sqlText` ($1, $2, …). */
+  sqlParams?: unknown[] | null;
+}
+
+export async function recordSlowPatientsQuery(opts: RecordSlowQueryInput): Promise<void> {
+  await bootstrapPatientsSlowQueries();
+  const indexesLit = `{${opts.plan.indexesUsed
+    .map((s) => `"${s.replace(/"/g, '\\"')}"`)
+    .join(",")}}`;
+  // EXPLAIN (FORMAT JSON) arrives as either a parsed array (pg parses
+  // json columns) or a JSON-encoded string depending on the driver.
+  // Store valid JSON text either way: pass strings through untouched
+  // (already JSON), stringify everything else. A non-JSON string would
+  // make the `::jsonb` cast fail, so guard by re-parsing first.
+  let planJsonParam: string | null = null;
+  if (opts.planJson !== undefined && opts.planJson !== null) {
+    if (typeof opts.planJson === "string") {
+      try {
+        JSON.parse(opts.planJson);
+        planJsonParam = opts.planJson;
+      } catch {
+        planJsonParam = null;
+      }
+    } else {
+      planJsonParam = JSON.stringify(opts.planJson);
+    }
+  }
+  const sqlParamsParam =
+    opts.sqlParams === undefined || opts.sqlParams === null
+      ? null
+      : JSON.stringify(opts.sqlParams);
+  await db.execute(sql`
+    INSERT INTO public_api_patients_slow_queries
+      (org_id, branch_id, api_key_id, filters, db_time_ms, row_count,
+       top_node_type, plan_summary, indexes_used, seq_scan,
+       plan_json, sql_text, sql_params)
+    VALUES (${opts.orgId}, ${opts.branchId}, ${opts.apiKeyId},
+            ${JSON.stringify(opts.filters)}::jsonb,
+            ${Math.max(0, Math.round(opts.dbTimeMs))}, ${opts.rowCount},
+            ${opts.plan.topNodeType}, ${opts.plan.planSummary},
+            ${indexesLit}::text[], ${opts.plan.seqScan},
+            ${planJsonParam}::jsonb, ${opts.sqlText ?? null},
+            ${sqlParamsParam}::jsonb)
+  `);
+}
+
+export interface SlowQueryRow {
+  id: number;
+  branch_id: number | null;
+  api_key_id: number | null;
+  api_key_name: string | null;
+  filters: Record<string, unknown>;
+  db_time_ms: number;
+  row_count: number;
+  top_node_type: string | null;
+  plan_summary: string;
+  indexes_used: string[];
+  seq_scan: boolean;
+  created_at: string;
+}
+
+function branchScopeClause(branchScope: number[] | null) {
+  // Branch scope: when present, the caller is a branch-scoped admin and
+  // can only see rows for one of their branches. We deliberately also
+  // include rows where branch_id IS NULL — those came from a non-branch-
+  // scoped (org-wide) API key, and a regression on the root key
+  // shouldn't be invisible to a branch admin who is the only one
+  // watching the slow-call surface.
+  return branchScope === null
+    ? sql``
+    : branchScope.length === 0
+      ? sql`AND q.branch_id IS NULL`
+      : sql`AND (q.branch_id IS NULL OR q.branch_id = ANY(${`{${branchScope
+          .map(Number)
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .join(",")}}`}::int[]))`;
+}
+
+export async function listSlowPatientsQueries(
+  orgId: number,
+  branchScope: number[] | null,
+  opts: { limit?: number; offset?: number } = {},
+): Promise<{ rows: SlowQueryRow[]; total: number; limit: number; offset: number }> {
+  await bootstrapPatientsSlowQueries();
+  const limit = Math.min(Math.max(Math.floor(Number(opts.limit) || 50), 1), 500);
+  const offset = Math.max(Math.floor(Number(opts.offset) || 0), 0);
+  const branchClause = branchScopeClause(branchScope);
+  const countRows = (await db.execute(sql`
+    SELECT COUNT(*)::int AS total
+    FROM public_api_patients_slow_queries q
+    WHERE q.org_id = ${orgId}
+    ${branchClause}
+  `)) as unknown as { rows: { total: number }[] };
+  const total = Number(countRows.rows[0]?.total ?? 0);
+  const rows = (await db.execute(sql`
+    SELECT q.id, q.branch_id, q.api_key_id,
+           k.name AS api_key_name,
+           q.filters, q.db_time_ms, q.row_count,
+           q.top_node_type, q.plan_summary, q.indexes_used,
+           q.seq_scan, q.created_at
+    FROM public_api_patients_slow_queries q
+    LEFT JOIN public_api_keys k ON k.id = q.api_key_id
+    WHERE q.org_id = ${orgId}
+    ${branchClause}
+    ORDER BY q.created_at DESC, q.id DESC
+    LIMIT ${limit} OFFSET ${offset}
+  `)) as unknown as { rows: SlowQueryRow[] };
+  return { rows: rows.rows, total, limit, offset };
+}
+
+// Full detail for one slow-query row. Extends the list shape with the
+// heavy fields the drill-in drawer needs: the raw EXPLAIN (FORMAT JSON)
+// tree and the rendered SQL + bound parameters. These are nullable
+// because a row where the EXPLAIN/render step failed never stored them.
+export interface SlowQueryDetail extends SlowQueryRow {
+  plan_json: unknown | null;
+  sql_text: string | null;
+  sql_params: unknown[] | null;
+}
+
+/**
+ * Fetch one slow-query row by id, enforcing the same org + branch-scope
+ * rules as `listSlowPatientsQueries`. Returns null when the row doesn't
+ * exist or falls outside the caller's branch scope — the route maps that
+ * to a 404 so a branch admin can't probe ids belonging to other branches.
+ */
+export async function getSlowPatientsQueryDetail(
+  orgId: number,
+  branchScope: number[] | null,
+  id: number,
+): Promise<SlowQueryDetail | null> {
+  await bootstrapPatientsSlowQueries();
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const branchClause = branchScopeClause(branchScope);
+  const res = (await db.execute(sql`
+    SELECT q.id, q.branch_id, q.api_key_id,
+           k.name AS api_key_name,
+           q.filters, q.db_time_ms, q.row_count,
+           q.top_node_type, q.plan_summary, q.indexes_used,
+           q.seq_scan, q.created_at,
+           q.plan_json, q.sql_text, q.sql_params
+    FROM public_api_patients_slow_queries q
+    LEFT JOIN public_api_keys k ON k.id = q.api_key_id
+    WHERE q.org_id = ${orgId}
+      AND q.id = ${id}
+    ${branchClause}
+    LIMIT 1
+  `)) as unknown as { rows: SlowQueryDetail[] };
+  return res.rows[0] ?? null;
+}
+
+// ── Retention purger ─────────────────────────────────────────────────────
+//
+// The slow-query log grows one row per sampled slow `/v1/patients` call
+// and has no natural ceiling, so storage cost and the admin listing's
+// scan cost climb forever. This purger deletes rows past each org's
+// configured `retentionDays` window on a background tick, mirroring the
+// bills/visits slow-query purger.
+//
+// Config: env overrides.
+//   PATIENTS_SLOW_QUERY_PURGE_INTERVAL_MS — default 3_600_000 (1h); 0 disarms
+//   PATIENTS_SLOW_QUERY_PURGE_BATCH       — default 5_000 rows per tick
+
+export const DEFAULT_SLOW_PATIENTS_PURGE_INTERVAL_MS = 60 * 60 * 1000;
+export const DEFAULT_SLOW_PATIENTS_PURGE_BATCH = 5_000;
+
+function readPurgeIntervalMs(): number {
+  const raw = process.env["PATIENTS_SLOW_QUERY_PURGE_INTERVAL_MS"];
+  if (raw === undefined || raw === "") return DEFAULT_SLOW_PATIENTS_PURGE_INTERVAL_MS;
+  const n = Number(raw);
+  // 0 is a valid sentinel meaning "disarm"; negatives / NaN fall back.
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_SLOW_PATIENTS_PURGE_INTERVAL_MS;
+  return Math.floor(n);
+}
+
+function readPurgeBatch(): number {
+  const raw = process.env["PATIENTS_SLOW_QUERY_PURGE_BATCH"];
+  if (raw === undefined || raw === "") return DEFAULT_SLOW_PATIENTS_PURGE_BATCH;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_SLOW_PATIENTS_PURGE_BATCH;
+  return Math.min(Math.floor(n), 100_000);
+}
+
+/**
+ * Delete slow-query rows older than each owning org's configured
+ * retention window. Rows whose org has no explicit config row fall back
+ * to DEFAULT_SLOW_PATIENTS_RETENTION_DAYS via the LEFT JOIN COALESCE.
+ *
+ * Batched (CTE + LIMIT) so a large backlog never locks the table for
+ * too long — the scheduler chips away at it over successive ticks. Pass
+ * `retentionDays` to force a single uniform window (used by tests).
+ *
+ * The tick is persisted to the singleton purge-state row so the admin
+ * UI sees the same "last ran" / rows-cleared figures after a restart.
+ */
+export async function purgeOldSlowPatientsQueries(
+  opts: { retentionDays?: number; batch?: number } = {},
+): Promise<{ cleared: number; batch: number }> {
+  await bootstrapPatientsSlowQueries();
+  const batch = opts.batch ?? readPurgeBatch();
+  const cutoffExpr =
+    opts.retentionDays === undefined
+      ? sql`NOW() - (COALESCE(c.retention_days, ${DEFAULT_SLOW_PATIENTS_RETENTION_DAYS}) || ' days')::interval`
+      : sql`NOW() - (${Math.max(0, Math.floor(Number(opts.retentionDays)))} || ' days')::interval`;
+  const r = (await db.execute(sql`
+    WITH victims AS (
+      SELECT q.id
+      FROM public_api_patients_slow_queries q
+      LEFT JOIN public_api_patients_slow_query_config c ON c.org_id = q.org_id
+      WHERE q.created_at < ${cutoffExpr}
+      ORDER BY q.id ASC
+      LIMIT ${batch}
+    )
+    DELETE FROM public_api_patients_slow_queries d
+    USING victims
+    WHERE d.id = victims.id
+    RETURNING d.id
+  `)) as unknown as { rows: Array<{ id: number }>; rowCount?: number | null };
+  const cleared = Number(r.rowCount ?? r.rows?.length ?? 0);
+  // Persist the tick. Singleton keyed on id=1; cumulative counter is
+  // incremented atomically by adding this tick's cleared count.
+  await db.execute(sql`
+    INSERT INTO public_api_patients_slow_query_purge_state
+      (id, last_purge_at, last_purge_cleared, cumulative_cleared, updated_at)
+    VALUES (1, NOW(), ${cleared}, ${cleared}, NOW())
+    ON CONFLICT (id) DO UPDATE SET
+      last_purge_at      = EXCLUDED.last_purge_at,
+      last_purge_cleared = EXCLUDED.last_purge_cleared,
+      cumulative_cleared =
+        public_api_patients_slow_query_purge_state.cumulative_cleared + EXCLUDED.last_purge_cleared,
+      updated_at         = EXCLUDED.updated_at
+  `);
+  return { cleared, batch };
+}
+
+export interface SlowQueryRetentionStats {
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  cumulativeCleared: number;
+  totalRows: number;
+  bytesHeld: number;
+}
+
+/**
+ * Retention-card stats for the admin page. `retentionDays` is the
+ * calling org's configured window; totalRows + bytesHeld are scoped to
+ * the org (and, for branch admins, to their visible rows) so the figure
+ * matches the listing above it. The last-purge / cumulative figures
+ * come from the global singleton — the purger runs cross-org per tick,
+ * so the "last ran" timestamp is a server-wide fact.
+ */
+export async function getSlowPatientsQueryRetentionStats(
+  orgId: number,
+  branchScope: number[] | null,
+): Promise<SlowQueryRetentionStats> {
+  await bootstrapPatientsSlowQueries();
+  const cfg = await getSlowPatientsQueryConfig(orgId);
+  const branchClause = branchScopeClause(branchScope);
+  const agg = (await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total_rows,
+           COALESCE(SUM(pg_column_size(q.*)), 0)::bigint AS bytes_held
+    FROM public_api_patients_slow_queries q
+    WHERE q.org_id = ${orgId}
+    ${branchClause}
+  `)) as unknown as {
+    rows: Array<{ total_rows: string | number; bytes_held: string | number }>;
+  };
+  const state = (await db.execute(sql`
+    SELECT last_purge_at, last_purge_cleared, cumulative_cleared
+    FROM public_api_patients_slow_query_purge_state
+    WHERE id = 1
+    LIMIT 1
+  `)) as unknown as {
+    rows: Array<{
+      last_purge_at: string | Date | null;
+      last_purge_cleared: number;
+      cumulative_cleared: string | number;
+    }>;
+  };
+  const s = state.rows[0];
+  const lastPurgeAt = s?.last_purge_at
+    ? s.last_purge_at instanceof Date
+      ? s.last_purge_at.toISOString()
+      : String(s.last_purge_at)
+    : null;
+  return {
+    retentionDays: cfg.retentionDays,
+    purgeIntervalMs: readPurgeIntervalMs(),
+    lastPurgeAt,
+    lastPurgeCleared: Number(s?.last_purge_cleared ?? 0),
+    cumulativeCleared: Number(s?.cumulative_cleared ?? 0),
+    totalRows: Number(agg.rows[0]?.total_rows ?? 0),
+    bytesHeld: Number(agg.rows[0]?.bytes_held ?? 0),
+  };
+}
+
+let purgeTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startSlowPatientsQueryPurger(intervalMs?: number): void {
+  if (purgeTimer) return;
+  const iv = intervalMs ?? readPurgeIntervalMs();
+  if (iv <= 0) {
+    console.log(
+      "[PublicAPI] patients slow-query retention purger disarmed (PATIENTS_SLOW_QUERY_PURGE_INTERVAL_MS=0)",
+    );
+    return;
+  }
+  purgeTimer = setInterval(() => {
+    void purgeOldSlowPatientsQueries()
+      .then((res) => {
+        if (res.cleared > 0) {
+          console.log(
+            `[PublicAPI] patients slow-query retention purge cleared ${res.cleared} row(s)`,
+          );
+        }
+      })
+      .catch((e) =>
+        console.error("[PublicAPI] patients slow-query retention purge error:", e),
+      );
+  }, iv);
+  if (typeof purgeTimer.unref === "function") purgeTimer.unref();
+  console.log(
+    `[PublicAPI] patients slow-query retention purger armed (every ${iv}ms, default retention ${DEFAULT_SLOW_PATIENTS_RETENTION_DAYS}d)`,
+  );
+}
+
+export function stopSlowPatientsQueryPurger(): void {
+  if (purgeTimer) {
+    clearInterval(purgeTimer);
+    purgeTimer = null;
+  }
+}
+
+// Test helper: reset the latch so integration tests that drop / recreate
+// the table can re-bootstrap on the next call.
+export function _resetBootstrapForTests(): void {
+  bootstrapped = false;
+}
