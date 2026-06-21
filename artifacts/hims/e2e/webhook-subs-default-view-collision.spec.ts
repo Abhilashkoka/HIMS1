@@ -987,3 +987,168 @@ test("Keep mine on a deleted-row collision re-creates the row with the admin's v
 
   await tabBCtx.close();
 });
+
+// "Save merged" on the deleted-row branch. Task #892 covered Use-theirs
+// and Keep-mine for the deleted server row; this exercises the third
+// resolver button on the same branch. With the server row deleted, the
+// dialog's "theirs" side is the synthesised empty bundle
+// (subSort=null, minMb/minRows/subUrlQuery="", pageSize=pending). Tab B
+// flips SOME rows to "theirs" (→ empty default) and leaves others on
+// "mine" (→ its own edit), then commits Save merged. The resolver's
+// deleted-row fallback (WebhookSubscriptions.tsx ~line 11378) must build
+// `merged` from that empty `cur` for the theirs picks and from `pending`
+// for the mine picks, and — because current.updatedAt is null — re-issue
+// the upsert with expectedUpdatedAt=undefined, which re-creates the row
+// via the INSERT path holding the committed per-field blend.
+test("Save merged on a deleted-row collision commits the per-field mix", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(tabB);
+
+  // Tab A deletes the default-view row via the clear button.
+  const deleteResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "DELETE",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-clear-default-view").click();
+  expect((await deleteResp).status()).toBe(200);
+
+  // Confirm the row is really gone before tab B races.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.cnt;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe("0");
+
+  // Tab B applies its full bundle and triggers the 409 collision. All
+  // four non-pageSize fields differ from the synthesised empty
+  // "theirs" bundle, so all four rows render with data-differs="true".
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  const conflictDialog = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+
+  const rows = {
+    sort: tabB.getByTestId("default-view-conflict-row-sort"),
+    minMb: tabB.getByTestId("default-view-conflict-row-minMb"),
+    minRows: tabB.getByTestId("default-view-conflict-row-minRows"),
+    subUrlQuery: tabB.getByTestId("default-view-conflict-row-subUrlQuery"),
+    pageSize: tabB.getByTestId("default-view-conflict-row-pageSize"),
+  };
+
+  // Four rows differ; pageSize matches (cur.pageSize === pending.pageSize).
+  await expect(rows.sort).toHaveAttribute("data-differs", "true");
+  await expect(rows.minMb).toHaveAttribute("data-differs", "true");
+  await expect(rows.minRows).toHaveAttribute("data-differs", "true");
+  await expect(rows.subUrlQuery).toHaveAttribute("data-differs", "true");
+  await expect(rows.pageSize).toHaveAttribute("data-differs", "false");
+
+  // "Theirs" cells render the deleted/empty fallback; "mine" cells
+  // render B's pending edit — same fallback the sibling deleted-row
+  // tests assert, repeated here so the merge picks below are
+  // unambiguous about which side each value comes from.
+  await expect(tabB.getByTestId("default-view-conflict-theirs-sort"))
+    .toHaveText("Default");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-mine-sort"))
+    .toHaveText(SORT_LABEL[B_VALUES.subSort]);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minMb"))
+    .toHaveText(B_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minRows"))
+    .toHaveText(B_VALUES.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-mine-subUrlQuery"))
+    .toHaveText(B_VALUES.subUrlQuery);
+
+  // All four differing rows default to "mine".
+  for (const key of ["sort", "minMb", "minRows", "subUrlQuery"] as const) {
+    await expect(rows[key]).toHaveAttribute("data-merge-choice", "mine");
+  }
+
+  // ── Build the per-field mix ────────────────────────────────────
+  // Flip minMb and subUrlQuery to "theirs" (→ empty default) and
+  // leave sort and minRows on "mine" (→ B's edit). The merge must
+  // therefore commit a genuine blend: two fields wiped to their
+  // empty defaults, two carrying B's values, plus the untouched
+  // pageSize riding along from pending.
+  await tabB.getByTestId("default-view-conflict-theirs-minMb").click();
+  await expect(rows.minMb).toHaveAttribute("data-merge-choice", "theirs");
+  await tabB.getByTestId("default-view-conflict-theirs-subUrlQuery").click();
+  await expect(rows.subUrlQuery).toHaveAttribute("data-merge-choice", "theirs");
+  // Sort and minRows stay on "mine".
+  await expect(rows.sort).toHaveAttribute("data-merge-choice", "mine");
+  await expect(rows.minRows).toHaveAttribute("data-merge-choice", "mine");
+
+  // Commit the merge. The deleted row means expectedUpdatedAt is
+  // undefined, so the upsert re-creates the row via INSERT carrying
+  // the blended values.
+  await tabB.getByTestId("button-default-view-conflict-save-merged").click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
+
+  // The DB row is re-created with the exact per-field blend: sort and
+  // minRows from B (mine), minMb and subUrlQuery wiped to empty
+  // (theirs), pageSize from pending.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{
+          sub_sort: string | null;
+          min_mb: string;
+          min_rows: string;
+          sub_url_query: string;
+          page_size: number;
+        }>(
+          `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size
+           FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0];
+      },
+      { timeout: 10_000 },
+    )
+    .toMatchObject({
+      // Mine picks — B's edits survive.
+      sub_sort: B_VALUES.subSort,
+      min_rows: B_VALUES.minRows,
+      // Theirs picks — wiped to the deleted-row empty defaults.
+      min_mb: "",
+      sub_url_query: "",
+      // Untouched — rides along from pending.
+      page_size: B_VALUES.pageSize,
+    });
+
+  // Exactly one row exists — the merge re-created it rather than
+  // leaving a duplicate or stale copy behind.
+  const finalCount = await q<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt FROM webhook_default_views WHERE user_id = $1`,
+    [fixtures.userId],
+  );
+  expect(finalCount[0]?.cnt).toBe("1");
+
+  await tabBCtx.close();
+});
