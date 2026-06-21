@@ -692,7 +692,7 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
           </div>
         )}
 
-        <div className="flex-1 flex items-center justify-center bg-gray-50 overflow-auto p-8" onMouseMove={handleMouseMove} onMouseUp={handleMouseUp} onMouseLeave={handleMouseUp}>
+        <div className="flex-1 flex flex-col items-center justify-center bg-gray-50 overflow-auto p-8" onMouseMove={handleMouseMove} onMouseUp={handleMouseUp} onMouseLeave={handleMouseUp}>
           <div
             role="status"
             aria-live="polite"
@@ -718,6 +718,14 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
           >
             {elements.map(renderCanvasElement)}
           </div>
+          {selectedElement && (
+            <p
+              className="text-xs text-muted-foreground text-center mt-4"
+              data-testid="qr-template-keyboard-hint"
+            >
+              Arrow keys nudge 1mm · Shift+Arrow 5mm · Alt+Arrow resize 1mm · Shift+Alt+Arrow 5mm
+            </p>
+          )}
         </div>
 
         {!previewMode && (
