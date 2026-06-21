@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
 
@@ -56,9 +56,7 @@ test.afterAll(async () => {
     await q(`DELETE FROM auth_organizations WHERE id = $1`, [fixtures.orgId]).catch(() => undefined);
 });
 
-test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas element", async ({
-  page,
-}) => {
+async function stubTemplatesList(page: Page) {
   await page.route("**/api/inventory/qr-templates*", (route) => {
     if (route.request().method() === "GET") {
       return route.fulfill({
@@ -69,9 +67,9 @@ test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas eleme
     }
     return route.continue();
   });
+}
 
-  await login(page, { username: USERNAME, password: PASSWORD });
-
+async function openNewTemplateDesigner(page: Page) {
   await page.goto("/inventory");
 
   const qrTab = page.getByRole("button", { name: /QR Templates/i });
@@ -83,7 +81,32 @@ test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas eleme
     .first()
     .click();
 
-  const palette = page.locator("text=Add Elements").locator("..");
+  return page.locator("text=Add Elements").locator("..");
+}
+
+async function tabToTestId(
+  page: Page,
+  testId: string,
+  maxTabs = 80,
+): Promise<boolean> {
+  for (let i = 0; i < maxTabs; i++) {
+    await page.keyboard.press("Tab");
+    const activeTestId = await page.evaluate(() =>
+      document.activeElement?.getAttribute("data-testid"),
+    );
+    if (activeTestId === testId) return true;
+  }
+  return false;
+}
+
+test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas element", async ({
+  page,
+}) => {
+  await stubTemplatesList(page);
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+
+  const palette = await openNewTemplateDesigner(page);
   await palette.getByRole("button", { name: /^QR Code$/i }).click();
 
   const canvasElement = page
@@ -120,4 +143,57 @@ test("keyboard nudge: ArrowRight, Shift+ArrowDown, and Escape on QR canvas eleme
   await page.keyboard.press("Escape");
   await expect(liveRegion).toHaveText("");
   await expect(canvasElement).toHaveAttribute("aria-pressed", "false");
+});
+
+test("keyboard nudge: Text Field and Divider canvas elements are Tab-focusable and nudgeable", async ({
+  page,
+}) => {
+  await stubTemplatesList(page);
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+
+  const palette = await openNewTemplateDesigner(page);
+
+  const liveRegion = page.getByTestId("sr-qr-template-designer-announcement");
+
+  // --- Text Field: wider hit area, focus must land on the wrapper, not an input ---
+  await palette.getByRole("button", { name: /^Text Field$/i }).click();
+
+  const textElement = page
+    .locator('[data-testid^="qr-canvas-element-"]')
+    .last();
+  await expect(textElement).toBeVisible();
+  const textTestId = await textElement.getAttribute("data-testid");
+  expect(textTestId).toBeTruthy();
+
+  expect(await tabToTestId(page, textTestId!)).toBe(true);
+  await expect(textElement).toHaveAttribute("aria-pressed", "true");
+
+  await page.keyboard.press("ArrowRight");
+  await expect(liveRegion).toHaveText(/Text field at X 28\.0mm, Y 16\.0mm/);
+
+  await page.keyboard.press("Escape");
+  await expect(liveRegion).toHaveText("");
+  await expect(textElement).toHaveAttribute("aria-pressed", "false");
+
+  // --- Divider: very thin element, Tab-focus must still reach it ---
+  await palette.getByRole("button", { name: /^Divider Line$/i }).click();
+
+  const dividerElement = page
+    .locator('[data-testid^="qr-canvas-element-"]')
+    .last();
+  await expect(dividerElement).toBeVisible();
+  const dividerTestId = await dividerElement.getAttribute("data-testid");
+  expect(dividerTestId).toBeTruthy();
+  expect(dividerTestId).not.toBe(textTestId);
+
+  expect(await tabToTestId(page, dividerTestId!)).toBe(true);
+  await expect(dividerElement).toHaveAttribute("aria-pressed", "true");
+
+  await page.keyboard.press("ArrowDown");
+  await expect(liveRegion).toHaveText(/Divider Line at X 27\.0mm, Y 17\.0mm/);
+
+  await page.keyboard.press("Escape");
+  await expect(liveRegion).toHaveText("");
+  await expect(dividerElement).toHaveAttribute("aria-pressed", "false");
 });
