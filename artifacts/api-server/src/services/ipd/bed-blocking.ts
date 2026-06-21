@@ -200,6 +200,42 @@ export async function blockBedOnPayment(
     );
   }
 
+  // Idempotency guard: if the same gateway webhook (or two distinct events for
+  // the same intent, e.g. payment.authorized then payment.captured) arrives
+  // twice, the request will already be BED_BLOCKED. Return the existing
+  // deposit/receipt instead of creating duplicate records. This check (and the
+  // status check below) runs before any inserts so a redelivered webhook never
+  // produces a second deposit/receipt.
+  if (request.status === "BED_BLOCKED") {
+    const [existingDeposit] = await db
+      .select()
+      .from(ipdAdvanceDepositsTable)
+      .where(
+        eq(
+          ipdAdvanceDepositsTable.bedBlockingId,
+          input.bedBlockingRequestId,
+        ),
+      );
+    if (existingDeposit) {
+      let existingReceiptNumber = "";
+      if (existingDeposit.receiptId != null) {
+        const [existingReceipt] = await db
+          .select()
+          .from(paymentReceiptsTable)
+          .where(eq(paymentReceiptsTable.id, existingDeposit.receiptId));
+        existingReceiptNumber = existingReceipt?.receiptNumber ?? "";
+      }
+      return {
+        deposit: {
+          ...existingDeposit,
+          receiptId: existingDeposit.receiptId ?? null,
+        },
+        receiptId: existingDeposit.receiptId ?? 0,
+        receiptNumber: existingReceiptNumber,
+      };
+    }
+  }
+
   if (request.status !== "PENDING_PAYMENT") {
     throw new Error(
       `Cannot pay for bed blocking request in status: ${request.status}`,
