@@ -305,6 +305,111 @@ export async function getReviewSilenceReason(opts: {
 }
 
 /**
+ * Admin drill-down (Task #1251) — list every *currently active*
+ * silence in an org so an admin investigating "why didn't Dr. X get
+ * the nag?" can see exactly which physios / episodes are suppressing
+ * the J4 `physio_review_due` reminder:
+ *
+ *   - `snoozes`: per-(physio, episode) review snoozes whose
+ *     `snoozed_until` is still in the future. Joined to `doctors`
+ *     (physio name) and `physio_care_episodes` + `patients` (episode
+ *     context) so the row is human-readable. Expired rows are
+ *     excluded — they're no longer silencing anything.
+ *   - `mutes`: per-(physio, notification_type) mutes. These never
+ *     expire (presence == muted), so we return them all with the
+ *     muted notification type and when it was set.
+ *
+ * Everything is org-scoped — the caller MUST pass the verified
+ * `orgId` from the JWT so the list can never leak across tenants.
+ */
+export interface AdminActiveSnoozeRow {
+  physioId: number;
+  physioName: string | null;
+  episodeId: number;
+  episodeNumber: string | null;
+  bodyRegion: string | null;
+  patientId: number | null;
+  patientName: string | null;
+  reason: string | null;
+  snoozedUntil: string;
+  createdAt: string;
+}
+
+export interface AdminActiveMuteRow {
+  physioId: number;
+  physioName: string | null;
+  notificationType: string;
+  createdAt: string;
+}
+
+function joinName(first: unknown, last: unknown): string | null {
+  const f = typeof first === "string" ? first.trim() : "";
+  const l = typeof last === "string" ? last.trim() : "";
+  const full = `${f} ${l}`.trim();
+  return full.length > 0 ? full : null;
+}
+
+export async function listActiveSilencesForAdmin(opts: {
+  orgId: number;
+}): Promise<{
+  snoozes: AdminActiveSnoozeRow[];
+  mutes: AdminActiveMuteRow[];
+}> {
+  const { orgId } = opts;
+
+  const snoozeRes = await db.execute(sql`
+    SELECT s.physio_id, s.episode_id, s.snoozed_until, s.reason, s.created_at,
+           d.first_name AS physio_first, d.last_name AS physio_last,
+           e.episode_number, e.body_region, e.patient_id,
+           p.first_name AS patient_first, p.last_name AS patient_last
+      FROM physio_review_snoozes s
+      LEFT JOIN doctors d ON d.id = s.physio_id
+      LEFT JOIN physio_care_episodes e
+             ON e.id = s.episode_id AND e.org_id = s.org_id
+      LEFT JOIN patients p ON p.id = e.patient_id
+     WHERE s.org_id = ${orgId}
+       AND s.snoozed_until > NOW()
+     ORDER BY s.snoozed_until ASC
+  `);
+  const snoozeRows = (snoozeRes as unknown as {
+    rows: Array<Record<string, unknown>>;
+  }).rows;
+
+  const muteRes = await db.execute(sql`
+    SELECT m.physio_id, m.notification_type, m.created_at,
+           d.first_name AS physio_first, d.last_name AS physio_last
+      FROM physio_notification_mutes m
+      LEFT JOIN doctors d ON d.id = m.physio_id
+     WHERE m.org_id = ${orgId}
+     ORDER BY m.created_at DESC
+  `);
+  const muteRows = (muteRes as unknown as {
+    rows: Array<Record<string, unknown>>;
+  }).rows;
+
+  return {
+    snoozes: snoozeRows.map((row) => ({
+      physioId: Number(row["physio_id"]),
+      physioName: joinName(row["physio_first"], row["physio_last"]),
+      episodeId: Number(row["episode_id"]),
+      episodeNumber: (row["episode_number"] as string | null) ?? null,
+      bodyRegion: (row["body_region"] as string | null) ?? null,
+      patientId: row["patient_id"] == null ? null : Number(row["patient_id"]),
+      patientName: joinName(row["patient_first"], row["patient_last"]),
+      reason: (row["reason"] as string | null) ?? null,
+      snoozedUntil: toIso(row["snoozed_until"]),
+      createdAt: toIso(row["created_at"]),
+    })),
+    mutes: muteRows.map((row) => ({
+      physioId: Number(row["physio_id"]),
+      physioName: joinName(row["physio_first"], row["physio_last"]),
+      notificationType: row["notification_type"] as string,
+      createdAt: toIso(row["created_at"]),
+    })),
+  };
+}
+
+/**
  * Snooze CTA descriptors for the email body. Two presets per the
  * task spec ("3 days" / "1 week"); the clinician can build a custom
  * snooze from the UI but the email keeps it simple.

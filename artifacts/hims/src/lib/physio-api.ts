@@ -2140,6 +2140,35 @@ export interface PhysioNotificationSummary {
   silenced?: PhysioNotificationSilencedCounts;
 }
 
+// Task #1251 — admin drill-down behind the "silenced" chip. Each
+// snooze parks the J4 review nag for one (physio, episode) until
+// `snoozedUntil`; each mute is a blanket per-physio "stop sending me
+// this type" toggle that never expires.
+export interface PhysioActiveSnooze {
+  physioId: number;
+  physioName: string | null;
+  episodeId: number;
+  episodeNumber: string | null;
+  bodyRegion: string | null;
+  patientId: number | null;
+  patientName: string | null;
+  reason: string | null;
+  snoozedUntil: string;
+  createdAt: string;
+}
+
+export interface PhysioActiveMute {
+  physioId: number;
+  physioName: string | null;
+  notificationType: string;
+  createdAt: string;
+}
+
+export interface PhysioSilencedDetail {
+  snoozes: PhysioActiveSnooze[];
+  mutes: PhysioActiveMute[];
+}
+
 export const physioNotificationsApi = {
   async list(opts: {
     status?: string;
@@ -2293,6 +2322,36 @@ export const physioNotificationsApi = {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<{ mutedTypes: string[] }>;
+  },
+  // Task #1251 — admin drill-down behind the "silenced" chip. Lists
+  // every currently-active per-episode snooze and per-physio mute in
+  // the org so an admin can spot a stuck snooze or over-aggressive
+  // mute, then clear it if it looks accidental.
+  async listSilenced(): Promise<PhysioSilencedDetail> {
+    const res = await authFetch(`/api/physio/notifications/silenced`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<PhysioSilencedDetail>;
+  },
+  async clearSnooze(physioId: number, episodeId: number): Promise<{ ok: true }> {
+    const res = await authFetch(`/api/physio/notifications/silenced/snooze`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ physioId, episodeId }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ ok: true }>;
+  },
+  async clearMute(
+    physioId: number,
+    notificationType: string,
+  ): Promise<{ ok: true }> {
+    const res = await authFetch(`/api/physio/notifications/silenced/mute`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ physioId, notificationType }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ ok: true }>;
   },
 };
 

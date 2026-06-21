@@ -30,12 +30,18 @@ import {
   PHYSIO_NOTIFICATION_CHANNELS,
   PHYSIO_NOTIFICATION_TYPES,
   PHYSIO_RECIPIENT_TYPES,
+  isPhysioNotificationType,
   type PhysioRecipientType,
 } from "../../services/physio/notificationTypes";
 import {
   dispatchPendingPhysioNotifications,
   dispatchPhysioNotificationById,
 } from "../../services/physio/notifications-dispatcher";
+import {
+  clearReviewSnoozeForPhysio,
+  listActiveSilencesForAdmin,
+  setNotificationMute,
+} from "../../services/physio/snoozes";
 import emitter from "../../realtime/realtimeEmitter";
 
 const router = Router();
@@ -277,6 +283,113 @@ router.get(
         silencedUnspecified: silencedRolled,
       },
     });
+  },
+);
+
+/**
+ * Task #1251 — admin drill-down into *which* physios / episodes are
+ * currently silencing the J4 `physio_review_due` reminder.
+ *
+ *   GET /api/physio/notifications/silenced
+ *     Lists every currently-active per-episode snooze and per-physio
+ *     mute in the caller's org, with the physio name, episode context
+ *     (episode number / patient / body region), the silence reason,
+ *     and when a snooze expires. Lets an admin spot a stuck snooze or
+ *     an over-aggressive mute behind the summary "silenced" chip.
+ *
+ *   DELETE /api/physio/notifications/silenced/snooze
+ *     Clears one (physio, episode) snooze — body { physioId, episodeId }.
+ *
+ *   DELETE /api/physio/notifications/silenced/mute
+ *     Clears one (physio, notificationType) mute — body
+ *     { physioId, notificationType }.
+ *
+ * All three are gated through the same `physio_dashboard:view`
+ * capability as the rest of this admin router and org-scoped via
+ * `requireOrgScope`, so an admin can only see / clear silences inside
+ * their own tenant. The clears reuse the snooze service's existing
+ * mutating helpers (`clearReviewSnoozeForPhysio` /
+ * `setNotificationMute`) rather than re-implementing the SQL.
+ */
+router.get(
+  "/physio/notifications/silenced",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
+  async (req, res) => {
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    try {
+      const { snoozes, mutes } = await listActiveSilencesForAdmin({ orgId });
+      res.json({ snoozes, mutes });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio silenced drill-down list failed");
+      res.status(500).json({ code: "PHYSIO_SILENCED_LIST_FAILED" });
+    }
+  },
+);
+
+router.delete(
+  "/physio/notifications/silenced/snooze",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
+  async (req, res) => {
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    const body = (req.body ?? {}) as { physioId?: unknown; episodeId?: unknown };
+    const physioId = Number(body.physioId);
+    const episodeId = Number(body.episodeId);
+    if (!Number.isFinite(physioId) || physioId <= 0) {
+      res.status(400).json({ code: "INVALID_PHYSIO_ID" });
+      return;
+    }
+    if (!Number.isFinite(episodeId) || episodeId <= 0) {
+      res.status(400).json({ code: "INVALID_EPISODE_ID" });
+      return;
+    }
+    try {
+      await clearReviewSnoozeForPhysio({ orgId, physioId, episodeId });
+      res.json({ ok: true });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio silenced snooze clear failed");
+      res.status(500).json({ code: "PHYSIO_SILENCED_SNOOZE_CLEAR_FAILED" });
+    }
+  },
+);
+
+router.delete(
+  "/physio/notifications/silenced/mute",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
+  async (req, res) => {
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    const body = (req.body ?? {}) as {
+      physioId?: unknown;
+      notificationType?: unknown;
+    };
+    const physioId = Number(body.physioId);
+    if (!Number.isFinite(physioId) || physioId <= 0) {
+      res.status(400).json({ code: "INVALID_PHYSIO_ID" });
+      return;
+    }
+    const notificationType =
+      typeof body.notificationType === "string" ? body.notificationType : "";
+    if (!isPhysioNotificationType(notificationType)) {
+      res.status(400).json({ code: "INVALID_NOTIFICATION_TYPE" });
+      return;
+    }
+    try {
+      await setNotificationMute({
+        orgId,
+        physioId,
+        notificationType,
+        muted: false,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio silenced mute clear failed");
+      res.status(500).json({ code: "PHYSIO_SILENCED_MUTE_CLEAR_FAILED" });
+    }
   },
 );
 

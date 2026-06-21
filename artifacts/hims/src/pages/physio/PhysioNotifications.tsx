@@ -19,6 +19,9 @@ import {
   AlertTriangle,
   Send,
   RotateCw,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from "lucide-react";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import {
@@ -26,6 +29,7 @@ import {
   type PhysioNotificationLogRow,
   type PhysioNotificationSummary,
   type PhysioNotificationStatus,
+  type PhysioSilencedDetail,
 } from "@/lib/physio-api";
 
 const CHANNELS = ["in_app", "sms", "whatsapp", "email", "push"] as const;
@@ -80,6 +84,192 @@ function mergedDayCount(row: PhysioNotificationLogRow): number {
   return days.size;
 }
 
+/**
+ * Task #1251 — drill-down panel behind the "silenced" chip. Lists the
+ * currently-active per-episode snoozes and per-physio mutes so an
+ * admin can see *who* and *what* is silenced, and clear anything that
+ * looks accidental.
+ */
+function SilencedDrillDown(props: {
+  detail: PhysioSilencedDetail | null;
+  loading: boolean;
+  error: string | null;
+  clearingKey: string | null;
+  onRefresh: () => void;
+  onClearSnooze: (physioId: number, episodeId: number) => void;
+  onClearMute: (physioId: number, notificationType: string) => void;
+}) {
+  const { detail, loading, error, clearingKey } = props;
+  const snoozes = detail?.snoozes ?? [];
+  const mutes = detail?.mutes ?? [];
+  const empty = !loading && snoozes.length === 0 && mutes.length === 0;
+
+  return (
+    <div
+      className="mb-4 rounded border border-violet-200 bg-violet-50/40 p-4 dark:border-violet-800 dark:bg-violet-900/10"
+      data-testid="physio-notifications-silenced-detail"
+    >
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-violet-900 dark:text-violet-200">
+          Active silences
+        </h2>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded border border-violet-300 px-2 py-1 text-xs text-violet-800 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-700 dark:text-violet-200 dark:hover:bg-violet-900/40"
+          onClick={props.onRefresh}
+          disabled={loading}
+          data-testid="physio-notifications-silenced-refresh"
+        >
+          <RefreshCw className={loading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+          Refresh
+        </button>
+      </div>
+
+      {error ? (
+        <div
+          className="mb-3 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:bg-red-900/20 dark:text-red-300"
+          data-testid="physio-notifications-silenced-error"
+        >
+          <AlertTriangle className="mr-1 inline h-3 w-3" /> {error}
+        </div>
+      ) : null}
+
+      {loading && detail == null ? (
+        <div className="py-4 text-center text-xs text-muted-foreground">Loading…</div>
+      ) : empty ? (
+        <div
+          className="py-4 text-center text-xs text-muted-foreground"
+          data-testid="physio-notifications-silenced-empty"
+        >
+          No active snoozes or mutes right now.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Per-episode snoozes */}
+          <div>
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-violet-700 dark:text-violet-300">
+              Snoozed reviews ({snoozes.length})
+            </div>
+            {snoozes.length === 0 ? (
+              <div className="text-xs text-muted-foreground">None.</div>
+            ) : (
+              <div className="overflow-x-auto rounded border border-violet-200 dark:border-violet-800">
+                <table className="w-full text-xs" data-testid="physio-notifications-silenced-snoozes">
+                  <thead className="bg-violet-100/60 text-[10px] uppercase tracking-wide text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">
+                    <tr>
+                      <th className="px-2 py-1.5 text-left">Physio</th>
+                      <th className="px-2 py-1.5 text-left">Episode</th>
+                      <th className="px-2 py-1.5 text-left">Reason</th>
+                      <th className="px-2 py-1.5 text-left">Expires</th>
+                      <th className="px-2 py-1.5 text-left">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snoozes.map((s) => {
+                      const key = `snooze:${s.physioId}:${s.episodeId}`;
+                      const busy = clearingKey === key;
+                      return (
+                        <tr
+                          key={key}
+                          className="border-t border-violet-200 dark:border-violet-800"
+                          data-testid={`physio-notifications-silenced-snooze-${s.physioId}-${s.episodeId}`}
+                        >
+                          <td className="px-2 py-1.5">
+                            {s.physioName ?? <span className="text-muted-foreground">Physio #{s.physioId}</span>}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <div className="font-medium">
+                              {s.episodeNumber ?? `Episode #${s.episodeId}`}
+                            </div>
+                            <div className="text-muted-foreground">
+                              {s.patientName ?? (s.patientId != null ? `Patient #${s.patientId}` : "—")}
+                              {s.bodyRegion ? ` · ${s.bodyRegion}` : ""}
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            {s.reason ?? <span className="text-muted-foreground">—</span>}
+                          </td>
+                          <td className="px-2 py-1.5 whitespace-nowrap">{formatTime(s.snoozedUntil)}</td>
+                          <td className="px-2 py-1.5">
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded border border-violet-300 px-2 py-1 text-[11px] text-violet-800 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-700 dark:text-violet-200 dark:hover:bg-violet-900/40"
+                              onClick={() => props.onClearSnooze(s.physioId, s.episodeId)}
+                              disabled={busy}
+                              data-testid={`physio-notifications-clear-snooze-${s.physioId}-${s.episodeId}`}
+                            >
+                              <X className="h-3 w-3" />
+                              {busy ? "Clearing…" : "Clear"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Per-physio mutes */}
+          <div>
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-violet-700 dark:text-violet-300">
+              Muted physios ({mutes.length})
+            </div>
+            {mutes.length === 0 ? (
+              <div className="text-xs text-muted-foreground">None.</div>
+            ) : (
+              <div className="overflow-x-auto rounded border border-violet-200 dark:border-violet-800">
+                <table className="w-full text-xs" data-testid="physio-notifications-silenced-mutes">
+                  <thead className="bg-violet-100/60 text-[10px] uppercase tracking-wide text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">
+                    <tr>
+                      <th className="px-2 py-1.5 text-left">Physio</th>
+                      <th className="px-2 py-1.5 text-left">Muted type</th>
+                      <th className="px-2 py-1.5 text-left">Since</th>
+                      <th className="px-2 py-1.5 text-left">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mutes.map((m) => {
+                      const key = `mute:${m.physioId}:${m.notificationType}`;
+                      const busy = clearingKey === key;
+                      return (
+                        <tr
+                          key={key}
+                          className="border-t border-violet-200 dark:border-violet-800"
+                          data-testid={`physio-notifications-silenced-mute-${m.physioId}-${m.notificationType}`}
+                        >
+                          <td className="px-2 py-1.5">
+                            {m.physioName ?? <span className="text-muted-foreground">Physio #{m.physioId}</span>}
+                          </td>
+                          <td className="px-2 py-1.5 font-mono">{m.notificationType}</td>
+                          <td className="px-2 py-1.5 whitespace-nowrap">{formatTime(m.createdAt)}</td>
+                          <td className="px-2 py-1.5">
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded border border-violet-300 px-2 py-1 text-[11px] text-violet-800 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-700 dark:text-violet-200 dark:hover:bg-violet-900/40"
+                              onClick={() => props.onClearMute(m.physioId, m.notificationType)}
+                              disabled={busy}
+                              data-testid={`physio-notifications-clear-mute-${m.physioId}-${m.notificationType}`}
+                            >
+                              <X className="h-3 w-3" />
+                              {busy ? "Clearing…" : "Unmute"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PhysioNotifications() {
   const [summary, setSummary] = useState<PhysioNotificationSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
@@ -105,6 +295,35 @@ export default function PhysioNotifications() {
   const [filterType, setFilterType] = useState<string>("");
   const [offset, setOffset] = useState(0);
   const limit = 50;
+
+  // Task #1251 — drill-down behind the "silenced" chip. `silencedOpen`
+  // toggles the panel; `silenced` holds the active snoozes + mutes;
+  // `clearingKey` disables the row's Clear button while in flight.
+  const [silencedOpen, setSilencedOpen] = useState(false);
+  const [silenced, setSilenced] = useState<PhysioSilencedDetail | null>(null);
+  const [silencedLoading, setSilencedLoading] = useState(false);
+  const [silencedError, setSilencedError] = useState<string | null>(null);
+  const [clearingKey, setClearingKey] = useState<string | null>(null);
+
+  const loadSilenced = useCallback(async () => {
+    setSilencedLoading(true);
+    setSilencedError(null);
+    try {
+      setSilenced(await physioNotificationsApi.listSilenced());
+    } catch (e) {
+      setSilencedError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSilencedLoading(false);
+    }
+  }, []);
+
+  const toggleSilenced = useCallback(() => {
+    setSilencedOpen((open) => {
+      const next = !open;
+      if (next && silenced == null) void loadSilenced();
+      return next;
+    });
+  }, [silenced, loadSilenced]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -134,6 +353,38 @@ export default function PhysioNotifications() {
       setSummaryError(e instanceof Error ? e.message : String(e));
     }
   }, []);
+
+  const handleClearSnooze = useCallback(
+    async (physioId: number, episodeId: number) => {
+      const key = `snooze:${physioId}:${episodeId}`;
+      setClearingKey(key);
+      try {
+        await physioNotificationsApi.clearSnooze(physioId, episodeId);
+        await Promise.all([loadSilenced(), loadSummary()]);
+      } catch (e) {
+        setSilencedError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setClearingKey(null);
+      }
+    },
+    [loadSilenced, loadSummary],
+  );
+
+  const handleClearMute = useCallback(
+    async (physioId: number, notificationType: string) => {
+      const key = `mute:${physioId}:${notificationType}`;
+      setClearingKey(key);
+      try {
+        await physioNotificationsApi.clearMute(physioId, notificationType);
+        await Promise.all([loadSilenced(), loadSummary()]);
+      } catch (e) {
+        setSilencedError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setClearingKey(null);
+      }
+    },
+    [loadSilenced, loadSummary],
+  );
 
   useEffect(() => {
     void loadList();
@@ -251,8 +502,11 @@ export default function PhysioNotifications() {
               Tooltip explains whether the silence was a per-
               episode snooze or a per-physio mute. */}
           {summary?.silenced && summary.silenced.total > 0 ? (
-            <div
-              className="mb-3 inline-flex flex-wrap items-center gap-2 rounded border border-violet-300 bg-violet-50 px-3 py-2 text-sm text-violet-900 dark:border-violet-700 dark:bg-violet-900/20 dark:text-violet-200"
+            <button
+              type="button"
+              onClick={toggleSilenced}
+              aria-expanded={silencedOpen}
+              className="mb-3 inline-flex flex-wrap items-center gap-2 rounded border border-violet-300 bg-violet-50 px-3 py-2 text-sm text-violet-900 hover:bg-violet-100 dark:border-violet-700 dark:bg-violet-900/20 dark:text-violet-200 dark:hover:bg-violet-900/40"
               data-testid="physio-notifications-summary-silenced"
               title={
                 `Reminders the scheduler suppressed in the last ${summary.lookbackHours}h:\n` +
@@ -260,7 +514,8 @@ export default function PhysioNotifications() {
                 `• Muted (per-physio): ${summary.silenced.muted}` +
                 (summary.silenced.silencedUnspecified > 0
                   ? `\n• Stale-episode sweep (snooze or mute): ${summary.silenced.silencedUnspecified}`
-                  : "")
+                  : "") +
+                `\n\nClick to see which physios / episodes are silenced.`
               }
             >
               <span className="font-medium" data-testid="physio-notifications-silenced-total">
@@ -274,7 +529,23 @@ export default function PhysioNotifications() {
                   : ""}
                 )
               </span>
-            </div>
+              {silencedOpen ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </button>
+          ) : null}
+          {silencedOpen ? (
+            <SilencedDrillDown
+              detail={silenced}
+              loading={silencedLoading}
+              error={silencedError}
+              clearingKey={clearingKey}
+              onRefresh={() => void loadSilenced()}
+              onClearSnooze={(p, e) => void handleClearSnooze(p, e)}
+              onClearMute={(p, t) => void handleClearMute(p, t)}
+            />
           ) : null}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {CHANNELS.map((ch) => {
