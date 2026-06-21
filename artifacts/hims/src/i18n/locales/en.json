@@ -52,6 +52,8 @@
     "password": "Password",
     "passwordPlaceholder": "Enter your password",
     "loginFailed": "Login failed",
+    "sessionExpired": "Your session expired — please sign in again.",
+    "dismissNotice": "Dismiss notice",
     "demoCredentials": "Demo Credentials",
     "vendorPortal": "Vendor Portal (Separate Login)",
     "autoLogout": "Auto-logout after 30 minutes of inactivity",
