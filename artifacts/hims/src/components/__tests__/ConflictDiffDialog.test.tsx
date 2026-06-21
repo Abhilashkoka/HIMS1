@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { useState } from "react";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -195,6 +196,95 @@ describe("ConflictDiffDialog", () => {
       expect(screen.getByTestId(`${PREFIX}-toggle-status`)).toHaveTextContent(
         "All differing rows now using the other tab's value.",
       );
+    });
+  });
+
+  describe("merge summary tally updates live as rows are toggled", () => {
+    // Stateful wrapper: holds mergeChoices in state exactly like the real
+    // parent (the conflict flow re-renders the dialog with the new choices
+    // each time onMergeChoicesChange fires). This catches regressions where
+    // the tally text/data-attributes fall out of sync with the row
+    // indicators across a multi-step toggle sequence.
+    function StatefulDialog(
+      overrides: Partial<ConflictDiffDialogProps> = {},
+    ) {
+      const [choices, setChoices] = useState<
+        Record<string, ConflictMergeChoice>
+      >({});
+      return (
+        <ConflictDiffDialog
+          open
+          testIdPrefix={PREFIX}
+          title="Conflict"
+          description="Pick a side"
+          fields={DIFFERING_FIELDS}
+          mergeChoices={choices}
+          onMergeChoicesChange={setChoices}
+          noDiffMessage="No differences found."
+          onKeepMine={vi.fn()}
+          onUseTheirs={vi.fn()}
+          onSaveMerged={vi.fn()}
+          {...overrides}
+        />
+      );
+    }
+
+    function expectTally(mine: number, theirs: number) {
+      const summary = screen.getByTestId(`${PREFIX}-merge-summary`);
+      expect(summary).toHaveAttribute("data-mine-count", String(mine));
+      expect(summary).toHaveAttribute("data-theirs-count", String(theirs));
+      const mineWord = mine === 1 ? "field" : "fields";
+      expect(summary).toHaveTextContent(
+        new RegExp(`${mine} ${mineWord} from your edit`),
+      );
+      expect(summary).toHaveTextContent(
+        new RegExp(`${theirs} from the other tab`),
+      );
+    }
+
+    it("re-tallies after each row toggle in a multi-step sequence", async () => {
+      const user = userEvent.setup();
+      render(<StatefulDialog />);
+
+      // Two differing rows (sort, minMb), both default to mine.
+      expectTally(2, 0);
+
+      // Step 1: flip sort -> theirs.
+      await user.click(screen.getByTestId(`${PREFIX}-theirs-sort`));
+      expectTally(1, 1);
+      expect(screen.getByTestId(`${PREFIX}-row-sort`)).toHaveAttribute(
+        "data-merge-choice",
+        "theirs",
+      );
+
+      // Step 2: flip minMb -> theirs as well.
+      await user.click(screen.getByTestId(`${PREFIX}-theirs-minMb`));
+      expectTally(0, 2);
+      expect(screen.getByTestId(`${PREFIX}-row-minMb`)).toHaveAttribute(
+        "data-merge-choice",
+        "theirs",
+      );
+
+      // Step 3: flip sort back -> mine.
+      await user.click(screen.getByTestId(`${PREFIX}-mine-sort`));
+      expectTally(1, 1);
+      expect(screen.getByTestId(`${PREFIX}-row-sort`)).toHaveAttribute(
+        "data-merge-choice",
+        "mine",
+      );
+    });
+
+    it("re-tallies live when bulk reset buttons fire", async () => {
+      const user = userEvent.setup();
+      render(<StatefulDialog showBulkReset />);
+
+      expectTally(2, 0);
+
+      await user.click(screen.getByTestId(`button-${PREFIX}-reset-theirs`));
+      expectTally(0, 2);
+
+      await user.click(screen.getByTestId(`button-${PREFIX}-reset-mine`));
+      expectTally(2, 0);
     });
   });
 
