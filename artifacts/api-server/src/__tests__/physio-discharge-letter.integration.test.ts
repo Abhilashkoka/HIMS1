@@ -432,14 +432,16 @@ describe("Task #1090 — POST /physio/discharge/:id/email-letter", () => {
 
     expect(sendMailMock).toHaveBeenCalledTimes(1);
     const firstCall = sendMailMock.mock.calls[0] as unknown as [
-      { to: string[]; subject: string; text: string; html: string },
+      { to: string[]; subject: string; text: string; html?: string },
     ];
     const sent = firstCall[0];
     expect(sent.to.sort()).toEqual([...expectedTo].sort());
     expect(sent.subject).toBe(
       `${brandName}: Physiotherapy discharge letter — Pat Test`,
     );
+    // The letter now ships as a PDF attachment with a short plain-text
+    // body — no inline HTML (see physio-discharge-email-pdf suite).
     expect(sent.text).toContain("Pat Test");
-    expect(sent.html).toContain(brandName);
+    expect(sent.html).toBeUndefined();
   });
 });
