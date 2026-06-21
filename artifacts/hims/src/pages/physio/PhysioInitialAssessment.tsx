@@ -174,6 +174,11 @@ export default function PhysioInitialAssessment() {
   const [existingAssessment, setExistingAssessment] = useState<PhysioAssessment | null>(null);
   const isReadOnly = existingAssessment?.signedAt != null;
 
+  // Task #1056 — fields auto-populated from the referral/episode on a
+  // brand-new assessment. Tracked so we can show a one-time banner
+  // telling the clinician what was pre-filled (they remain editable).
+  const [referralPrefilledFields, setReferralPrefilledFields] = useState<string[]>([]);
+
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestedTests, setAiSuggestedTests] = useState<string[]>([]);
   const [aiDiagnosisSuggestions, setAiDiagnosisSuggestions] = useState<string[]>([]);
@@ -289,6 +294,64 @@ export default function PhysioInitialAssessment() {
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assessmentId]);
+
+  // Task #1056 — on a brand-new assessment, pre-fill clinical fields from
+  // the originating referral (via the episode's referralId) so the
+  // physiotherapist doesn't re-key data the referring doctor already
+  // captured. Only blank fields are touched, so this never clobbers
+  // anything the clinician has already typed. Failures are non-fatal —
+  // the form just stays empty for manual entry.
+  useEffect(() => {
+    if (isEdit) return;
+    if (!Number.isFinite(episodeId)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const episode = await physioApi.getEpisode(episodeId);
+        if (cancelled || episode.referralId == null) return;
+        const referral = await physioApi.getReferral(episode.referralId);
+        if (cancelled) return;
+        const filled: string[] = [];
+        setForm((prev) => {
+          const next = { ...prev };
+          if (!next.chiefComplaint && referral.referralReason) {
+            next.chiefComplaint = referral.referralReason;
+            filled.push("chief complaint");
+          }
+          if (!next.physioDiagnosis && referral.diagnosis) {
+            next.physioDiagnosis = referral.diagnosis;
+            filled.push("diagnosis");
+          }
+          if (!next.icd10Suggestion && referral.icd10Code) {
+            next.icd10Suggestion = referral.icd10Code;
+            filled.push("ICD-10");
+          }
+          if (!next.precautions && referral.precautions) {
+            next.precautions = referral.precautions;
+            filled.push("precautions");
+          }
+          if (!next.contraindications && referral.contraindications) {
+            next.contraindications = referral.contraindications;
+            filled.push("contraindications");
+          }
+          // A referral that names a surgery is, by definition, a
+          // post-surgical case — seed the onset type accordingly.
+          if (!next.onsetType && referral.surgeryId != null) {
+            next.onsetType = "post_surgical";
+            filled.push("onset type");
+          }
+          return next;
+        });
+        if (!cancelled && filled.length > 0) setReferralPrefilledFields(filled);
+      } catch {
+        /* non-fatal — leave the form blank for manual entry */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episodeId, isEdit]);
 
   const buildPayload = () => {
     const p: Record<string, unknown> = { episodeId, assessmentType: form.assessmentType };
@@ -506,6 +569,27 @@ export default function PhysioInitialAssessment() {
             )}
           </div>
         </div>
+
+        {!isEdit && referralPrefilledFields.length > 0 && (
+          <div
+            className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200"
+            data-testid="banner-referral-prefill"
+          >
+            <Sparkles className="h-4 w-4 mt-0.5 shrink-0" />
+            <div>
+              Pre-filled from the referral: {referralPrefilledFields.join(", ")}. Review and edit as
+              needed before saving.
+            </div>
+            <button
+              type="button"
+              className="ml-auto shrink-0 text-blue-600 hover:underline dark:text-blue-300"
+              onClick={() => setReferralPrefilledFields([])}
+              data-testid="btn-dismiss-prefill-banner"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Subjective / History */}
         <Section
