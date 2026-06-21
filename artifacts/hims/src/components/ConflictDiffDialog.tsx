@@ -29,6 +29,12 @@ export interface ConflictDiffDialogProps {
   noDiffMessage: ReactNode;
   mergeHintMessage?: ReactNode;
   showBulkReset?: boolean;
+  // Optional destructive banner rendered just under the dialog header
+  // (above the diff grid). Used by the Default-view collision flow
+  // (Task #1066) to warn an admin when their save keeps re-colliding
+  // with other tabs. Left undefined for the common single-collision
+  // case so the dialog stays uncluttered.
+  banner?: ReactNode;
   onKeepMine: () => void;
   onUseTheirs: () => void;
   onSaveMerged: () => void;
@@ -48,6 +54,7 @@ export function ConflictDiffDialog({
   noDiffMessage,
   mergeHintMessage = DEFAULT_MERGE_HINT,
   showBulkReset = false,
+  banner,
   onKeepMine,
   onUseTheirs,
   onSaveMerged,
@@ -78,6 +85,15 @@ export function ConflictDiffDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {banner && (
+          <div
+            role="alert"
+            data-testid={`${testIdPrefix}-banner`}
+            className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            {banner}
+          </div>
+        )}
         <div
           aria-live="polite"
           role="status"

@@ -613,6 +613,119 @@ test("Keep mine on a Default-view collision overwrites the server's copy", async
   await tabBCtx.close();
 });
 
+// Task #1066 — when a tab's "Keep mine" retry itself keeps racing a
+// busy winner, the collision dialog re-opens repeatedly. Past a
+// threshold (DEFAULT_VIEW_RECOLLISION_WARN_AT = 3 collisions) the
+// dialog must surface a destructive banner telling the admin to pause
+// edits in their other tabs, so they don't mash "Keep mine" forever.
+//
+// Scenario: tab A is the relentless winner. Every time tab B opens the
+// dialog and picks "Keep mine", tab A has already advanced the
+// watermark one more step, so B's retry collides again. After the
+// third consecutive 409 the banner appears; we also prove a clean save
+// (once A finally stops) resets the counter so the banner is gone on
+// the next, unrelated collision.
+test("repeated Default-view re-collisions warn the admin to pause other tabs", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(tabB);
+
+  // Tab A wins by bumping only its page size (keeps the seeded row
+  // visible so the page-size <select> stays mounted across rounds —
+  // unlike the threshold filters, which hide the row and unmount the
+  // control). Each call advances the server watermark by one step.
+  async function tabAWinWithPageSize(size: number) {
+    const sel = page.getByTestId("select-subs-page-size");
+    await expect(sel).toBeVisible({ timeout: 10_000 });
+    await sel.selectOption(String(size));
+    expect(await clickUpdateDefault(page)).toBe(200);
+    await expect
+      .poll(
+        async () => {
+          const r = await q<{ page_size: number }>(
+            `SELECT page_size FROM webhook_default_views WHERE user_id = $1`,
+            [fixtures.userId],
+          );
+          return r[0]?.page_size;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(size);
+  }
+
+  const conflictDialog = tabB.getByTestId("dialog-default-view-conflict");
+  const banner = tabB.getByTestId("default-view-conflict-banner");
+
+  // Round 1: A saves first → B's stale save is the FIRST collision.
+  await tabAWinWithPageSize(50);
+  await applyBundleToToolbar(tabB, B_VALUES);
+  expect(await clickUpdateDefault(tabB)).toBe(409);
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+  // One collision so far — below the threshold, no banner yet.
+  await expect(banner).toBeHidden();
+
+  // Round 2: A advances again, THEN B's "Keep mine" retry re-collides
+  // (B's watermark is now one step behind). Second collision.
+  await tabAWinWithPageSize(100);
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+  // Two collisions — still below the warn-at-3 threshold.
+  await expect(banner).toBeHidden();
+
+  // Round 3: A advances once more, B retries → THIRD collision → the
+  // destructive banner finally appears.
+  await tabAWinWithPageSize(25);
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+  await expect(banner).toBeVisible({ timeout: 5_000 });
+  await expect(
+    tabB.getByTestId("text-default-view-recollision-warning"),
+  ).toBeVisible();
+
+  // Now let B win: A stops saving, so B's next "Keep mine" lands
+  // cleanly. The dialog closes and the counter resets.
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialog).toBeHidden({ timeout: 10_000 });
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string }>(
+          `SELECT min_mb FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.min_mb;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(B_VALUES.minMb);
+
+  // A fresh, single collision after the clean save must NOT show the
+  // banner — proving the counter reset rather than staying latched.
+  await tabAWinWithPageSize(75);
+  // Re-open B's dialog with a fresh stale save. B's toolbar still holds
+  // B_VALUES (row hidden), so nudge the page size after clearing the
+  // threshold filters to get a saveable, differing toolbar.
+  await tabB.getByTestId("input-filter-min-mb").fill("");
+  await tabB.getByTestId("input-filter-min-rows").fill("");
+  const selB = tabB.getByTestId("select-subs-page-size");
+  await expect(selB).toBeVisible({ timeout: 10_000 });
+  await selB.selectOption("100");
+  expect(await clickUpdateDefault(tabB)).toBe(409);
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+  await expect(banner).toBeHidden();
+
+  await tabBCtx.close();
+});
+
 // "Save merged" path: each tab edits a different field so the
 // dialog opens with exactly two differing rows. Tab B then picks
 // one row from "theirs" (A's edit) and leaves the other on "mine"

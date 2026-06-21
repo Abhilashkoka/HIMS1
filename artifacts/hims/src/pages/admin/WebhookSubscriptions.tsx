@@ -177,6 +177,13 @@ function readPersistedPurgerBaseline(
 // unchanged.
 const NO_TICK_MIN_THRESHOLD_MS = 5 * 60_000;
 
+// Task #1066 — number of consecutive Default-view collisions (dialog
+// re-opens) at or beyond which we warn the admin that their default
+// keeps clashing and they should pause edits in other tabs. The very
+// first collision counts as 1, so a value of 3 means "the original
+// collision plus two re-collisions" before we nudge them to stop.
+const DEFAULT_VIEW_RECOLLISION_WARN_AT = 3;
+
 export interface Subscription {
   id: number;
   url: string;
@@ -9133,6 +9140,11 @@ export default function WebhookSubscriptions() {
       return r.json();
     },
     onSuccess: (data) => {
+      // Task #1066 — a clean save means the loop is broken; reset the
+      // consecutive re-collision counter so a future, unrelated race
+      // starts its escalation from scratch rather than immediately
+      // tripping the "keeps clashing" banner.
+      setDefaultViewCollisionCount(0);
       const v = data.view ? normalizeDefaultViewClient(data.view) : null;
       if (v) {
         setDefaultView(v);
@@ -9166,6 +9178,25 @@ export default function WebhookSubscriptions() {
         setStaleDefaultViewConflict({
           pending: vars.view,
           current: e.current,
+        });
+        // Task #1066 — bump the consecutive re-collision counter. The
+        // first collision lands here as 1; each Keep-mine / Save-merged
+        // retry that re-races another tab re-enters this branch and
+        // increments again. Once it reaches DEFAULT_VIEW_RECOLLISION_
+        // WARN_AT the dialog shows a destructive banner and we fire a
+        // one-shot destructive toast (on the exact crossing only, so a
+        // continuing storm doesn't spam toasts).
+        setDefaultViewCollisionCount((n) => {
+          const next = n + 1;
+          if (next === DEFAULT_VIEW_RECOLLISION_WARN_AT) {
+            toast({
+              title: "Your default keeps clashing",
+              description:
+                "Another tab keeps saving over your default view. Pause edits in your other tabs, then try once more.",
+              variant: "destructive",
+            });
+          }
+          return next;
         });
         setDefaultMergeChoices({
           sort: "mine",
@@ -9832,6 +9863,20 @@ export default function WebhookSubscriptions() {
   const [defaultMergeChoices, setDefaultMergeChoices] = useState<
     Record<string, "mine" | "theirs">
   >({});
+
+  // Task #1066 — consecutive re-collision counter for the Default-view
+  // resolver. Task #1019 confirmed the dialog correctly re-opens when a
+  // "Keep mine" / "Save merged" retry itself races yet another tab, but
+  // there was no upper bound: if several tabs keep racing, an admin can
+  // see the dialog bounce open repeatedly with no signal that mashing
+  // the button won't help. We bump this on every stale_default_view
+  // collision (the first open counts as 1) and reset it to 0 the moment
+  // a save lands cleanly (onSuccess) or the admin steps off the retry
+  // path entirely (Use theirs). Once it crosses
+  // DEFAULT_VIEW_RECOLLISION_WARN_AT we surface a destructive in-dialog
+  // banner (plus toast) telling the admin to pause edits in other tabs.
+  const [defaultViewCollisionCount, setDefaultViewCollisionCount] =
+    useState(0);
 
   // Task #350 — proactive "teammate just saved over this" warning.
   //
@@ -11437,6 +11482,10 @@ export default function WebhookSubscriptions() {
     qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
     setStaleDefaultViewConflict(null);
     setDefaultMergeChoices({});
+    // Task #1066 — accepting the other tab's version ends the retry
+    // loop without issuing another save, so reset the re-collision
+    // counter; the next genuine collision starts escalation fresh.
+    setDefaultViewCollisionCount(0);
     toast({
       title: "Loaded the other tab's version",
       description:
@@ -25167,6 +25216,15 @@ export default function WebhookSubscriptions() {
             mergeChoices={defaultMergeChoices}
             onMergeChoicesChange={setDefaultMergeChoices}
             noDiffMessage="Both versions have the same values, but the other tab saved them after you started editing."
+            banner={
+              defaultViewCollisionCount >= DEFAULT_VIEW_RECOLLISION_WARN_AT ? (
+                <span data-testid="text-default-view-recollision-warning">
+                  Your default keeps clashing — another tab keeps saving over
+                  it. Pause edits in your other tabs before trying again,
+                  otherwise this prompt will keep re-appearing.
+                </span>
+              ) : undefined
+            }
             onKeepMine={resolveStaleDefaultViewKeepMine}
             onUseTheirs={resolveStaleDefaultViewUseTheirs}
             onSaveMerged={resolveStaleDefaultViewMerge}

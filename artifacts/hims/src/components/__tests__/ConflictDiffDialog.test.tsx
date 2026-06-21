@@ -54,6 +54,25 @@ describe("ConflictDiffDialog", () => {
     }
   });
 
+  it("omits the destructive banner when no banner prop is supplied", () => {
+    renderDialog();
+    expect(
+      screen.queryByTestId(`${PREFIX}-banner`),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders the destructive banner with role=alert when a banner is supplied", () => {
+    renderDialog({
+      banner: <span data-testid="banner-content">Keeps clashing — pause edits</span>,
+    });
+    const banner = screen.getByTestId(`${PREFIX}-banner`);
+    expect(banner).toBeInTheDocument();
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(screen.getByTestId("banner-content")).toHaveTextContent(
+      "Keeps clashing — pause edits",
+    );
+  });
+
   it("marks differing rows with data-differs='true' and identical rows with 'false'", () => {
     renderDialog();
     expect(screen.getByTestId(`${PREFIX}-row-sort`)).toHaveAttribute("data-differs", "true");
