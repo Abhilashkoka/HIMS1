@@ -1,5 +1,6 @@
 import { db, orgSettingsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
+import { isValidTimezone } from "../admin-alert-digest-schedule";
 import { ensurePhysioTables } from "./bootstrap";
 
 /**
@@ -184,6 +185,13 @@ export interface PhysioSettings {
    */
   physioLateArrivalNotifyEnabled: boolean;
   physioProgressReviewWeeks: number;
+  /**
+   * IANA timezone used for "today"-relative clinical date math (e.g.
+   * the next progress-review placeholder's `scheduled_date`). Defaults
+   * to "UTC". Stored validated — a bad/unknown value falls back to the
+   * default so date math can never crash on a malformed zone.
+   */
+  physioReviewTimezone: string;
   physioSessionRecordingEnabled: boolean;
   physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;
   physioNotificationTemplates: Required<
@@ -224,6 +232,7 @@ const DEFAULTS: PhysioSettings = {
   physioGracePeriodMinutes: 10,
   physioLateArrivalNotifyEnabled: true,
   physioProgressReviewWeeks: 4,
+  physioReviewTimezone: "UTC",
   physioSessionRecordingEnabled: false,
   physioOutcomeScoreConfig: { ...DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG },
   physioNotificationTemplates: {
@@ -291,6 +300,7 @@ type RawRow = {
   physioGracePeriodMinutes: number | null;
   physioLateArrivalNotifyEnabled: boolean | null;
   physioProgressReviewWeeks: number | null;
+  physioReviewTimezone: string | null;
   physioSessionRecordingEnabled: boolean | null;
   physioOutcomeScoreConfig: unknown;
   physioNotificationTemplates: unknown;
@@ -426,6 +436,12 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
         ? v
         : DEFAULTS.physioProgressReviewWeeks;
     })(),
+    physioReviewTimezone: (() => {
+      const v = row.physioReviewTimezone;
+      return typeof v === "string" && v.length > 0 && isValidTimezone(v)
+        ? v
+        : DEFAULTS.physioReviewTimezone;
+    })(),
     physioSessionRecordingEnabled: b(
       row.physioSessionRecordingEnabled,
       DEFAULTS.physioSessionRecordingEnabled,
@@ -505,6 +521,7 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
       physioGracePeriodMinutes: orgSettingsTable.physioGracePeriodMinutes,
       physioLateArrivalNotifyEnabled: orgSettingsTable.physioLateArrivalNotifyEnabled,
       physioProgressReviewWeeks: orgSettingsTable.physioProgressReviewWeeks,
+      physioReviewTimezone: orgSettingsTable.physioReviewTimezone,
       physioSessionRecordingEnabled: orgSettingsTable.physioSessionRecordingEnabled,
       physioOutcomeScoreConfig: orgSettingsTable.physioOutcomeScoreConfig,
       physioNotificationTemplates: orgSettingsTable.physioNotificationTemplates,
@@ -551,6 +568,12 @@ export interface PhysioSettingsUpdate {
   /** Task #1126 — toggle the late-arrival therapist nudge. */
   physioLateArrivalNotifyEnabled?: boolean;
   physioProgressReviewWeeks?: number;
+  /**
+   * IANA timezone for physio "today"-relative date math. Rejected with
+   * a thrown error if not a valid IANA zone (so a typo can't silently
+   * fall back and surprise the admin).
+   */
+  physioReviewTimezone?: string;
   physioSessionRecordingEnabled?: boolean;
   /** Full replacement of the outcome-score config map. */
   physioOutcomeScoreConfig?: PhysioOutcomeScoreConfig;
@@ -664,6 +687,13 @@ export async function updatePhysioSettings(
     if (Number.isFinite(v) && v >= 1 && v <= 52) {
       setValues.physioProgressReviewWeeks = Math.round(v);
     }
+  }
+  if (patch.physioReviewTimezone !== undefined) {
+    const tz = String(patch.physioReviewTimezone).trim();
+    if (!tz || !isValidTimezone(tz)) {
+      throw new Error(`Invalid IANA timezone: ${patch.physioReviewTimezone}`);
+    }
+    setValues.physioReviewTimezone = tz;
   }
   if (patch.physioSessionRecordingEnabled !== undefined) {
     setValues.physioSessionRecordingEnabled = patch.physioSessionRecordingEnabled;

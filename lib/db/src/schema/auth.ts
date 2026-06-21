@@ -154,6 +154,13 @@ export const orgSettingsTable = pgTable("org_settings", {
   physioGracePeriodMinutes: integer("physio_grace_period_minutes").notNull().default(10),
   physioLateArrivalNotifyEnabled: boolean("physio_late_arrival_notify_enabled").notNull().default(true),
   physioProgressReviewWeeks: integer("physio_progress_review_weeks").notNull().default(4),
+  // IANA timezone the physio module uses for "today"-relative clinical
+  // date math (e.g. the next progress-review placeholder's
+  // scheduled_date). Defaults to UTC so existing orgs keep their
+  // behaviour; orgs in non-UTC zones (e.g. Asia/Kolkata) set this so
+  // the placeholder lands on the right calendar day regardless of the
+  // DB server's session timezone.
+  physioReviewTimezone: varchar("physio_review_timezone", { length: 64 }).notNull().default("UTC"),
   physioSessionRecordingEnabled: boolean("physio_session_recording_enabled").notNull().default(false),
   physioOutcomeScoreConfig: jsonb("physio_outcome_score_config").notNull().default({}),
   physioNotificationTemplates: jsonb("physio_notification_templates").notNull().default({}),

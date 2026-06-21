@@ -144,6 +144,10 @@ const updateBody = z
     // never touch this still get the alert.
     physioLateArrivalNotifyEnabled: z.boolean().optional(),
     physioProgressReviewWeeks: z.number().int().min(1).max(52).optional(),
+    // IANA timezone used for "today"-relative physio date math (e.g. the
+    // next progress-review placeholder). The service validates it is a
+    // real IANA zone and rejects unknown values.
+    physioReviewTimezone: z.string().trim().min(1).max(64).optional(),
     physioSessionRecordingEnabled: z.boolean().optional(),
     physioOutcomeScoreConfig: z
       .record(z.string(), z.array(z.string().min(1).max(60)))

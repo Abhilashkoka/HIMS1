@@ -282,10 +282,20 @@ router.post(
       // Treated as best-effort: if settings load fails we just skip
       // auto-scheduling rather than blocking the clinical insert.
       let reviewWeeks: number | null = null;
+      // IANA timezone the org runs its clinic in. The next-review
+      // placeholder's `scheduled_date` is a pure calendar date, so it
+      // must be computed against the org's local "today" — not the DB
+      // session timezone (which is server-dependent and would drift the
+      // date by a day for orgs far from UTC). Defaults to "UTC" so orgs
+      // that never set this keep the prior behaviour on a UTC DB.
+      let reviewTz = "UTC";
       try {
         const settings = await getPhysioSettings(ep.orgId);
         const w = settings.physioProgressReviewWeeks;
         if (typeof w === "number" && w > 0) reviewWeeks = w;
+        if (typeof settings.physioReviewTimezone === "string" && settings.physioReviewTimezone) {
+          reviewTz = settings.physioReviewTimezone;
+        }
       } catch (e) {
         req.log?.warn?.({ err: e }, "physio settings load failed");
       }
@@ -367,7 +377,11 @@ router.post(
               ${ep.id},
               ${ep.patientId},
               ${physioId},
-              (CURRENT_DATE + (${reviewWeeks} * INTERVAL '7 days'))::date,
+              -- "today" in the org's clinical timezone, then add the
+              -- review interval. NOW() AT TIME ZONE <tz> yields the
+              -- local wall-clock timestamp, whose ::date is the org's
+              -- current calendar day regardless of the DB session zone.
+              (((NOW() AT TIME ZONE ${reviewTz})::date) + (${reviewWeeks} * INTERVAL '7 days'))::date,
               'pending'
             )
           `);

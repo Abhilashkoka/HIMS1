@@ -311,6 +311,63 @@ describe("Task #1151 — POST /api/physio/reviews", () => {
     expect(pending.rows[0]!.scheduled_date).toBe(expected.rows[0]!.d);
   });
 
+  it("schedules the next placeholder in the org's configured timezone, not the DB session timezone", async () => {
+    // Regression for the cross-timezone date drift: the placeholder's
+    // scheduled_date used `CURRENT_DATE` (DB session tz, here GMT/UTC).
+    // For an org whose clinical day is in a far-east zone, "today" can
+    // already be tomorrow relative to UTC — so the placeholder must be
+    // anchored to the org's local calendar day. We use Kiritimati
+    // (UTC+14), the largest positive offset, to maximise the window in
+    // which the org-local date differs from the DB-session date.
+    const ORG_TZ = "Pacific/Kiritimati";
+    await updatePhysioSettings(ORG_ID, { physioReviewTimezone: ORG_TZ });
+
+    const epId = await createEpisode(BRANCH_A, PATIENT_A);
+
+    const res = await request()
+      .post(`/api/physio/reviews`)
+      .set("Authorization", `Bearer ${branchAToken}`)
+      .send({ episodeId: epId, painScore: 3, clinicalDecision: "continue" });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+
+    // Expected date computed in the ORG's timezone: "today" in that zone
+    // plus REVIEW_WEEKS weeks. This mirrors the corrected route math and
+    // pins the placeholder to the org-local calendar day.
+    const expectedOrg = await db.execute<{ d: string }>(sql`
+      SELECT (((NOW() AT TIME ZONE ${ORG_TZ})::date)
+              + (${REVIEW_WEEKS} * INTERVAL '7 days'))::date::text AS d
+    `);
+    // The OLD (buggy) math: CURRENT_DATE in the DB session timezone.
+    const sessionDate = await db.execute<{ d: string }>(sql`
+      SELECT (CURRENT_DATE + (${REVIEW_WEEKS} * INTERVAL '7 days'))::date::text AS d
+    `);
+
+    const pending = await db.execute<{ scheduled_date: string }>(sql`
+      SELECT scheduled_date::text AS scheduled_date
+        FROM physio_progress_reviews
+       WHERE org_id = ${ORG_ID}
+         AND episode_id = ${epId}
+         AND review_status = 'pending'
+    `);
+    expect(pending.rows.length).toBe(1);
+
+    // Primary assertion: always lands on the org-local date.
+    expect(pending.rows[0]!.scheduled_date).toBe(expectedOrg.rows[0]!.d);
+
+    // Discriminating assertion: when the org-local "today" and the
+    // DB-session "today" fall on different calendar days (true for
+    // ~14h of every UTC day with this zone), the placeholder must NOT
+    // match the old session-based date — proving the org tz is used.
+    // Skipped only in the narrow band where both dates coincide, so the
+    // test never flakes.
+    if (expectedOrg.rows[0]!.d !== sessionDate.rows[0]!.d) {
+      expect(pending.rows[0]!.scheduled_date).not.toBe(sessionDate.rows[0]!.d);
+    }
+
+    // Restore the default so later tests keep the UTC behaviour.
+    await updatePhysioSettings(ORG_ID, { physioReviewTimezone: "UTC" });
+  });
+
   it("does NOT schedule a next placeholder when the clinical decision is `discharge`", async () => {
     const epId = await createEpisode(BRANCH_A, PATIENT_A);
     await insertPendingReview(epId, PATIENT_A, "2026-01-15");
