@@ -13,8 +13,20 @@ vi.mock("wouter", async () => {
   const actual = await vi.importActual<typeof import("wouter")>("wouter");
   return {
     ...actual,
-    Link: ({ href, children }: { href?: string; children: React.ReactNode }) => (
-      <a href={href}>{children}</a>
+    // Mirror wouter v3's Link, which renders its own single <a> and
+    // forwards className/data-testid/etc. straight onto it. The page no
+    // longer nests its own <a> child, so the mock just spreads props.
+    Link: ({
+      href,
+      children,
+      ...rest
+    }: {
+      href?: string;
+      children: React.ReactNode;
+    } & React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+      <a href={href} {...rest}>
+        {children}
+      </a>
     ),
   };
 });

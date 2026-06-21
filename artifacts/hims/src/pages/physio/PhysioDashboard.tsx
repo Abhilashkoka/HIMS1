@@ -407,13 +407,12 @@ export default function PhysioDashboard() {
                 </button>
               </span>
             )}
-            <Link href="/physio/schedule">
-              <a
-                className="ml-auto text-xs text-emerald-700 hover:underline"
-                data-testid="link-physio-dashboard-late-schedule"
-              >
-                Open schedule
-              </a>
+            <Link
+              href="/physio/schedule"
+              className="ml-auto text-xs text-emerald-700 hover:underline"
+              data-testid="link-physio-dashboard-late-schedule"
+            >
+              Open schedule
             </Link>
           </div>
           {/* Task #1139 — 14-day sparkline + by-therapist rollup. The
@@ -527,35 +526,29 @@ export default function PhysioDashboard() {
       />
 
       <div className="grid sm:grid-cols-3 gap-3 mb-6">
-        <Link href="/physio/referrals">
-          <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-referrals">
-            <ClipboardList className="h-5 w-5 text-emerald-600" />
-            <div className="flex-1">
-              <div className="text-sm font-medium">Referrals</div>
-              <div className="text-xs text-muted-foreground">Inbox &amp; create new referrals</div>
-            </div>
-            <ArrowRight className="h-4 w-4 text-muted-foreground" />
-          </a>
+        <Link href="/physio/referrals" className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-referrals">
+          <ClipboardList className="h-5 w-5 text-emerald-600" />
+          <div className="flex-1">
+            <div className="text-sm font-medium">Referrals</div>
+            <div className="text-xs text-muted-foreground">Inbox &amp; create new referrals</div>
+          </div>
+          <ArrowRight className="h-4 w-4 text-muted-foreground" />
         </Link>
-        <Link href="/physio/episodes">
-          <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-episodes">
-            <Folder className="h-5 w-5 text-emerald-600" />
-            <div className="flex-1">
-              <div className="text-sm font-medium">Care Episodes</div>
-              <div className="text-xs text-muted-foreground">Active &amp; discharged episodes</div>
-            </div>
-            <ArrowRight className="h-4 w-4 text-muted-foreground" />
-          </a>
+        <Link href="/physio/episodes" className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-episodes">
+          <Folder className="h-5 w-5 text-emerald-600" />
+          <div className="flex-1">
+            <div className="text-sm font-medium">Care Episodes</div>
+            <div className="text-xs text-muted-foreground">Active &amp; discharged episodes</div>
+          </div>
+          <ArrowRight className="h-4 w-4 text-muted-foreground" />
         </Link>
-        <Link href="/physio/reports">
-          <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-reports">
-            <BarChart3 className="h-5 w-5 text-emerald-600" />
-            <div className="flex-1">
-              <div className="text-sm font-medium">Reports &amp; analytics</div>
-              <div className="text-xs text-muted-foreground">Outcomes, attendance, AI recap</div>
-            </div>
-            <ArrowRight className="h-4 w-4 text-muted-foreground" />
-          </a>
+        <Link href="/physio/reports" className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-reports">
+          <BarChart3 className="h-5 w-5 text-emerald-600" />
+          <div className="flex-1">
+            <div className="text-sm font-medium">Reports &amp; analytics</div>
+            <div className="text-xs text-muted-foreground">Outcomes, attendance, AI recap</div>
+          </div>
+          <ArrowRight className="h-4 w-4 text-muted-foreground" />
         </Link>
       </div>
 
@@ -600,10 +593,8 @@ export default function PhysioDashboard() {
       <div className="rounded-md border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between">
           <h2 className="text-sm font-medium">Referral queue</h2>
-          <Link href="/physio/referrals">
-            <a className="text-xs text-muted-foreground hover:underline" data-testid="link-physio-referrals-all">
-              View all
-            </a>
+          <Link href="/physio/referrals" className="text-xs text-muted-foreground hover:underline" data-testid="link-physio-referrals-all">
+            View all
           </Link>
         </div>
         {loading ? (
@@ -634,8 +625,8 @@ export default function PhysioDashboard() {
                 <span className="text-sm">#{r.patientId}</span>
                 <span className="text-sm text-muted-foreground truncate max-w-[40ch]">{r.diagnosis ?? r.referralReason ?? "—"}</span>
                 <span className="ml-auto text-xs text-muted-foreground capitalize">{r.referralStatus.replace("_", " ")}</span>
-                <Link href={`/physio/referrals/${r.id}`}>
-                  <a className="text-xs text-emerald-700 hover:underline">Open</a>
+                <Link href={`/physio/referrals/${r.id}`} className="text-xs text-emerald-700 hover:underline">
+                  Open
                 </Link>
               </li>
             ))}
@@ -1023,13 +1014,12 @@ function UpcomingReviewsCard({
                     <CalendarDays className="h-3 w-3 mr-1" />
                     Reschedule
                   </Button>
-                  <Link href={`/physio/episodes/${r.episodeId}`}>
-                    <a
-                      className="text-xs text-emerald-700 hover:underline"
-                      data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
-                    >
-                      Open
-                    </a>
+                  <Link
+                    href={`/physio/episodes/${r.episodeId}`}
+                    className="text-xs text-emerald-700 hover:underline"
+                    data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
+                  >
+                    Open
                   </Link>
                 </div>
                 {isRescheduling && (
@@ -1389,13 +1379,12 @@ function OverdueReviewsCard({
                     <CalendarDays className="h-3 w-3 mr-1" />
                     Reschedule
                   </Button>
-                  <Link href={`/physio/episodes/${r.episodeId}?tab=reviews`}>
-                    <a
-                      className="text-xs text-emerald-700 hover:underline"
-                      data-testid={`link-physio-dashboard-overdue-review-${r.id}`}
-                    >
-                      Open
-                    </a>
+                  <Link
+                    href={`/physio/episodes/${r.episodeId}?tab=reviews`}
+                    className="text-xs text-emerald-700 hover:underline"
+                    data-testid={`link-physio-dashboard-overdue-review-${r.id}`}
+                  >
+                    Open
                   </Link>
                 </div>
                 {isRescheduling && (
