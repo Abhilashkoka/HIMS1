@@ -416,6 +416,64 @@ describe("Task #1090: <PhysioDischarge /> — Print/Email letter button gating",
   });
 });
 
+describe("Task #1111: <PhysioDischarge /> — Sign & send letter button gating", () => {
+  it("disables Sign & send with its own tooltip until the sign-off checkbox is ticked", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+
+    const sendBtn = await screen.findByTestId("button-physio-discharge-send-letter");
+    const signBox = await screen.findByTestId("checkbox-physio-discharge-sign");
+
+    // Discharge is saved but the physio has not ticked the sign-off
+    // checkbox yet → the send button must be disabled and explain why
+    // via its own tooltip (distinct from Print/Email's wording).
+    expect(signBox).not.toBeChecked();
+    expect(sendBtn).toBeDisabled();
+    expect(sendBtn).toHaveAttribute(
+      "title",
+      "Sign the assessment to enable sending",
+    );
+  });
+
+  it("enables Sign & send and drops the tooltip once the sign-off checkbox is ticked", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+
+    const signBox = await screen.findByTestId("checkbox-physio-discharge-sign");
+    fireEvent.click(signBox);
+
+    await waitFor(() => expect(signBox).toBeChecked());
+
+    const sendBtn = screen.getByTestId("button-physio-discharge-send-letter");
+    expect(sendBtn).not.toBeDisabled();
+    // Tooltip explanation goes away once the gate is open.
+    expect(sendBtn).not.toHaveAttribute(
+      "title",
+      "Sign the assessment to enable sending",
+    );
+  });
+
+  it("hides Sign & send entirely in the locked-after-letter-sent state", async () => {
+    api.getDischarge.mockResolvedValue({
+      discharge: {
+        ...BASE_DISCHARGE,
+        dischargeLetterSent: true,
+        dischargeLetterSentAt: "2026-04-25T11:00:00.000Z",
+      },
+    });
+
+    render(<PhysioDischarge />);
+
+    // The row is immutable once the letter is sent: the button uses a
+    // `discharge && !isLocked` guard, so it must not render at all.
+    expect(await screen.findByTestId("badge-physio-discharge-locked"))
+      .toBeInTheDocument();
+    expect(screen.queryByTestId("button-physio-discharge-send-letter")).toBeNull();
+  });
+});
+
 describe("Task #1069: <PhysioDischarge /> — AI summary button", () => {
   it("calls generateDischargeSummary and applies the draft into outcome summary", async () => {
     api.ai.mockResolvedValue({
