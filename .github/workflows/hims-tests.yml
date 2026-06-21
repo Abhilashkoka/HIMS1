@@ -34,17 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies (cached)
+        uses: ./.github/actions/pnpm-install
 
       - name: Build libs (HIMS depends on api-client-react)
         run: pnpm run typecheck:libs
@@ -63,17 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies (cached)
+        uses: ./.github/actions/pnpm-install
 
       - name: Run HIMS vitest suite
         run: pnpm --filter @workspace/hims run test
@@ -111,17 +93,8 @@ jobs:
           # was "expected" (a keyed input changed) or suspicious.
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies (cached)
+        uses: ./.github/actions/pnpm-install
 
       - name: Install Playwright browsers
         run: pnpm --filter @workspace/hims exec playwright install --with-deps chromium

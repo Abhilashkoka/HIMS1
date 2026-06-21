@@ -1,0 +1,86 @@
+name: Install pnpm dependencies (with node_modules cache)
+description: >
+  Sets up pnpm + Node, then installs the workspace with two layers of
+  caching:
+
+    1. `actions/setup-node` with `cache: pnpm` keeps the pnpm
+       content-addressable store warm (avoids re-downloading tarballs).
+    2. An explicit `actions/cache` over every `node_modules` tree in the
+       workspace, keyed on the resolved lockfile. On a hit, the install
+       step degrades to a fast `--offline` verify instead of re-linking
+       the whole dependency graph from the store on every job.
+
+  Factoring this into one composite action means the three parallel HIMS
+  CI jobs (typecheck, vitest, playwright) all share the same node_modules
+  cache and install logic instead of each independently re-linking.
+
+outputs:
+  node-modules-cache-hit:
+    description: "true when the node_modules trees were restored from cache"
+    value: ${{ steps.cache-node-modules.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 9
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 20
+        cache: pnpm
+
+    # ------------------------------------------------------------------
+    # node_modules cache
+    # ------------------------------------------------------------------
+    # The pnpm store cache (above) avoids re-downloading packages, but
+    # `pnpm install` still has to re-create the symlinked node_modules
+    # graph from the store on every job. Caching the materialised
+    # node_modules trees turns the install into a near-instant verify.
+    #
+    # Key inputs:
+    #   pnpm-lock.yaml      — the fully resolved dependency graph. Any dep
+    #                         change (direct or transitive) rewrites this,
+    #                         which is exactly when node_modules must be
+    #                         rebuilt.
+    #   pnpm-workspace.yaml — workspace package globs + catalog version
+    #                         pins that feed resolution.
+    #
+    # Paths cover the root store/links plus every per-package node_modules
+    # in the workspace (pnpm puts symlinks under each package).
+    - name: Cache node_modules
+      id: cache-node-modules
+      uses: actions/cache@v4
+      with:
+        path: |
+          node_modules
+          artifacts/*/node_modules
+          lib/*/node_modules
+          scripts/node_modules
+        key: pnpm-node-modules-${{ runner.os }}-node20-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+    - name: Log node_modules cache result
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache-node-modules.outputs.cache-hit }}
+      run: |
+        if [ "$CACHE_HIT" = "true" ]; then
+          echo "::notice title=node_modules cache::HIT — reusing cached node_modules (offline verify install)"
+        else
+          echo "::notice title=node_modules cache::MISS — linking node_modules from the pnpm store"
+        fi
+
+    # On a node_modules HIT, `--offline` makes pnpm fail fast rather than
+    # hit the network, and the install collapses to a cheap integrity
+    # check. On a MISS, fall back to a normal (store-backed) install.
+    - name: Install dependencies
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache-node-modules.outputs.cache-hit }}
+      run: |
+        if [ "$CACHE_HIT" = "true" ]; then
+          pnpm install --frozen-lockfile --offline --prefer-offline
+        else
+          pnpm install --frozen-lockfile --prefer-offline
+        fi
