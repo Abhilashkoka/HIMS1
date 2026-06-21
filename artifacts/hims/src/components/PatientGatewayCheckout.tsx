@@ -104,6 +104,42 @@ export function PatientGatewayCheckout(props: PatientGatewayCheckoutProps) {
     }
   }
 
+  // Open (or re-open) the Razorpay SDK modal for a given intent. Extracted
+  // so both the initial launch and the user-triggered "Retry" reuse the
+  // exact same intent — re-trying never creates a new server-side intent.
+  // On decline/error we keep `launchedIntentId` pinned to this intent (so
+  // the launch effect won't auto-relaunch) and drop the phase back to
+  // "idle", which is what surfaces the Retry button.
+  function launchRazorpay(i: CreateIntentResponse) {
+    launchedIntentId.current = i.intentId;
+    setError(null);
+    setPhase("collecting");
+    void openRazorpayCheckout(i, {
+      name: razorpayNameRef.current,
+      description: razorpayDescriptionRef.current,
+      prefill: razorpayPrefillRef.current,
+      onSuccess: () => {
+        void waitForIntentAndFinish(i.intentId, "Razorpay");
+      },
+      onDismiss: () => {
+        launchedIntentId.current = null;
+        setPhase("idle");
+        onDismissRef.current();
+      },
+      onError: (err) => {
+        setError(
+          err.description ?? err.code ?? "Razorpay declined the payment.",
+        );
+        // Keep `launchedIntentId` so a retry re-opens this same intent.
+        setPhase("idle");
+      },
+    }).catch((err: Error) => {
+      setError(err.message);
+      // Keep `launchedIntentId` so a retry re-opens this same intent.
+      setPhase("idle");
+    });
+  }
+
   useEffect(() => {
     if (!intent) {
       if (launchedIntentId.current !== null) {
@@ -125,32 +161,7 @@ export function PatientGatewayCheckout(props: PatientGatewayCheckoutProps) {
     const launched = launchHostedCheckout(intent, {
       onInlineMount: (i) => {
         if (i.gateway === "razorpay") {
-          void openRazorpayCheckout(i, {
-            name: razorpayNameRef.current,
-            description: razorpayDescriptionRef.current,
-            prefill: razorpayPrefillRef.current,
-            onSuccess: () => {
-              void waitForIntentAndFinish(i.intentId, "Razorpay");
-            },
-            onDismiss: () => {
-              launchedIntentId.current = null;
-              setPhase("idle");
-              onDismissRef.current();
-            },
-            onError: (err) => {
-              setError(
-                err.description ??
-                  err.code ??
-                  "Razorpay declined the payment.",
-              );
-              launchedIntentId.current = null;
-              setPhase("idle");
-            },
-          }).catch((err: Error) => {
-            setError(err.message);
-            launchedIntentId.current = null;
-            setPhase("idle");
-          });
+          launchRazorpay(i);
         }
       },
     });
@@ -211,14 +222,41 @@ export function PatientGatewayCheckout(props: PatientGatewayCheckoutProps) {
     onDismissRef.current();
   }
 
+  // Re-open the Razorpay modal for the SAME intent after a decline/error.
+  // No new server-side intent is created — we just relaunch the SDK.
+  function retryRazorpay() {
+    if (!intent || intent.gateway !== "razorpay") return;
+    launchRazorpay(intent);
+  }
+
   const isStripeOpen =
     !!intent && intent.gateway === "stripe" && phase !== "idle";
+
+  // A Razorpay attempt declined/errored out and the modal has closed; the
+  // intent is still valid, so offer to re-open it rather than forcing a
+  // brand-new intent.
+  const canRetryRazorpay =
+    !!error &&
+    !!intent &&
+    intent.gateway === "razorpay" &&
+    phase === "idle";
 
   return (
     <>
       {error && (
-        <div className="rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-          {error}
+        <div className="rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive flex items-center justify-between gap-2">
+          <span>{error}</span>
+          {canRetryRazorpay && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0"
+              onClick={retryRazorpay}
+              data-testid="razorpay-retry"
+            >
+              Retry
+            </Button>
+          )}
         </div>
       )}
       {phase === "polling" && intent?.gateway === "razorpay" && (
@@ -272,7 +310,9 @@ export function PatientGatewayCheckout(props: PatientGatewayCheckoutProps) {
                   ? "Submitting…"
                   : phase === "polling"
                     ? "Confirming…"
-                    : `Pay ${intent ? formatAmount((intent.amount ?? 0) / 100) : ""}`}
+                    : error
+                      ? `Retry ${intent ? formatAmount((intent.amount ?? 0) / 100) : ""}`
+                      : `Pay ${intent ? formatAmount((intent.amount ?? 0) / 100) : ""}`}
               </Button>
             </div>
           </div>
