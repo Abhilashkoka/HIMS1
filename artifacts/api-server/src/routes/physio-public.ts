@@ -39,6 +39,7 @@ import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { fallbackInProc } from "../services/physio/aiFallback";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
 import { queueOrMergeDroppedLogNotice } from "../services/physio/dropped-log-notice-batcher";
+import { publicBaseUrl } from "../services/vc/booking-notifications-dispatcher";
 
 const TOKEN_BYTES = 16;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -82,6 +83,58 @@ function isValidHepToken(hepId: number, token: string): boolean {
   if (expected.length !== token.length) return false;
   try {
     return crypto.timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(token, "hex"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Task #1103 — appointment-scoped confirm deep-link.
+ *
+ * The 24h reminder SMS carries a short, signed URL that takes the
+ * patient straight to a one-tap confirm — no HEP token, no scrolling
+ * through the portal. The token is `<apptId>.<hex32>` where hex32 is
+ * HMAC_SHA256(SESSION_SECRET, `physio-appt-confirm:<apptId>`). It is
+ * deliberately scoped to a single appointment and a single action
+ * (confirm) so a leaked link can only mark *that* appointment as
+ * confirmed — never read PHI or touch other appointments.
+ */
+function apptConfirmHmacHex(apptId: number): string {
+  return crypto
+    .createHmac("sha256", getPortalSecret())
+    .update(`physio-appt-confirm:${apptId}`)
+    .digest("hex")
+    .slice(0, TOKEN_HEX_LEN);
+}
+
+export function signApptConfirmToken(apptId: number): string {
+  return `${apptId}.${apptConfirmHmacHex(apptId)}`;
+}
+
+/**
+ * Task #1103 — full one-tap confirm deep-link for an appointment.
+ *
+ * The public router is mounted under `/api`, so the confirm landing
+ * route lives at `/api/physio/public/confirm/<token>`. `publicBaseUrl`
+ * resolves the same host the rest of the patient portal uses (explicit
+ * PUBLIC_BASE_URL → Replit dev domain → ""). Returns null when no
+ * public base is configured so the SMS still ships with whatever links
+ * we *can* build rather than a broken bare path.
+ */
+export function buildApptConfirmUrl(apptId: number): string | null {
+  const base = publicBaseUrl().replace(/\/+$/, "");
+  if (!base) return null;
+  return `${base}/api/physio/public/confirm/${signApptConfirmToken(apptId)}`;
+}
+
+function isValidApptConfirmToken(apptId: number, token: string): boolean {
+  const expected = apptConfirmHmacHex(apptId);
+  if (expected.length !== token.length) return false;
+  try {
+    return crypto.timingSafeEqual(
+      Buffer.from(expected, "hex"),
+      Buffer.from(token, "hex"),
+    );
   } catch {
     return false;
   }
@@ -559,6 +612,218 @@ router.post(
     } catch (err) {
       req.log?.error?.({ err }, "physio public appt confirm failed");
       res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_CONFIRM_FAILED" });
+    }
+  },
+);
+
+/**
+ * Task #1103 — one-tap confirm landing page.
+ *
+ * The 24h reminder SMS (queued by scheduler J7) carries a short signed
+ * deep-link (`signApptConfirmToken`) pointing here. Tapping it confirms
+ * the appointment with no further interaction and renders a small
+ * self-contained HTML page so the patient sees an immediate "you're
+ * confirmed" acknowledgement — no SPA load, no auth.
+ *
+ * GET is intentional: the link must work from the most basic SMS
+ * client. The action is idempotent (a second tap, or a link-scanner
+ * prefetch, just re-confirms) and the worst a leaked token can do is
+ * mark its single appointment as confirmed — which the patient can
+ * undo from the portal by requesting a reschedule.
+ */
+function confirmLandingHtml(opts: {
+  heading: string;
+  body: string;
+  portalUrl?: string | null;
+}): string {
+  const portalLink = opts.portalUrl
+    ? `<p><a href="${escapeHtmlAttr(opts.portalUrl)}">View or manage your appointments</a></p>`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>${escapeHtmlText(opts.heading)}</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f6f7f9; color: #1a1a1a; }
+  .card { max-width: 30rem; margin: 12vh auto 0; background: #fff; border-radius: 12px; padding: 2rem 1.5rem; box-shadow: 0 1px 4px rgba(0,0,0,.08); text-align: center; }
+  h1 { font-size: 1.4rem; margin: .5rem 0 1rem; }
+  p { line-height: 1.5; margin: .5rem 0; }
+  a { color: #2563eb; }
+  .ok { font-size: 3rem; line-height: 1; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="ok" aria-hidden="true">&#10003;</div>
+    <h1>${escapeHtmlText(opts.heading)}</h1>
+    <p>${escapeHtmlText(opts.body)}</p>
+    ${portalLink}
+    <p style="color:#888;font-size:.85rem">— Your physiotherapy team</p>
+  </div>
+</body>
+</html>`;
+}
+
+function escapeHtmlText(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtmlAttr(s: string): string {
+  return escapeHtmlText(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * Task #1103 — build the patient-portal appointments URL.
+ *
+ * The portal page lives at the frontend route
+ * `/physio/portal/appointments/:token` (hims base path is `/`) and is
+ * gated by an active-HEP token (`signHepToken`). We can therefore only
+ * mint a portal link when the patient has an active HEP for the
+ * episode; otherwise we return null and callers omit the secondary CTA
+ * (the one-tap confirm link still works on its own). Best-effort — any
+ * lookup failure degrades to null rather than blocking the reminder.
+ */
+export async function buildPortalAppointmentsUrl(
+  episodeId: number | null,
+  patientId: number,
+): Promise<string | null> {
+  if (!episodeId) return null;
+  try {
+    const [hep] = await db
+      .select({ id: physioHepProgramsTable.id })
+      .from(physioHepProgramsTable)
+      .where(
+        and(
+          eq(physioHepProgramsTable.episodeId, episodeId),
+          eq(physioHepProgramsTable.patientId, patientId),
+          eq(physioHepProgramsTable.hepStatus, "active"),
+        ),
+      )
+      .orderBy(desc(physioHepProgramsTable.id))
+      .limit(1);
+    if (!hep) return null;
+    const base = publicBaseUrl().replace(/\/+$/, "");
+    return `${base}/physio/portal/appointments/${signHepToken(hep.id)}`;
+  } catch {
+    return null;
+  }
+}
+
+router.get(
+  "/physio/public/confirm/:token",
+  async (req: Request, res: Response) => {
+    res.type("html");
+    try {
+      await ensurePhysioTables();
+      const parsed = parseTokenParam(String(req.params.token));
+      if (!parsed || !isValidApptConfirmToken(parsed.hepId, parsed.token)) {
+        // `hepId` here is the appointment id slot of the wire format.
+        res
+          .status(404)
+          .send(
+            confirmLandingHtml({
+              heading: "Link not recognised",
+              body: "This confirmation link is invalid or has expired. Please contact the clinic to confirm your appointment.",
+            }),
+          );
+        return;
+      }
+      const apptId = parsed.hepId;
+      const [appt] = await db
+        .select()
+        .from(physioAppointmentsTable)
+        .where(eq(physioAppointmentsTable.id, apptId))
+        .limit(1);
+      if (!appt) {
+        res.status(404).send(
+          confirmLandingHtml({
+            heading: "Appointment not found",
+            body: "We couldn't find this appointment. Please contact the clinic.",
+          }),
+        );
+        return;
+      }
+
+      // Build the portal URL for the secondary CTA when the patient has
+      // an active HEP we can mint a portal token for.
+      const portalUrl = await buildPortalAppointmentsUrl(
+        appt.episodeId ?? null,
+        appt.patientId,
+      );
+
+      // Already confirmed — idempotent success page (covers a second
+      // tap or a link-scanner prefetch).
+      if (appt.patientConfirmedAt) {
+        res.status(200).send(
+          confirmLandingHtml({
+            heading: "You're all set",
+            body: `Your physiotherapy appointment on ${appt.appointmentDate} at ${appt.startTime} is already confirmed. Thank you!`,
+            portalUrl,
+          }),
+        );
+        return;
+      }
+      if (appt.appointmentStatus !== "scheduled") {
+        res.status(409).send(
+          confirmLandingHtml({
+            heading: "Can't confirm this appointment",
+            body: "This appointment can no longer be confirmed online. Please contact the clinic if you have any questions.",
+            portalUrl,
+          }),
+        );
+        return;
+      }
+
+      await db
+        .update(physioAppointmentsTable)
+        .set({
+          patientConfirmedAt: new Date(),
+          // A pending reschedule request is superseded by a fresh
+          // confirmation, mirroring the POST confirm route.
+          rescheduleRequestedAt: null,
+          rescheduleRequestReason: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(physioAppointmentsTable.id, apptId));
+
+      // Feed the confirmation straight back into the no-show score so
+      // the coordinator inbox reflects it immediately (best-effort).
+      await recomputeNoShowRiskForAppointment(
+        apptId,
+        appt.patientId,
+        appt.startTime,
+        true,
+      );
+
+      void recordPhysioEvent("physio_appointment_confirmed", {
+        orgId: appt.orgId,
+        episodeId: appt.episodeId ?? null,
+        appointmentId: apptId,
+        recipientId: appt.patientId,
+        message: `Patient confirmed ${appt.appointmentDate} ${appt.startTime} (one-tap link)`,
+      });
+
+      res.status(200).send(
+        confirmLandingHtml({
+          heading: "You're confirmed!",
+          body: `Thanks for confirming your physiotherapy appointment on ${appt.appointmentDate} at ${appt.startTime}. We'll see you then.`,
+          portalUrl,
+        }),
+      );
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public one-tap confirm failed");
+      res.status(500).send(
+        confirmLandingHtml({
+          heading: "Something went wrong",
+          body: "We couldn't confirm your appointment just now. Please try again shortly or contact the clinic.",
+        }),
+      );
     }
   },
 );

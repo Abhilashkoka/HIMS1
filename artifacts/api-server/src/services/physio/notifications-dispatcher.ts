@@ -192,6 +192,12 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
         intro:
           "Your physiotherapist has updated your programme, so a saved update from your offline session couldn't be carried over.",
       };
+    case "physio_appointment_reminder":
+      return {
+        subject: "Reminder: confirm your physio appointment tomorrow",
+        intro:
+          "Your physiotherapy appointment is coming up in about 24 hours.",
+      };
     default:
       return { subject: "Physiotherapy update", intro: "" };
   }
@@ -222,7 +228,46 @@ function pickLinkList(
   return out;
 }
 
+/**
+ * Task #1103 — dedicated body for the 24h confirm nudge. The patient
+ * gets a one-tap confirm deep-link (`payload.confirmUrl`) as the
+ * headline CTA and, when an active HEP portal token exists for them,
+ * a secondary "view / manage all appointments" link
+ * (`payload.portalUrl`). Kept compact so the SMS stays inside a single
+ * segment for the common case. Falls back gracefully when either URL
+ * is absent (e.g. PUBLIC_BASE_URL unset) so the row still ships a
+ * meaningful nudge.
+ */
+function renderAppointmentReminder(row: QueuedRow): RenderedMessage {
+  const copy = copyFor(row.notification_type);
+  const confirmUrl = pickString(row.payload, "confirmUrl");
+  const portalUrl = pickString(row.payload, "portalUrl");
+  const when = pickString(row.payload, "when");
+  const lines = [
+    `Hi,`,
+    ``,
+    when ? `${copy.intro} (${when})` : copy.intro,
+    confirmUrl ? `Tap to confirm you'll be there: ${confirmUrl}` : null,
+    portalUrl ? `View or manage your appointments: ${portalUrl}` : null,
+    ``,
+    `— Your physiotherapy team`,
+  ].filter((l): l is string => l !== null);
+  const text = lines.join("\n");
+  const eIntro = escapeHtml(when ? `${copy.intro} (${when})` : copy.intro);
+  const eConfirm = confirmUrl ? escapeHtml(confirmUrl) : null;
+  const ePortal = portalUrl ? escapeHtml(portalUrl) : null;
+  const html = `<p>Hi,</p>
+<p>${eIntro}</p>
+${eConfirm ? `<p><a href="${eConfirm}">Tap to confirm you'll be there</a></p>` : ""}
+${ePortal ? `<p><a href="${ePortal}">View or manage your appointments</a></p>` : ""}
+<p>— Your physiotherapy team</p>`;
+  return { subject: copy.subject, text, html };
+}
+
 export function renderForRow(row: QueuedRow): RenderedMessage {
+  if (row.notification_type === "physio_appointment_reminder") {
+    return renderAppointmentReminder(row);
+  }
   const copy = copyFor(row.notification_type);
   const reason = pickString(row.payload, "reason") ?? row.message ?? null;
   const detail = pickString(row.payload, "detail");

@@ -37,6 +37,17 @@
  *        session — these are usually clinically stale and should be
  *        triaged for discharge or transfer.
  *
+ *   J7 — Hourly : Appointment confirm reminders (Task #1103)
+ *        Find scheduled appointments ~24h out that the patient hasn't
+ *        confirmed yet and queue a one-tap "confirm you'll be there"
+ *        nudge. The in-app row is always written; the SMS channel is
+ *        only enqueued when the patient holds `sms_consent` and has a
+ *        phone on file (consent-less patients get the in-app row only).
+ *        The SMS carries a short signed confirm deep-link plus the
+ *        patient portal appointments URL. Idempotent per appointment
+ *        via a `physio_appointment_reminder` row in the notifications
+ *        log, so a restart mid-hour can't double-send.
+ *
  * We use `setInterval` rather than node-cron / BullMQ because:
  *   1. No new dependency (matches `vc/scheduler.ts`).
  *   2. The api-server is single-process in this monorepo. If a
@@ -54,13 +65,17 @@ import { ensurePhysioTables } from "./bootstrap";
 import { callPhysioAi } from "./aiService";
 import { fallbackInProc } from "./aiFallback";
 import { getPhysioSettings } from "./settings";
-import { recordPhysioEvent } from "./notificationTypes";
+import { recordPhysioEvent, recordPhysioNotification } from "./notificationTypes";
 import {
   getReviewSilenceReason,
   isNotificationMuted,
   purgeStaleReviewSnoozes,
   REVIEW_SNOOZE_PRESETS,
 } from "./snoozes";
+import {
+  buildApptConfirmUrl,
+  buildPortalAppointmentsUrl,
+} from "../../routes/physio-public";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -71,7 +86,8 @@ type JobKey =
   | "hepCompliance"
   | "reviewDue"
   | "weeklyAnalytics"
-  | "staleEpisodes";
+  | "staleEpisodes"
+  | "appointmentConfirmReminders";
 
 interface SchedulerHandles {
   hourly: NodeJS.Timeout | null;
@@ -90,6 +106,7 @@ const state: SchedulerHandles = {
     reviewDue: null,
     weeklyAnalytics: null,
     staleEpisodes: null,
+    appointmentConfirmReminders: null,
   },
 };
 
@@ -181,6 +198,14 @@ async function runTick(): Promise<void> {
   // 90 days in the past so the table doesn't grow without a ceiling.
   if (dom === 1 && shouldRun("staleEpisodes", now, hour, 0)) {
     await forEachEnabledOrg((orgId) => runStaleEpisodeSweep(orgId));
+  }
+  // J7 — Appointment confirm reminders (Task #1103). Runs every hourly
+  // tick (no hour gate) so an appointment crosses the ~24h window in
+  // exactly one tick and gets one confirm nudge. Per-appointment
+  // dedupe lives inside the job via the `physio_appointment_reminder`
+  // notifications-log row, mirroring J1b's idempotency.
+  if (shouldRunHourly("appointmentConfirmReminders", now)) {
+    await forEachEnabledOrg((orgId) => runAppointmentConfirmReminders(orgId));
   }
 }
 
@@ -907,6 +932,126 @@ async function runStaleEpisodeSweep(orgId: number): Promise<void> {
   });
 }
 
+// ── J7 — Appointment confirm reminders (hourly, Task #1103) ──────
+//
+// Selects scheduled appointments whose start instant falls in the
+// [now+23h, now+25h] window and which the patient has NOT yet
+// confirmed (`patient_confirmed_at IS NULL`). Running hourly means an
+// appointment crosses this window in exactly one tick, so it receives
+// a single confirm nudge. Per-appointment idempotency is enforced via
+// `alreadyNotified(id, "physio_appointment_reminder")` so a restart or
+// a double tick inside the same hour can't re-send.
+//
+// Channel fan-out is consent-aware and done manually with
+// `recordPhysioNotification` (rather than `recordPhysioEvent`, which
+// would fan ALL registered channels unconditionally):
+//   • in_app  — always written; it's the always-on record + bell.
+//   • sms     — only when the patient holds `sms_consent` AND has a
+//               phone on file. A consent-less patient still gets the
+//               in-app row, satisfying the "fall back to in-app only"
+//               requirement.
+//
+// The SMS payload carries a short signed one-tap confirm deep-link
+// (`buildApptConfirmUrl`) and, when an active HEP exists for the
+// episode, the patient-portal appointments URL
+// (`buildPortalAppointmentsUrl`). The dispatcher renders both into the
+// SMS body (see notifications-dispatcher.ts renderAppointmentReminder).
+async function runAppointmentConfirmReminders(orgId: number): Promise<void> {
+  const upcoming = await db.execute<{
+    id: number;
+    patient_id: number;
+    episode_id: number | null;
+    appointment_date: string;
+    start_time: string;
+    phone: string | null;
+    sms_consent: boolean | null;
+  }>(sql`
+    SELECT a.id,
+           a.patient_id,
+           a.episode_id,
+           a.appointment_date::text AS appointment_date,
+           a.start_time::text       AS start_time,
+           p.phone                  AS phone,
+           p.sms_consent            AS sms_consent
+    FROM physio_appointments a
+    LEFT JOIN patients p ON p.id = a.patient_id
+    WHERE a.org_id = ${orgId}
+      AND a.appointment_status = 'scheduled'
+      AND a.patient_confirmed_at IS NULL
+      AND (a.appointment_date + a.start_time)
+            BETWEEN (NOW() + INTERVAL '23 hours')
+            AND (NOW() + INTERVAL '25 hours')
+    LIMIT 500
+  `);
+
+  let queuedInApp = 0;
+  let queuedSms = 0;
+  let skippedNoConsent = 0;
+
+  for (const row of (upcoming as { rows?: any[] }).rows ?? []) {
+    if (await alreadyNotified(row.id, "physio_appointment_reminder")) continue;
+
+    const phone =
+      typeof row.phone === "string" && row.phone.trim() ? row.phone.trim() : null;
+    // sms_consent defaults to TRUE in the schema; treat an explicit
+    // false (or a missing patient row) as "no consent".
+    const smsConsent = row.sms_consent === true;
+
+    const confirmUrl = buildApptConfirmUrl(row.id);
+    const portalUrl = await buildPortalAppointmentsUrl(
+      row.episode_id ?? null,
+      row.patient_id,
+    );
+    const when = `${row.appointment_date} ${String(row.start_time).slice(0, 5)}`;
+    const payload = {
+      confirmUrl,
+      portalUrl,
+      when,
+    };
+    const message = `Confirm your physiotherapy appointment on ${when}`;
+
+    // in_app — always the record of truth.
+    await recordPhysioNotification({
+      orgId,
+      episodeId: row.episode_id ?? null,
+      appointmentId: row.id,
+      recipientType: "patient",
+      recipientId: row.patient_id,
+      notificationType: "physio_appointment_reminder",
+      channel: "in_app",
+      message,
+      payload,
+    });
+    queuedInApp += 1;
+
+    // sms — consent + phone gated. When either is missing the patient
+    // simply keeps the in-app row above (graceful fallback).
+    if (smsConsent && phone) {
+      await recordPhysioNotification({
+        orgId,
+        episodeId: row.episode_id ?? null,
+        appointmentId: row.id,
+        recipientType: "patient",
+        recipientId: row.patient_id,
+        notificationType: "physio_appointment_reminder",
+        channel: "sms",
+        recipient: phone,
+        message,
+        payload,
+      });
+      queuedSms += 1;
+    } else {
+      skippedNoConsent += 1;
+    }
+  }
+
+  await audit(orgId, "appointmentConfirmReminders", {
+    queuedInApp,
+    queuedSms,
+    skippedNoConsent,
+  });
+}
+
 // ── Audit helper ─────────────────────────────────────────────────
 //
 // One row per (org, job) tick on `physio_ai_logs` so the operations
@@ -942,5 +1087,6 @@ export const __scheduler = {
   runReviewDueCheck,
   runWeeklyAnalytics,
   runStaleEpisodeSweep,
+  runAppointmentConfirmReminders,
   forEachEnabledOrg,
 };

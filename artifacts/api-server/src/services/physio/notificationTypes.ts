@@ -78,6 +78,15 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   // and dispatches a one-shot patient email so a patient who never
   // reopens the portal still finds out their saved updates were lost.
   "physio_queued_log_dropped",
+  // Task #1103 — proactive 24-hour-before nudge with a one-tap confirm
+  // deep-link. Queued hourly by the scheduler's J7 sweep for every
+  // scheduled appointment ~24h out that the patient hasn't confirmed
+  // yet. SMS carries the signed confirm deep-link + portal URL; in-app
+  // is the always-on record. The SMS channel is only enqueued when the
+  // patient holds sms_consent — the scheduler decides per-patient which
+  // channels to fan out, so a consent-less patient gets the in-app row
+  // only (see scheduler.ts runAppointmentConfirmReminders).
+  "physio_appointment_reminder",
 ] as const;
 
 export type PhysioNotificationType = (typeof PHYSIO_NOTIFICATION_TYPES)[number];
@@ -160,6 +169,14 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // the title of the loop-closing notification is exactly that, and
   // the body is too long for an SMS one-liner.
   { type: "physio_queued_log_dropped",    channels: ["email"],             recipient: "patient",    label: "Saved updates dropped after programme change" },
+  // Task #1103 — 24h-before confirm nudge. Registered with both
+  // channels so the introspection UI and dispatcher know the type
+  // *can* ship over SMS, but the scheduler only enqueues the SMS row
+  // when the patient holds sms_consent; otherwise it records the
+  // in-app row alone. The SMS body (rendered in notifications-
+  // dispatcher.ts) carries a one-tap signed confirm deep-link plus the
+  // patient's portal appointments URL.
+  { type: "physio_appointment_reminder",  channels: ["sms", "in_app"],     recipient: "patient",    label: "Appointment confirm reminder (24h)" },
 ];
 
 /**
