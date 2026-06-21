@@ -1,10 +1,25 @@
 /**
  * Mark all CURRENT Drizzle migrations as already-applied without executing
- * their SQL. Use this exactly ONCE on databases that already contain the
- * schema (i.e. were originally provisioned via `drizzle-kit push`).
+ * their SQL.
  *
- * After running this, future `pnpm db:generate` produces incremental
- * migrations and `pnpm db:migrate` only applies new ones.
+ * ── ONE-TIME-ONLY ──────────────────────────────────────────────────────
+ * Run this exactly ONCE, and ONLY on a database that already contains the
+ * schema but whose `drizzle.__drizzle_migrations` ledger does not match the
+ * journal — e.g. a DB originally provisioned via `drizzle-kit push`, or a
+ * legacy dev DB whose ledger holds a single stale row from before the
+ * journal was rewritten. It exists to repair the ledger so that a normal
+ * `pnpm --filter @workspace/db run migrate` becomes a clean no-op instead
+ * of trying to re-run `0000` against a populated DB.
+ *
+ * Do NOT run this routinely. A brand-new EMPTY database must be provisioned
+ * with `pnpm --filter @workspace/db run migrate` (which applies the SQL),
+ * never with `baseline` (which only stamps the ledger and would leave an
+ * empty DB with no tables). After a one-time baseline, all future schema
+ * changes flow through `pnpm db:generate` + `pnpm db:migrate`.
+ *
+ * Idempotent guard: each journal entry is keyed by the sha256 of its SQL
+ * file, so re-running skips entries already marked. It is still meant to be
+ * a one-shot repair, not part of any regular workflow.
  *
  * Usage: pnpm --filter @workspace/db run baseline
  */
