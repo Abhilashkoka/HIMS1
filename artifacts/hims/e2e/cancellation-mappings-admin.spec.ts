@@ -418,6 +418,98 @@ test("admin can download bulk-preview results as CSV on a mobile viewport (Task 
   await expectToast(page, "Mapping removed");
 });
 
+test("admin can copy bulk-preview results as TSV to the clipboard (Task #1047)", async ({
+  page,
+  context,
+}) => {
+  // Chromium needs explicit permission for the async Clipboard API;
+  // without it navigator.clipboard.writeText silently rejects in
+  // headless mode and the copy button would hit its execCommand
+  // fallback (which doesn't expose readback for assertions).
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks/cancellation-mappings");
+
+  const mappingPhrase = `${TAG} re-billed`;
+  const mappingCategory = `${TAG.toLowerCase()}_re_billed`;
+  await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
+  await page.getByTestId("input-mapping-category").fill(mappingCategory);
+  await page.getByTestId("button-add-mapping").click();
+  await expectToast(page, "Mapping added");
+
+  // Same batch shape as the CSV download test so the TSV path is
+  // exercised against every result branch: a mapping hit, a built-in
+  // keyword hit, an interior blank (source "empty"), and an `other`
+  // fallback.
+  const batch = [
+    `Bill was ${mappingPhrase} today`,
+    "duplicate bill raised in error",
+    "",
+    `${TAG} mystery operator phrase`,
+  ].join("\n");
+
+  await page.getByTestId("textarea-bulk-preview").fill(batch);
+  await page.getByTestId("button-bulk-preview").click();
+
+  const result = page.getByTestId("bulk-preview-result");
+  await expect(result).toBeVisible();
+
+  await page.getByTestId("button-bulk-preview-copy-tsv").click();
+
+  // The copy handler toasts on success — wait for it so we know the
+  // clipboard write resolved before reading it back.
+  await expectToast(page, "Results copied");
+
+  const copied = await page.evaluate(() =>
+    navigator.clipboard.readText(),
+  );
+  expect(copied).toBeTruthy();
+
+  // TSV is tab-delimited, LF-joined, no BOM and no trailing newline
+  // (so a single-cell paste leaves no blank row beneath the data).
+  expect(copied.charCodeAt(0)).not.toBe(0xfeff);
+  expect(copied.endsWith("\n")).toBe(false);
+  const lines = copied.split("\n");
+
+  expect(lines[0]).toBe("row\treason\tsource\tmatched_phrase\tcategory");
+
+  // Row 1 — the seeded mapping match carries both the matched phrase
+  // and its category.
+  const row1 = lines[1].split("\t");
+  expect(row1[0]).toBe("1");
+  expect(row1[2]).toBe("mapping");
+  expect(lines[1]).toContain(mappingPhrase);
+  expect(lines[1]).toContain(mappingCategory);
+
+  // Row 2 — built-in keyword categoriser ("duplicate").
+  const row2 = lines[2].split("\t");
+  expect(row2[2]).toBe("builtin");
+  expect(row2[4]).toBe("duplicate");
+
+  // Row 3 — interior blank line surfaces as an empty row.
+  expect(lines[3]).toBe("3\t\tempty\t\t");
+
+  // Row 4 — falls back to `other` (still source "builtin").
+  const row4 = lines[4].split("\t");
+  expect(row4[2]).toBe("builtin");
+  expect(row4[4]).toBe("other");
+
+  // Exactly four data rows beyond the header.
+  const dataRows = lines.filter(
+    (l) => l.length > 0 && !l.startsWith("row\t"),
+  );
+  expect(dataRows).toHaveLength(4);
+
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(`tr[data-testid^="row-mapping-"]`)
+    .filter({ hasText: mappingPhrase })
+    .locator(`button[data-testid^="button-delete-mapping-"]`)
+    .click();
+  await expectToast(page, "Mapping removed");
+});
+
 test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
   page,
 }) => {
