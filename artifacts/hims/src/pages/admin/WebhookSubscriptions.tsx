@@ -4782,8 +4782,19 @@ export default function WebhookSubscriptions() {
   // that used to live here — the centralized savedViews→LS write-
   // through effect now mirrors in-memory state including __optimistic
   // flags, so no caller needed it any more.)
+  //
+  // Task #1031: true while a wholesale personal `replace` op (a failed
+  // Manage-views rename/reorder) is queued for retry. While set,
+  // mergeSavedViews treats the local optimistic personal list as
+  // authoritative so a server personal row whose name the in-flight
+  // rename has changed (no local counterpart) isn't re-introduced on
+  // the post-reload refetch — otherwise the admin would see the OLD
+  // pre-rename name reappear alongside the new one. Kept in lockstep
+  // with the retry queue by an effect below.
+  const replacePendingRef = useRef<boolean>(false);
   function mergeSavedViews(local: SavedView[], server: SavedView[]): SavedView[] {
     const tombstones = pendingDeleteKeysRef.current;
+    const replacePending = replacePendingRef.current;
     const localByKey = new Map<string, SavedView>();
     for (const v of local) localByKey.set(SAVED_VIEW_KEY_OF(v), v);
     const out: SavedView[] = [];
@@ -4796,6 +4807,16 @@ export default function WebhookSubscriptions() {
       // carry this row; honor the in-flight delete and drop it.
       if (tombstones.has(k)) continue;
       const lv = localByKey.get(k);
+      // Task #1031: while a personal replace is queued for retry, the
+      // local optimistic personal list is authoritative. A server
+      // personal row with no local counterpart is one the pending
+      // rename/reorder has renamed away, so suppress it instead of
+      // resurrecting the pre-rename name on reload. Shared (org) rows
+      // are untouched — the Manage-views replace only owns personal
+      // chips.
+      if (replacePending && (sv.scope ?? "user") === "user" && !lv) {
+        continue;
+      }
       if (lv?.__optimistic) {
         out.push(lv);
       } else {
@@ -8658,6 +8679,62 @@ export default function WebhookSubscriptions() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Task #1031: re-apply a queued wholesale `replace` op's view list on
+  // mount so a failed Manage-views rename/reorder stays visible after a
+  // reload instead of reverting to the server-side names while the retry
+  // is still pending. Mirrors the upsert pass above: readSavedViewsLS
+  // strips __optimistic, so the renamed rows would otherwise be dropped
+  // by mergeSavedViews once the server payload (still carrying the old
+  // names) lands. We re-mark every row named in the replace op's `views`
+  // as __optimistic — adding any that aren't present in the hydrated
+  // list yet — so they survive the merge; the merge's replacePendingRef
+  // suppression (above) drops the stale pre-rename rows the server still
+  // returns. `replace` is a singleton in the queue (id "replace"), so a
+  // simple find is enough.
+  useEffect(() => {
+    const replaceOp = pendingSyncOps.find((q) => q.op.type === "replace");
+    if (!replaceOp || replaceOp.op.type !== "replace") return;
+    const views = replaceOp.op.views;
+    if (views.length === 0) return;
+    setSavedViews((prev) => {
+      const wantKeys = new Set(views.map((v) => SAVED_VIEW_KEY_OF(v)));
+      const byKey = new Map(
+        views.map((v) => [SAVED_VIEW_KEY_OF(v), v] as const),
+      );
+      let changed = false;
+      const seen = new Set<string>();
+      const next = prev.map((v) => {
+        const k = SAVED_VIEW_KEY_OF(v);
+        seen.add(k);
+        if (wantKeys.has(k) && !v.__optimistic) {
+          changed = true;
+          return { ...v, __optimistic: true };
+        }
+        return v;
+      });
+      for (const [k, v] of byKey) {
+        if (!seen.has(k)) {
+          changed = true;
+          next.push({ ...v, __optimistic: true });
+        }
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Task #1031: keep the merge-suppression flag in lockstep with the
+  // retry queue so the wholesale-personal authoritative-merge behavior
+  // is active exactly while a `replace` op is pending — and turns off
+  // the moment that op lands (onSuccess clears it) or the admin cancels
+  // it. Runs on mount (after the queue hydrates from LS) and on every
+  // subsequent queue change.
+  useEffect(() => {
+    replacePendingRef.current = pendingSyncOps.some(
+      (q) => q.op.type === "replace",
+    );
+  }, [pendingSyncOps]);
 
   // Belt-and-braces reconciliation on mount (Task #326): if a previous
   // session crashed mid-mutation and left a savedView with an

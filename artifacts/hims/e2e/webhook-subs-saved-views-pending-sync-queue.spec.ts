@@ -612,6 +612,23 @@ test("replace: a failed Manage-views save stays queued + visible after a success
   const indicatorAfterReload = page.getByTestId("status-saved-views-sync-failed");
   await expect(indicatorAfterReload).toBeVisible({ timeout: 10_000 });
   await expect(indicatorAfterReload).toHaveAttribute("data-pending-count", "1");
+
+  // Task #1031: the queued replace's renamed chip must stay visible
+  // after the reload, not revert to the server-side (pre-rename) name
+  // while the retry is still failing. Before this fix, the mount
+  // refetch (which still carries the un-renamed VIEW_A from the server,
+  // since the replace POST never landed) would clobber the optimistic
+  // rename and the admin would see VIEW_A reappear.
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_A}_renamed`))
+    .toBeVisible({ timeout: 10_000 });
+  // The pre-rename name must NOT reappear — the wholesale personal
+  // replace renamed it away, so the stale server row is suppressed.
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_A}`)).toHaveCount(0);
+  // The untouched personal chips (the unrenamed B and the separately
+  // upserted C) remain visible alongside the renamed one.
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_B}`)).toBeVisible();
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_C}`)).toBeVisible();
+
   await openSyncOpsPopover(page);
   await expect(
     page.getByTestId("row-pending-sync-op-replace"),
