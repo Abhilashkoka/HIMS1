@@ -20,7 +20,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { physioBillingPackagesTable } from "@workspace/db";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
@@ -95,6 +95,83 @@ router.get(
       const status = err?.status ?? 500;
       if (status >= 500) req.log?.error?.({ err }, "physio packages by patient failed");
       res.status(status).json({ code: "PHYSIO_PACKAGES_LIST_FAILED" });
+    }
+  },
+);
+
+/**
+ * Patient-scoped physio bill listing — Task #1071.
+ *
+ * Surfaces every `physio_session` and `physio_package` bill written for
+ * a patient so front-desk / physio staff can review and reprint them
+ * from inside the physio module instead of cross-navigating to the
+ * general billing screen.
+ *
+ * Org isolation: `patient_bills.org_id` is unreliable (it defaults to 1
+ * and `createPatientBillRow` never sets it), so we derive the eligible
+ * bill ids from the physio tables that DO carry `org_id` — package rows
+ * (`physio_billing_packages.package_bill_id`) and session notes
+ * (`physio_session_notes.billing_item_id`). The `bill_type` IN-filter is
+ * defensive belt-and-braces. Package rows are left-joined back so the UI
+ * can show "X of Y sessions consumed" next to the originating bill.
+ */
+router.get(
+  "/physio/billing/patient/:patientId",
+  requireAuth,
+  requireRbac("physio", "physio_settings", "physio_module", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const patientId = Number(req.params.patientId);
+      if (!Number.isFinite(patientId) || patientId <= 0) {
+        res.status(400).json({ code: "INVALID_PATIENT_ID" });
+        return;
+      }
+      const result = await db.execute(sql`
+        SELECT pb.id,
+               pb.bill_number          AS "billNumber",
+               pb.bill_type            AS "billType",
+               pb.subtotal,
+               pb.discount_amount      AS "discountAmount",
+               pb.gst_amount           AS "gstAmount",
+               pb.net_amount           AS "netAmount",
+               pb.amount_paid          AS "amountPaid",
+               pb.balance_due          AS "balanceDue",
+               pb.payment_status       AS "paymentStatus",
+               pb.is_cancelled         AS "isCancelled",
+               pb.created_at           AS "createdAt",
+               pb.items,
+               pkg.id                  AS "packageId",
+               pkg.package_name        AS "packageName",
+               pkg.total_sessions      AS "packageTotalSessions",
+               pkg.sessions_used       AS "packageSessionsUsed",
+               pkg.status              AS "packageStatus"
+          FROM patient_bills pb
+          LEFT JOIN physio_billing_packages pkg
+            ON pkg.package_bill_id = pb.id AND pkg.org_id = ${orgId}
+         WHERE pb.patient_id = ${patientId}
+           AND pb.bill_type IN ('physio_session', 'physio_package')
+           AND pb.id IN (
+             SELECT package_bill_id
+               FROM physio_billing_packages
+              WHERE org_id = ${orgId}
+                AND patient_id = ${patientId}
+                AND package_bill_id IS NOT NULL
+             UNION
+             SELECT billing_item_id
+               FROM physio_session_notes
+              WHERE org_id = ${orgId}
+                AND patient_id = ${patientId}
+                AND billing_item_id IS NOT NULL
+           )
+         ORDER BY pb.created_at DESC
+      `);
+      res.json({ bills: result.rows });
+    } catch (err: any) {
+      const status = err?.status ?? 500;
+      if (status >= 500) req.log?.error?.({ err }, "physio patient bills list failed");
+      res.status(status).json({ code: "PHYSIO_PATIENT_BILLS_LIST_FAILED" });
     }
   },
 );

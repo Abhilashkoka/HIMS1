@@ -141,7 +141,44 @@ export function describePhysioSaveError(err: unknown): string {
   return error?.message ?? "Unknown error";
 }
 
+// ── Task #1071 — patient-scoped physio bill listing ─────────────
+/**
+ * One physio bill row returned by `physioApi.listPatientBills`. Backed
+ * by `patient_bills` rows of type `physio_session` or `physio_package`.
+ * Money columns are serialized as strings by the DB driver (numeric
+ * columns), so the UI parses them with `Number(...)`. Package rows carry
+ * the originating package's consumption counters so the table can show
+ * "X of Y sessions consumed".
+ */
+export interface PhysioPatientBill {
+  id: number;
+  billNumber: string | null;
+  billType: "physio_session" | "physio_package";
+  subtotal: string | null;
+  discountAmount: string | null;
+  gstAmount: string | null;
+  netAmount: string | null;
+  amountPaid: string | null;
+  balanceDue: string | null;
+  paymentStatus: string | null;
+  isCancelled: boolean | null;
+  createdAt: string | null;
+  items: unknown;
+  packageId: number | null;
+  packageName: string | null;
+  packageTotalSessions: number | null;
+  packageSessionsUsed: number | null;
+  packageStatus: string | null;
+}
+
 export const physioApi = {
+  // Task #1071 — every physio_session + physio_package bill for a
+  // patient, surfaced in the episode "Bills" tab for review / reprint.
+  listPatientBills: async (patientId: number) =>
+    jsonOrThrow<{ bills: PhysioPatientBill[] }>(
+      await authFetch(`/api/physio/billing/patient/${patientId}`),
+    ),
+
   // Referrals
   listReferrals: async (params: Record<string, string | number | undefined> = {}) => {
     const qs = new URLSearchParams();

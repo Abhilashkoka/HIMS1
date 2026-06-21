@@ -41,6 +41,7 @@ import {
   type AppointmentType,
   type PhysioDocument,
   type PhysioDocumentCategory,
+  type PhysioPatientBill,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -76,6 +77,7 @@ const PHYSIO_EPISODE_TAB_VALUES = [
   "outcomes",
   "discharge",
   "documents",
+  "billing",
 ] as const;
 type PhysioEpisodeTab = (typeof PHYSIO_EPISODE_TAB_VALUES)[number];
 
@@ -227,6 +229,7 @@ export default function PhysioEpisodeDetail() {
           <TabsTrigger value="outcomes" data-testid="tab-physio-outcomes">Outcomes</TabsTrigger>
           <TabsTrigger value="discharge" data-testid="tab-physio-discharge">Discharge</TabsTrigger>
           <TabsTrigger value="documents" data-testid="tab-physio-documents">Documents</TabsTrigger>
+          <TabsTrigger value="billing" data-testid="tab-physio-billing">Bills</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -329,6 +332,9 @@ export default function PhysioEpisodeDetail() {
         </TabsContent>
         <TabsContent value="documents">
           <DocumentsTab episodeId={id} />
+        </TabsContent>
+        <TabsContent value="billing">
+          <BillsTab patientId={row.patientId} />
         </TabsContent>
       </Tabs>
     </div>
@@ -1821,6 +1827,156 @@ function DocumentsTab({ episodeId }: { episodeId: number }) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Task #1071: Bills tab ───────────────────────────────────────
+// Lists every physio_session + physio_package bill for the patient so
+// front-desk / physio staff can review and reprint receipts without
+// switching to the general billing screen. Each row deep-links to the
+// existing Billing module view (`/billing?bill=…`) for the print/PDF
+// receipt. Package rows show consumption ("X of Y sessions consumed")
+// next to the originating package's bill.
+function formatBillMoney(value: string | null | undefined): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function billStatusClass(status: string | null, cancelled: boolean | null): string {
+  if (cancelled) return "bg-rose-100 text-rose-700";
+  switch (status) {
+    case "paid":
+      return "bg-emerald-100 text-emerald-700";
+    case "partial":
+      return "bg-amber-100 text-amber-700";
+    case "pending":
+      return "bg-slate-100 text-slate-700";
+    case "draft":
+      return "bg-slate-100 text-slate-500";
+    default:
+      return "bg-slate-100 text-slate-700";
+  }
+}
+
+function BillsTab({ patientId }: { patientId: number }) {
+  const { toast } = useToast();
+  const [, setLocation] = useLocation();
+  const [rows, setRows] = useState<PhysioPatientBill[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.listPatientBills(patientId);
+      setRows(r.bills);
+    } catch (e) {
+      toast({ title: "Could not load bills", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [patientId]);
+
+  const openBill = (bill: PhysioPatientBill) => {
+    if (!bill.billNumber) return;
+    setLocation(`/billing?bill=${encodeURIComponent(bill.billNumber)}`);
+  };
+
+  return (
+    <div className="space-y-3" data-testid="tab-content-physio-billing">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Bills &amp; receipts</h2>
+        {!loading && rows.length > 0 && (
+          <span className="text-xs text-muted-foreground" data-testid="text-physio-billing-count">
+            {rows.length} bill{rows.length !== 1 ? "s" : ""}
+          </span>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div
+          className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground"
+          data-testid="empty-physio-billing"
+        >
+          <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
+          <p>No physio session or package bills for this patient yet.</p>
+          <p className="text-xs mt-1">Bills appear here once a session is signed off or a package is sold.</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((bill) => {
+            const isPackage = bill.billType === "physio_package";
+            return (
+              <div
+                key={bill.id}
+                className="rounded-md border bg-card p-3 text-sm"
+                data-testid={`row-physio-bill-${bill.id}`}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <span className="font-medium truncate" title={bill.billNumber ?? undefined}>
+                      {bill.billNumber ?? `Bill #${bill.id}`}
+                    </span>
+                    <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                      {isPackage ? "Package" : "Session"}
+                    </span>
+                    <span
+                      className={`text-xs px-2 py-0.5 rounded shrink-0 capitalize ${billStatusClass(bill.paymentStatus, bill.isCancelled)}`}
+                      data-testid={`badge-physio-bill-status-${bill.id}`}
+                    >
+                      {bill.isCancelled ? "Cancelled" : (bill.paymentStatus ?? "—")}
+                    </span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs shrink-0"
+                    disabled={!bill.billNumber}
+                    onClick={() => openBill(bill)}
+                    data-testid={`button-physio-bill-open-${bill.id}`}
+                  >
+                    <ExternalLink className="h-4 w-4 mr-1" /> View / reprint
+                  </Button>
+                </div>
+
+                <div className="mt-2 grid sm:grid-cols-3 gap-2 text-xs">
+                  <div>
+                    Amount: <span className="text-foreground font-medium">{formatBillMoney(bill.netAmount)}</span>
+                  </div>
+                  <div>
+                    GST: <span className="text-foreground">{formatBillMoney(bill.gstAmount)}</span>
+                  </div>
+                  <div>
+                    Date:{" "}
+                    <span className="text-foreground">
+                      {bill.createdAt ? new Date(bill.createdAt).toLocaleDateString() : "—"}
+                    </span>
+                  </div>
+                </div>
+
+                {isPackage && bill.packageName && (
+                  <div className="mt-2 text-xs text-muted-foreground" data-testid={`text-physio-bill-package-${bill.id}`}>
+                    <span className="font-medium text-foreground">{bill.packageName}</span>
+                    {bill.packageTotalSessions != null && (
+                      <> — {bill.packageSessionsUsed ?? 0} of {bill.packageTotalSessions} sessions consumed</>
+                    )}
+                    {bill.packageStatus && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 capitalize">
+                        {bill.packageStatus}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
