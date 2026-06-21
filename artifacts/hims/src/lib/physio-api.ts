@@ -505,6 +505,13 @@ export const physioApi = {
     jsonOrThrow<{ logs: PhysioHepComplianceLog[] }>(
       await authFetch(`/api/physio/hep/${id}/compliance`),
     ),
+  // Task #1108 — every patient-link dispatch attempt for this HEP's
+  // episode/patient (one row per channel per send/resend), newest
+  // first, for the builder's "Delivery history" section.
+  listHepDeliveries: async (id: number) =>
+    jsonOrThrow<{ deliveries: HepDeliveryLogEntry[] }>(
+      await authFetch(`/api/physio/hep/${id}/delivery`),
+    ),
   logHepCompliance: async (id: number, body: Record<string, unknown>) =>
     jsonOrThrow<PhysioHepComplianceLog>(
       await authFetch(`/api/physio/hep/${id}/compliance`, {
@@ -1689,6 +1696,23 @@ export interface HepDeliveryAttempt {
 export interface HepDeliveryResult {
   attempts: HepDeliveryAttempt[];
   sentChannel: "whatsapp" | "sms" | null;
+}
+/**
+ * Task #1108 — one persisted dispatch attempt from
+ * `physio_notifications_log`, surfaced as the HEP builder's "Delivery
+ * history". One row per channel per send/resend. `delivered` is the
+ * source of truth for success; `errorMessage`/`message` carry the
+ * failure reason for rows that didn't deliver.
+ */
+export interface HepDeliveryLogEntry {
+  id: number;
+  channel: string | null;
+  status: string | null;
+  delivered: boolean;
+  message: string | null;
+  errorMessage: string | null;
+  sentAt: string | null;
+  createdAt: string;
 }
 export interface PhysioHep {
   id: number;

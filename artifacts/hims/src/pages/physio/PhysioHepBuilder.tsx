@@ -53,6 +53,7 @@ import {
   type PhysioHep,
   type PhysioHepExercise,
   type PhysioHepComplianceLog,
+  type HepDeliveryLogEntry,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -184,6 +185,7 @@ export default function PhysioHepBuilder() {
   const [libRegion, setLibRegion] = useState<string>("all");
   const [libLoading, setLibLoading] = useState(true);
   const [recentLogs, setRecentLogs] = useState<PhysioHepComplianceLog[]>([]);
+  const [deliveries, setDeliveries] = useState<HepDeliveryLogEntry[]>([]);
 
   const [aiBusy, setAiBusy] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<AiSuggestion[]>([]);
@@ -210,6 +212,7 @@ export default function PhysioHepBuilder() {
           } catch {
             /* ignore */
           }
+          void reloadDeliveries(existing.id);
         }
       } catch (e) {
         toast({ title: "Could not load HEP", description: (e as Error).message, variant: "destructive" });
@@ -368,6 +371,18 @@ export default function PhysioHepBuilder() {
     })),
   });
 
+  // Task #1108 — refresh the dispatch audit trail for the loaded HEP.
+  // Best-effort: the history is a confirmation aid, so a fetch failure
+  // never blocks the builder (we just leave the previous list shown).
+  const reloadDeliveries = async (id: number) => {
+    try {
+      const r = await physioApi.listHepDeliveries(id);
+      setDeliveries(r.deliveries);
+    } catch {
+      /* ignore */
+    }
+  };
+
   // A draft can be edited in place (no version bump) only while it is
   // an existing, active HEP that hasn't been sent to the patient yet.
   // Brand-new HEPs and already-sent ones always go through the create
@@ -453,6 +468,8 @@ export default function PhysioHepBuilder() {
     try {
       const updated = await physioApi.sendHep(target.id);
       setHep(updated);
+      // Reflect the new dispatch attempt(s) in the history immediately.
+      void reloadDeliveries(target.id);
       const sentChannel = updated.delivery?.sentChannel ?? null;
       if (sentChannel) {
         toast({
@@ -680,6 +697,8 @@ export default function PhysioHepBuilder() {
           )}
         </div>
       </div>
+
+      {hep && <HepDeliveryHistory deliveries={deliveries} />}
 
       <div className="sticky bottom-0 mt-4 -mx-6 px-6 py-3 bg-background/95 backdrop-blur border-t flex items-center justify-end gap-2">
         {hep && (
@@ -1021,6 +1040,76 @@ function PortalLinkChip({ hepId }: { hepId: number }) {
       >
         <ClipboardCopy className="h-3.5 w-3.5" />
       </Button>
+    </div>
+  );
+}
+
+/**
+ * HepDeliveryHistory — Task #1108.
+ *
+ * Lists every persisted dispatch attempt for this HEP's patient link
+ * (one row per channel per send/resend), newest first. Lets a
+ * therapist confirm at a glance which channel last delivered and how
+ * many resends have already happened — the answer to "the patient
+ * says they never got the link".
+ *
+ * `delivered` is the source of truth for the per-row outcome; for a
+ * row that didn't deliver we surface the recorded reason
+ * (errorMessage, falling back to the stored message) so the therapist
+ * can see *why* (e.g. "patient has not consented to WhatsApp").
+ */
+function channelLabel(c: string | null): string {
+  if (c === "whatsapp") return "WhatsApp";
+  if (c === "sms") return "SMS";
+  return c ?? "—";
+}
+
+function HepDeliveryHistory({ deliveries }: { deliveries: HepDeliveryLogEntry[] }) {
+  if (deliveries.length === 0) return null;
+  const lastDelivered = deliveries.find((d) => d.delivered) ?? null;
+  return (
+    <div className="rounded-md border bg-card p-4 mt-4" data-testid="hep-delivery-history">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <h2 className="text-sm font-medium">Delivery history</h2>
+        <span className="text-xs text-muted-foreground" data-testid="hep-delivery-summary">
+          {lastDelivered
+            ? `Last delivered over ${channelLabel(lastDelivered.channel)}`
+            : "Not yet delivered"}
+        </span>
+      </div>
+      <p className="text-xs text-muted-foreground mb-3">
+        Every attempt to send this patient their HEP link, newest first.
+      </p>
+      <ul className="space-y-2">
+        {deliveries.map((d) => {
+          const when = d.sentAt ?? d.createdAt;
+          const reason = !d.delivered ? d.errorMessage ?? d.message : null;
+          return (
+            <li
+              key={d.id}
+              className="flex items-start justify-between gap-3 text-xs border-b pb-2 last:border-b-0 last:pb-0"
+              data-testid={`hep-delivery-row-${d.id}`}
+            >
+              <div className="flex items-center gap-2 shrink-0">
+                <Badge variant={d.delivered ? "default" : "destructive"}>
+                  {d.delivered ? "Delivered" : "Failed"}
+                </Badge>
+                <span className="font-medium">{channelLabel(d.channel)}</span>
+              </div>
+              <div className="text-right text-muted-foreground min-w-0">
+                <div data-testid={`hep-delivery-date-${d.id}`}>
+                  {when ? new Date(when).toLocaleString() : "—"}
+                </div>
+                {reason && (
+                  <div className="text-rose-700 mt-0.5 break-words" data-testid={`hep-delivery-reason-${d.id}`}>
+                    {reason}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }

@@ -23,6 +23,7 @@ import {
   physioHepProgramsTable,
   physioHepExercisesTable,
   physioHepComplianceLogsTable,
+  physioNotificationsLogTable,
   physioCareEpisodesTable,
   patientsTable,
 } from "@workspace/db";
@@ -439,6 +440,83 @@ router.get(
     } catch (err) {
       req.log?.error?.({ err }, "physio hep portal-link failed");
       res.status(500).json({ code: "PHYSIO_HEP_PORTAL_LINK_FAILED" });
+    }
+  },
+);
+
+// ── GET /hep/:id/delivery ────────────────────────────────────────
+/**
+ * Task #1108 — delivery history for a HEP's patient-link dispatches.
+ *
+ * Every `POST /hep/:id/send` (initial send + each "Resend link")
+ * appends one `physio_notifications_log` row per channel it tried,
+ * recording whether that channel delivered and, when it didn't, the
+ * reason. This endpoint surfaces that audit trail back to the HEP
+ * builder so a therapist can confirm "we tried WhatsApp + SMS on
+ * these dates and both failed" when a patient says they never got
+ * the link.
+ *
+ * Scope note: `physio_notifications_log` has no `hep_id` column, so
+ * the history is scoped by the HEP's (org, episode, patient) tuple
+ * plus `notification_type = 'physio_hep_sent'`. Because a HEP's
+ * episode/patient is stable across versions, this lists every HEP
+ * dispatch for that patient on this episode (newest first) — which
+ * is exactly the "did the link ever reach them" question the builder
+ * needs to answer.
+ */
+router.get(
+  "/physio/hep/:id/delivery",
+  requireAuth,
+  requireRbac("physio", "physio_hep", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
+      const [hep] = await db
+        .select({
+          id: physioHepProgramsTable.id,
+          episodeId: physioHepProgramsTable.episodeId,
+          patientId: physioHepProgramsTable.patientId,
+        })
+        .from(physioHepProgramsTable)
+        .where(
+          and(
+            eq(physioHepProgramsTable.id, id),
+            eq(physioHepProgramsTable.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!hep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const ep = await loadVisibleEpisode(req, hep.episodeId);
+      if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const rows = await db
+        .select({
+          id: physioNotificationsLogTable.id,
+          channel: physioNotificationsLogTable.channel,
+          status: physioNotificationsLogTable.status,
+          delivered: physioNotificationsLogTable.delivered,
+          message: physioNotificationsLogTable.message,
+          errorMessage: physioNotificationsLogTable.errorMessage,
+          sentAt: physioNotificationsLogTable.sentAt,
+          createdAt: physioNotificationsLogTable.createdAt,
+        })
+        .from(physioNotificationsLogTable)
+        .where(
+          and(
+            eq(physioNotificationsLogTable.orgId, orgId),
+            eq(physioNotificationsLogTable.episodeId, hep.episodeId),
+            eq(physioNotificationsLogTable.recipientType, "patient"),
+            eq(physioNotificationsLogTable.recipientId, hep.patientId),
+            eq(physioNotificationsLogTable.notificationType, "physio_hep_sent"),
+          ),
+        )
+        .orderBy(desc(physioNotificationsLogTable.createdAt));
+      res.json({ deliveries: rows });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio hep delivery list failed");
+      res.status(500).json({ code: "PHYSIO_HEP_DELIVERY_LIST_FAILED" });
     }
   },
 );
