@@ -305,11 +305,22 @@ async function spawnTab(
   loginPage: Page,
   loginCtx: BrowserContext,
   userAgent: string,
+  abortStreams = false,
 ): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ userAgent });
   await ctx.addCookies(await loginCtx.cookies());
   const p = await ctx.newPage();
   await seedAuthStorage(p, await copyAuthStorage(loginPage));
+  // Opt-in: abort the long-lived EventSource streams (the only requests
+  // whose path ends in `/stream`) before navigating so they never claim
+  // a slot in the HTTP/1.1 6-connection pool. Tests that assert on
+  // SSE-driven cross-tab chip updates must leave this off (default).
+  if (abortStreams) {
+    await p.route(
+      (url) => url.pathname.endsWith("/stream"),
+      (route) => route.abort(),
+    );
+  }
   await p.goto("/admin/webhooks");
   await waitForDefaultChipHydrated(p);
   return { ctx, page: p };
@@ -633,6 +644,288 @@ test("Keep-mine retry that itself collides re-opens the dialog with the newest w
     page_size: B_VALUES.pageSize,
     device_label: DEVICE_LABEL_B,
   });
+
+  await ctxA.close();
+  await ctxB.close();
+  await ctxC.close();
+});
+
+// Task #1067 — the same retry-collision guarantee Task #1019 proved for
+// "Keep mine" must also hold for "Save merged". The merge resolver
+// (`resolveStaleDefaultViewMerge`) re-issues the PUT through the exact
+// same `setDefaultViewMut` plumbing with the conflict-response
+// watermark, so it has the identical failure mode: if the merged retry
+// itself 409s against another concurrent write, the dialog must re-open
+// for re-resolution — this time showing the *merged bundle* (not the
+// original pending edit) as "mine" and the latest writer's row as
+// "theirs". We gate Tab B's first Save-merged retry mid-flight, sneak
+// Tab C's commit in between, then release the gate. The retry then 409s
+// a second time and the re-opened dialog must:
+//   • show C's values as "theirs" (the fresh server row), and
+//   • show the FIRST merge's output as "mine" — i.e. fields B kept from
+//     its own edit AND the fields B pulled from Tab A's row in round
+//     one (minMb=5, minRows=3), proving the resolver carried the merged
+//     bundle forward as the new pending rather than reverting to B's
+//     untouched original (minMb=9, minRows=7).
+// A second Save-merged (with a different per-field mix) then finalises
+// the write, and the DB row must reflect that second resolution — a
+// blend whose values trace back to all three tabs (B's sort, A's
+// min-storage/min-rows via round one, C's URL/page-size via round two).
+test("Save-merged retry that itself collides re-opens the dialog with the merged bundle as mine and the newest writer's values as theirs, and a second Save-merged resolves it", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  // Free the HTTP/1.1 connection pool: with four pages (main + three
+  // tabs) each holding the subscriptions / audit-filter / saved-views
+  // EventSource streams open, the 6-connection budget saturates and the
+  // one-shot subscriptions-list fetch can hang at "Loading…", which keeps
+  // the pagination toolbar (page-size select) from ever rendering. The
+  // real-time streams are irrelevant to this conflict-resolution flow
+  // (every assertion reads the DB directly or off the 409 response), so
+  // abort them on every page to keep the list fetch unblocked.
+  await page.route(
+    (url) => url.pathname.endsWith("/stream"),
+    (route) => route.abort(),
+  );
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const { ctx: ctxA, page: tabA } = await spawnTab(browser, page, context, UA_TAB_A, true);
+  const { ctx: ctxB, page: tabB } = await spawnTab(browser, page, context, UA_TAB_B, true);
+  const { ctx: ctxC, page: tabC } = await spawnTab(browser, page, context, UA_TAB_C, true);
+
+  // ── Tab A wins the initial race ─────────────────────────────────────
+  await applyBundleToToolbar(tabA, A_VALUES);
+  const aStatus = await clickUpdateDefault(tabA);
+  expect(aStatus).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(DEVICE_LABEL_A);
+
+  // ── Tab B saves with seed watermark → first 409 ─────────────────────
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  const conflictDialogB = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+
+  // Sanity: first dialog diffs Tab B's pending edit against Tab A's row
+  // (the server's authoritative row at the moment of the first 409).
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText(A_VALUES.subUrlQuery);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText(A_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText(A_VALUES.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minMb"))
+    .toHaveText(B_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minRows"))
+    .toHaveText(B_VALUES.minRows);
+
+  // ── First Save merged: pull minMb + minRows from Tab A (theirs),
+  // keep the other three from Tab B (mine). The merge resolver
+  // pre-seeds every choice to "mine", so flip exactly those two. The
+  // live tally must confirm the 3-mine / 2-theirs split before commit.
+  await tabB.getByTestId("default-view-conflict-theirs-minMb").click();
+  await tabB.getByTestId("default-view-conflict-theirs-minRows").click();
+  await expect(tabB.getByTestId("default-view-conflict-merge-summary"))
+    .toHaveAttribute("data-mine-count", "3");
+  await expect(tabB.getByTestId("default-view-conflict-merge-summary"))
+    .toHaveAttribute("data-theirs-count", "2");
+
+  // The merged bundle B is about to PUT (and which must resurface as
+  // "mine" if the retry collides):
+  //   sort=bytes_asc (B), minMb=5 (A), minRows=3 (A),
+  //   subUrlQuery=tab-b (B), pageSize=100 (B).
+  const MERGED1 = {
+    subSort: B_VALUES.subSort,
+    minMb: A_VALUES.minMb,
+    minRows: A_VALUES.minRows,
+    subUrlQuery: B_VALUES.subUrlQuery,
+    pageSize: B_VALUES.pageSize,
+  };
+
+  // ── Gate Tab B's *next* PUT (the Save-merged retry) ─────────────────
+  // Once the retry enters the route handler it's held by `retryGate`.
+  // The second Save-merged (after the dialog re-opens) bypasses the
+  // gate via the `retryHeld` latch so it isn't blocked by the same
+  // handler.
+  let releaseRetry: (() => void) | null = null;
+  const retryGate = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  let retryHeld = false;
+
+  await tabB.route(
+    (url) =>
+      url.pathname.includes("/public-api/webhooks/default-view")
+      && !url.pathname.includes("/history"),
+    async (route) => {
+      if (route.request().method() === "PUT" && !retryHeld) {
+        retryHeld = true;
+        await retryGate;
+        await route.continue();
+      } else {
+        await route.continue();
+      }
+    },
+  );
+
+  // Click Save merged — resolver synchronously closes the dialog and
+  // fires the merged retry PUT (now held by the gate above).
+  await tabB.getByTestId("button-default-view-conflict-save-merged").click();
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  // ── While Tab B's retry is gated, Tab C writes ──────────────────────
+  // Tab C still holds the seed watermark (spawned before Tab A's
+  // commit) so its first PUT 409s against A's row. We resolve C with
+  // "Keep mine" — its retry uses A's watermark from that 409 and
+  // commits cleanly (Tab B's gate is per-page, so it doesn't affect
+  // Tab C). After this the DB row is C's bundle / DEVICE_LABEL_C.
+  await applyBundleToToolbar(tabC, C_VALUES);
+  const cStatus = await clickUpdateDefault(tabC);
+  expect(cStatus).toBe(409);
+
+  const conflictDialogC = tabC.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogC).toBeVisible({ timeout: 10_000 });
+  await tabC.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogC).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_C);
+
+  // ── Release Tab B's merged retry — it now races C's already-committed
+  // row, so the conditional UPDATE (expectedUpdatedAt = A's watermark)
+  // no longer matches and the server replies 409 a second time.
+  releaseRetry!();
+
+  // The dialog must re-open from the *second* 409.
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+
+  // "theirs" must now be Tab C's row (the latest writer) — proving the
+  // resolver re-read `current` from the live retry response instead of
+  // caching the original 409's `current` (Tab A's row).
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText(C_VALUES.subUrlQuery, { timeout: 5_000 });
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText(C_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText(C_VALUES.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-pageSize"))
+    .toHaveText(String(C_VALUES.pageSize));
+  // C_VALUES.subSort = "bytes_desc" → readable label.
+  await expect(tabB.getByTestId("default-view-conflict-theirs-sort"))
+    .toHaveText("Storage size, largest first");
+
+  // "mine" must be the FIRST merge's output, NOT Tab B's untouched
+  // original. minMb/minRows came from Tab A in round one, so they must
+  // read 5/3 here — if the resolver had reverted to the original
+  // pending they would read B's 9/7. This is the headline assertion
+  // for this task: the merged bundle is what gets surfaced for
+  // re-resolution.
+  await expect(tabB.getByTestId("default-view-conflict-mine-minMb"))
+    .toHaveText(MERGED1.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minRows"))
+    .toHaveText(MERGED1.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-mine-subUrlQuery"))
+    .toHaveText(MERGED1.subUrlQuery);
+  await expect(tabB.getByTestId("default-view-conflict-mine-pageSize"))
+    .toHaveText(String(MERGED1.pageSize));
+  // MERGED1.subSort = B_VALUES.subSort = "bytes_asc" → readable label.
+  await expect(tabB.getByTestId("default-view-conflict-mine-sort"))
+    .toHaveText("Storage size, smallest first");
+
+  // ── Second Save merged: a different per-field mix. Keep sort/minMb/
+  // minRows from the merged bundle (mine), pull subUrlQuery + pageSize
+  // from Tab C (theirs). The choices reset to all-mine when the dialog
+  // re-opened, so flip exactly those two.
+  await tabB.getByTestId("default-view-conflict-theirs-subUrlQuery").click();
+  await tabB.getByTestId("default-view-conflict-theirs-pageSize").click();
+  await expect(tabB.getByTestId("default-view-conflict-merge-summary"))
+    .toHaveAttribute("data-mine-count", "3");
+  await expect(tabB.getByTestId("default-view-conflict-merge-summary"))
+    .toHaveAttribute("data-theirs-count", "2");
+
+  // Wait for the PUT triggered by the second Save merged (no longer
+  // gated — the `retryHeld` latch lets it through) so the assertions
+  // don't race the in-flight upsert.
+  const mergePutResp = tabB.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await tabB.getByTestId("button-default-view-conflict-save-merged").click();
+  expect((await mergePutResp).status()).toBe(200);
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  // ── DB must reflect the SECOND resolution ───────────────────────────
+  // A blend tracing back to all three tabs:
+  //   sort        = bytes_asc (B, kept through both merges)
+  //   min_mb      = 5         (A, pulled in round one, kept in round two)
+  //   min_rows    = 3         (A, pulled in round one, kept in round two)
+  //   sub_url     = tab-c     (C, pulled in round two)
+  //   page_size   = 50        (C, pulled in round two)
+  //   device_label= Safari/Mac (B wrote the row — parseDeviceLabel
+  //                 re-stamps the writer column on every upsert; the
+  //                 resolver must NOT carry C's deviceLabel forward).
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{
+          sub_sort: string | null;
+          min_mb: string;
+          min_rows: string;
+          sub_url_query: string;
+          page_size: number;
+          device_label: string | null;
+        }>(
+          `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label
+           FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0];
+      },
+      { timeout: 10_000 },
+    )
+    .toMatchObject({
+      sub_sort: B_VALUES.subSort,          // mine (carried through both merges)
+      min_mb: A_VALUES.minMb,              // theirs round 1 → mine round 2
+      min_rows: A_VALUES.minRows,          // theirs round 1 → mine round 2
+      sub_url_query: C_VALUES.subUrlQuery, // theirs round 2
+      page_size: C_VALUES.pageSize,        // theirs round 2
+      device_label: DEVICE_LABEL_B,
+    });
+
+  // The chip on B must show B's deviceLabel — the latest writer — not
+  // C's (the resolver's stale `current.deviceLabel`).
+  await expect(tabB.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_B}$`),
+    { timeout: 10_000 },
+  );
 
   await ctxA.close();
   await ctxB.close();
