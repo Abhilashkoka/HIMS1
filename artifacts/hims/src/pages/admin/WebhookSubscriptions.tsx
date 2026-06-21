@@ -22072,9 +22072,10 @@ export default function WebhookSubscriptions() {
                                     && reactivate.variables === s.id
                                   }
                                   title="Re-enable this subscription so it starts delivering events again."
+                                  aria-label={`Re-enable subscription ${s.url}`}
                                   data-testid={`button-reactivate-webhook-${s.id}`}
                                 >
-                                  <RotateCcw className="h-4 w-4" />
+                                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
                                 </Button>
                                 <Button
                                   size="sm"

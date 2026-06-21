@@ -2263,6 +2263,94 @@ describe("WebhookSubscriptions retention staleness", () => {
     });
   });
 
+  it("Task #1049: the icon-only Re-enable button is keyboard-accessible and screen-reader friendly (explicit aria-label, decorative icon, Tab focus, Enter activates)", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    subsListResponse = {
+      rows: [
+        {
+          id: 202,
+          url: "https://hooks.example.com/disabled",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: false,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+      ],
+      total: 1,
+      filteredTotal: 1,
+      limit: 25,
+      offset: 0,
+    };
+
+    vi.useRealTimers(); // userEvent needs real timers
+    const user = userEvent.setup();
+
+    renderPage();
+
+    await screen.findByTestId("row-webhook-202");
+
+    const reactivateBtn = screen.getByTestId("button-reactivate-webhook-202");
+
+    // Screen-reader friendliness: the icon-only button carries an explicit,
+    // descriptive accessible name (not just a hover-only `title`), and the
+    // decorative RotateCcw icon is hidden from the a11y tree so it doesn't
+    // produce a second, confusing announcement.
+    expect(reactivateBtn).toHaveAccessibleName(
+      "Re-enable subscription https://hooks.example.com/disabled",
+    );
+    const icon = reactivateBtn.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+
+    // It is a real, focusable <button> (not disabled), so it participates in
+    // the natural Tab order.
+    expect(reactivateBtn.tagName).toBe("BUTTON");
+    expect(reactivateBtn).not.toBeDisabled();
+
+    // Tab order: focusing the Re-enable button and pressing Tab advances focus
+    // to the next control in the row (Remove permanently), proving the button
+    // sits in the natural keyboard tab ring rather than being skipped.
+    reactivateBtn.focus();
+    expect(reactivateBtn).toHaveFocus();
+    await user.tab();
+    expect(screen.getByTestId("button-purge-webhook-202")).toHaveFocus();
+
+    // Return focus to the Re-enable button for the Enter-activation check.
+    reactivateBtn.focus();
+    expect(reactivateBtn).toHaveFocus();
+
+    const authFetchMock = vi.mocked(
+      (await import("@/lib/authFetch")).authFetch,
+    );
+    const callsBefore = authFetchMock.mock.calls.length;
+
+    // Enter activates the focused button (keyboard-only operability).
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      const matched = authFetchMock.mock.calls
+        .slice(callsBefore)
+        .find(([u, init]) => {
+          const url = typeof u === "string" ? u : (u as URL).toString();
+          return url.endsWith("/public-api/webhooks/202")
+            && (init?.method ?? "GET").toUpperCase() === "PATCH";
+        });
+      expect(matched).toBeTruthy();
+      const body = JSON.parse((matched![1]?.body as string) ?? "{}");
+      expect(body).toEqual({ active: true });
+    });
+  });
+
   it("Task #414: surfaces a 'filter is hiding rows' banner with a one-click Show all on the Recent deliveries log when a localStorage-rehydrated filter empties the table", async () => {
     retentionStats = {
       ...baseRetentionStats,
