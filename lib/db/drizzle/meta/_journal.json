@@ -155,6 +155,13 @@
       "when": 1782345613000,
       "tag": "0020_org_settings_physio_review_timezone",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1782345614000,
+      "tag": "0020_org_settings_physio_review_digest_rollup",
+      "breakpoints": true
     }
   ]
 }

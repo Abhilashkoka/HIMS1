@@ -54,6 +54,15 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_hep_noncompliance",
   "physio_hep_alert",
   "physio_review_due",
+  // Task #1155: once-daily per-clinician digest of every overdue +
+  // due-today pending progress review assigned to that clinician
+  // (scoped exactly like /api/physio/reviews/upcoming — by
+  // physio_progress_reviews.physio_id). Rides in_app + email.
+  "physio_review_digest",
+  // Task #1155: opt-in roll-up of the same data across ALL clinicians,
+  // emailed to each org admin. Gated by the
+  // physio_review_digest_admin_rollup org setting.
+  "physio_review_digest_admin",
   "physio_discharge_letter_sent",
   "physio_ai_soap_ready",
   "physio_noshow_risk_high",
@@ -151,6 +160,16 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // a deep-link to the episode's Progress tab so one click takes the
   // clinician straight to the review they need to complete.
   { type: "physio_review_due",            channels: ["in_app", "email"],   recipient: "physio",     label: "Progress review due" },
+  // Task #1155 — the daily digest mirrors the per-review nag's
+  // channels (in-app bell + email) but bundles every overdue/due-today
+  // review the clinician owns into a single message instead of one
+  // notification per episode.
+  { type: "physio_review_digest",         channels: ["in_app", "email"],   recipient: "physio",     label: "Daily review digest" },
+  // Task #1155 — admin roll-up is email-only: it targets org admins
+  // (auth_users, not doctors) whose addresses the digest job resolves
+  // and passes through explicitly, so it never rides the in-app bell
+  // (which only renders physio-addressed rows).
+  { type: "physio_review_digest_admin",   channels: ["email"],             recipient: "department", label: "Daily review digest (admin roll-up)" },
   { type: "physio_discharge_letter_sent", channels: ["email"],             recipient: "doctor",     label: "Discharge letter sent" },
   { type: "physio_ai_soap_ready",         channels: ["in_app"],            recipient: "physio",     label: "AI SOAP draft ready" },
   { type: "physio_noshow_risk_high",      channels: ["in_app"],            recipient: "coordinator",label: "High no-show risk patient" },

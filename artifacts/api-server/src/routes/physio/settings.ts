@@ -148,6 +148,10 @@ const updateBody = z
     // next progress-review placeholder). The service validates it is a
     // real IANA zone and rejects unknown values.
     physioReviewTimezone: z.string().trim().min(1).max(64).optional(),
+    // Task #1155 — org-admin opt-in to the daily review-digest roll-up
+    // summary across all clinicians. Optional so the PUT shape stays
+    // backward-compatible; the column defaults to FALSE in the DDL.
+    physioReviewDigestAdminRollup: z.boolean().optional(),
     physioSessionRecordingEnabled: z.boolean().optional(),
     physioOutcomeScoreConfig: z
       .record(z.string(), z.array(z.string().min(1).max(60)))

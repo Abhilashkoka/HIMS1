@@ -170,6 +170,21 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
         intro:
           "A scheduled physiotherapy progress review is overdue. Please complete it as soon as possible so the patient's plan stays on track.",
       };
+    // Task #1155 — per-clinician daily digest. The summary count rides
+    // in `payload.detail`; the per-review lines ride `payload.digestItems`.
+    case "physio_review_digest":
+      return {
+        subject: "Your physiotherapy reviews need attention",
+        intro:
+          "Here is a summary of the progress reviews assigned to you that are overdue or due today. Please complete them so each patient's plan stays on track.",
+      };
+    // Task #1155 — opt-in admin roll-up across all clinicians.
+    case "physio_review_digest_admin":
+      return {
+        subject: "Physio review roll-up — clinician overview",
+        intro:
+          "Here is an organisation-wide summary of physiotherapy progress reviews that are overdue or due today, grouped by clinician.",
+      };
     case "physio_ai_soap_ready":
       return {
         subject: "AI SOAP draft ready",
@@ -293,11 +308,23 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
   // "Snooze: 3 days · 1 week" line in plaintext and as inline buttons
   // in HTML so a single click parks the nag without opening the app.
   const snoozeLinks = pickLinkList(row.payload, "snoozeLinks");
+  // Task #1155 — review digests carry a list of per-review lines in
+  // `payload.digestItems` ([{label, url}]). Each `label` is the
+  // human-readable summary ("Episode #12 — Jane Doe — 3 days overdue")
+  // and `url` deep-links to that episode's Progress tab. Rendered as a
+  // bulleted list in plaintext and `<ul>` in HTML. Any other type
+  // simply has no `digestItems`, so this is a no-op for them.
+  const digestItems = pickLinkList(row.payload, "digestItems");
+  const digestTextBlock =
+    digestItems.length > 0
+      ? digestItems.map((it) => `• ${it.label} — ${it.url}`).join("\n")
+      : null;
   const lines = [
     `Hi,`,
     ``,
     copy.intro,
     detail ? detail : null,
+    digestTextBlock,
     reason ? `Reason: ${reason}` : null,
     link ? `Open: ${link}` : null,
     snoozeLinks.length > 0
@@ -324,9 +351,19 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
           )
           .join(" ")}</p>`
       : "";
+  const digestHtml =
+    digestItems.length > 0
+      ? `<ul>${digestItems
+          .map(
+            (it) =>
+              `<li><a href="${escapeHtml(it.url)}">${escapeHtml(it.label)}</a></li>`,
+          )
+          .join("")}</ul>`
+      : "";
   const html = `<p>Hi,</p>
 <p>${eIntro}</p>
 ${eDetail ? `<p>${eDetail}</p>` : ""}
+${digestHtml}
 ${eReason ? `<p>Reason: ${eReason}</p>` : ""}
 ${eLink ? `<p><a href="${eLink}">Open in HIMS</a></p>` : ""}
 ${snoozeHtml}

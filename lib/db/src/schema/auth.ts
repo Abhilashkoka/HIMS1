@@ -161,6 +161,12 @@ export const orgSettingsTable = pgTable("org_settings", {
   // the placeholder lands on the right calendar day regardless of the
   // DB server's session timezone.
   physioReviewTimezone: varchar("physio_review_timezone", { length: 64 }).notNull().default("UTC"),
+  // Task #1155 — when ON, the daily review-digest job also emails each
+  // org admin a roll-up of every clinician's overdue + due-today
+  // pending progress reviews. Opt-in (default OFF) so existing orgs
+  // don't suddenly start mailing admins; the per-clinician digest
+  // always ships regardless of this flag.
+  physioReviewDigestAdminRollup: boolean("physio_review_digest_admin_rollup").notNull().default(false),
   physioSessionRecordingEnabled: boolean("physio_session_recording_enabled").notNull().default(false),
   physioOutcomeScoreConfig: jsonb("physio_outcome_score_config").notNull().default({}),
   physioNotificationTemplates: jsonb("physio_notification_templates").notNull().default({}),

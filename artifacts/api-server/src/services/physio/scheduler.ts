@@ -85,6 +85,7 @@ type JobKey =
   | "noShowRisk"
   | "hepCompliance"
   | "reviewDue"
+  | "reviewDigest"
   | "weeklyAnalytics"
   | "staleEpisodes"
   | "appointmentConfirmReminders";
@@ -104,6 +105,7 @@ const state: SchedulerHandles = {
     noShowRisk: null,
     hepCompliance: null,
     reviewDue: null,
+    reviewDigest: null,
     weeklyAnalytics: null,
     staleEpisodes: null,
     appointmentConfirmReminders: null,
@@ -187,6 +189,14 @@ async function runTick(): Promise<void> {
   // J4 — Progress reviews due (00:00 UTC).
   if (shouldRun("reviewDue", now, hour, 0)) {
     await forEachEnabledOrg((orgId) => runReviewDueCheck(orgId));
+  }
+  // J4b — Review digest (Task #1155, 08:00 UTC, once per day). Bundles
+  // every clinician's overdue + due-today pending reviews into a single
+  // per-clinician message, and (when the org opts in) emails admins a
+  // roll-up across all clinicians. Runs at a different hour from J4 so
+  // the per-episode 00:00 nags and the 08:00 digest don't collide.
+  if (shouldRun("reviewDigest", now, hour, 8)) {
+    await forEachEnabledOrg((orgId) => runReviewDigest(orgId));
   }
   // J5 — Weekly analytics (Sunday 00:00 UTC).
   if (dow === 0 && shouldRun("weeklyAnalytics", now, hour, 0)) {
@@ -650,6 +660,81 @@ export async function selectOverdueReviewsForOrg(
   }));
 }
 
+// ── J4b — Review digest (Task #1155) ─────────────────────────────
+//
+// The digest reuses the SAME scoping rule as
+// `/api/physio/reviews/upcoming`: a clinician owns a review when
+// `physio_progress_reviews.physio_id = <that clinician>`. This is a
+// deliberately DIFFERENT axis from J4's `selectOverdueReviewsForOrg`,
+// which scopes by the episode's `primary_physio_id`. A review can be
+// reassigned to a covering clinician without moving the whole episode,
+// so the digest must group on the review's own `physio_id` to match
+// what each clinician sees in the Upcoming Reviews list.
+//
+// One row per overdue / due-today pending review for the org. The
+// digest job groups these by `reviewerPhysioId` for the per-clinician
+// arm and consumes the full set for the admin roll-up arm.
+export interface DueReviewByReviewerRow {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  scheduledDate: string;
+  daysOverdue: number;
+  reviewerPhysioId: number | null;
+  episodeNumber: string | null;
+  branchId: number | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+}
+
+export async function selectDueReviewsByReviewerForOrg(
+  orgId: number,
+  opts: { limit?: number } = {},
+): Promise<DueReviewByReviewerRow[]> {
+  const limit = Math.max(1, Math.min(2000, opts.limit ?? 1000));
+  const r = await db.execute(sql`
+    SELECT r.id,
+           r.org_id,
+           r.episode_id,
+           r.patient_id,
+           r.physio_id,
+           r.scheduled_date::text AS scheduled_date,
+           e.episode_number,
+           e.branch_id,
+           p.first_name AS patient_first_name,
+           p.last_name  AS patient_last_name,
+           (CURRENT_DATE - r.scheduled_date)::int AS days_overdue
+    FROM physio_progress_reviews r
+    JOIN physio_care_episodes e ON e.id = r.episode_id AND e.org_id = r.org_id
+    LEFT JOIN patients p ON p.id = r.patient_id
+    WHERE r.org_id = ${orgId}
+      AND r.review_status = 'pending'
+      AND r.scheduled_date <= CURRENT_DATE
+    ORDER BY r.physio_id ASC NULLS LAST, r.scheduled_date ASC, r.id ASC
+    LIMIT ${limit}
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  return rows.map((row) => ({
+    id: Number(row.id),
+    orgId: Number(row.org_id),
+    episodeId: Number(row.episode_id),
+    patientId: Number(row.patient_id),
+    scheduledDate: String(row.scheduled_date),
+    daysOverdue: Math.max(0, Number(row.days_overdue ?? 0)),
+    reviewerPhysioId: row.physio_id == null ? null : Number(row.physio_id),
+    episodeNumber:
+      typeof row.episode_number === "string" && row.episode_number.length > 0
+        ? row.episode_number
+        : null,
+    branchId: row.branch_id == null ? null : Number(row.branch_id),
+    patientFirstName:
+      typeof row.patient_first_name === "string" ? row.patient_first_name : null,
+    patientLastName:
+      typeof row.patient_last_name === "string" ? row.patient_last_name : null,
+  }));
+}
+
 // ── J4 — Review-due daily check (Task #1119) ─────────────────────
 //
 // Spec §9 J4 + Task #1119 closure: scan `physio_progress_reviews`
@@ -778,6 +863,216 @@ async function alreadyReviewDueToday(
   `);
   const rows = (r as { rows?: Array<{ n: number }> }).rows ?? [];
   return rows.length > 0;
+}
+
+/**
+ * Per-(org, recipient, type, day) idempotency guard for the digest
+ * job (Task #1155). Unlike J4's per-episode guard, the digest spans
+ * many episodes, so we key on the recipient id (the clinician for the
+ * per-clinician arm, the admin user for the roll-up arm) plus the
+ * notification type. `episode_id` is NULL on every digest row.
+ *
+ * Survives a `state.lastRun` reset (server restart) so a clinician /
+ * admin never gets two digests in the same UTC day, while still
+ * shipping one per day for as long as reviews stay overdue.
+ */
+async function alreadyDigestSentToday(
+  orgId: number,
+  recipientId: number,
+  notificationType: "physio_review_digest" | "physio_review_digest_admin",
+): Promise<boolean> {
+  const r = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+    FROM physio_notifications_log
+    WHERE org_id = ${orgId}
+      AND recipient_id = ${recipientId}
+      AND notification_type = ${notificationType}
+      AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+    LIMIT 1
+  `);
+  const rows = (r as { rows?: Array<{ n: number }> }).rows ?? [];
+  return rows.length > 0;
+}
+
+/**
+ * Resolve the active org-admin recipients for the digest roll-up arm.
+ * Admins live in `auth_users` (not `doctors`), so the dispatcher's
+ * `resolveRecipientAddress` cannot find their email — we look it up
+ * here and pass it through as an explicit `recipient` on the event.
+ * Only `org_admin` / `super_admin` with a usable email are returned.
+ */
+async function selectOrgAdminRecipients(
+  orgId: number,
+): Promise<Array<{ id: number; email: string; fullName: string | null }>> {
+  const r = await db.execute(sql`
+    SELECT id, email, full_name
+    FROM auth_users
+    WHERE org_id = ${orgId}
+      AND is_active = TRUE
+      AND role IN ('org_admin', 'super_admin')
+      AND email IS NOT NULL
+      AND btrim(email) <> ''
+    ORDER BY id
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  return rows.map((row) => ({
+    id: Number(row.id),
+    email: String(row.email).trim(),
+    fullName:
+      typeof row.full_name === "string" && row.full_name.length > 0
+        ? row.full_name
+        : null,
+  }));
+}
+
+/**
+ * Render one digest line for a due review. `label` is the human
+ * summary, `url` deep-links to the episode's Progress tab. The
+ * dispatcher renders these as a bulleted list (Task #1155).
+ */
+function digestLineFor(row: DueReviewByReviewerRow): { label: string; url: string } {
+  const episodeLabel = row.episodeNumber ?? `Episode #${row.episodeId}`;
+  const patientName =
+    [row.patientFirstName, row.patientLastName]
+      .filter((p): p is string => !!p && p.length > 0)
+      .join(" ") || `Patient #${row.patientId}`;
+  const when =
+    row.daysOverdue === 0
+      ? "due today"
+      : `${row.daysOverdue} day${row.daysOverdue === 1 ? "" : "s"} overdue`;
+  return {
+    label: `${episodeLabel} — ${patientName} — ${when}`,
+    url: buildPhysioEpisodeReviewsUrl(row.episodeId, { reviewId: row.id }),
+  };
+}
+
+/**
+ * Summarise a set of due reviews into "N reviews need attention
+ * (X overdue, Y due today)". Shared by both digest arms.
+ */
+function digestSummary(rows: DueReviewByReviewerRow[]): string {
+  const total = rows.length;
+  const overdue = rows.filter((r) => r.daysOverdue > 0).length;
+  const dueToday = total - overdue;
+  return `${total} progress review${total === 1 ? "" : "s"} need attention (${overdue} overdue, ${dueToday} due today).`;
+}
+
+// ── J4b — Review digest (Task #1155) ─────────────────────────────
+//
+// Once-daily roll-up of pending reviews that are overdue or due today.
+// Two arms:
+//   • Per-clinician — one digest per clinician listing the reviews
+//     assigned to them (scoped by `physio_progress_reviews.physio_id`,
+//     matching `/api/physio/reviews/upcoming`). Rides in_app + email.
+//   • Admin roll-up — opt-in (org setting
+//     `physioReviewDigestAdminRollup`): one email per active org admin
+//     summarising every clinician's due reviews, grouped by clinician.
+//
+// Both arms dedup per (org, recipient, type, day) against
+// `physio_notifications_log` so a restart can't double-send.
+async function runReviewDigest(orgId: number): Promise<void> {
+  const rows = await selectDueReviewsByReviewerForOrg(orgId);
+
+  // ── Per-clinician arm ──
+  const byPhysio = new Map<number, DueReviewByReviewerRow[]>();
+  let skippedNoPhysio = 0;
+  for (const row of rows) {
+    if (row.reviewerPhysioId == null) {
+      // No assigned reviewer — nobody to digest. Counted so the audit
+      // row shows the gap (these still surface in the admin roll-up).
+      skippedNoPhysio += 1;
+      continue;
+    }
+    const list = byPhysio.get(row.reviewerPhysioId) ?? [];
+    list.push(row);
+    byPhysio.set(row.reviewerPhysioId, list);
+  }
+
+  let clinicianDigests = 0;
+  let clinicianSkippedAlreadySent = 0;
+  for (const [physioId, reviews] of byPhysio) {
+    if (await alreadyDigestSentToday(orgId, physioId, "physio_review_digest")) {
+      clinicianSkippedAlreadySent += 1;
+      continue;
+    }
+    const detail = digestSummary(reviews);
+    const digestItems = reviews.map(digestLineFor);
+    await recordPhysioEvent("physio_review_digest", {
+      orgId,
+      episodeId: null,
+      recipientId: physioId,
+      message: detail,
+      payload: {
+        detail,
+        digestItems,
+        reviewCount: reviews.length,
+        link: buildPhysioEpisodeReviewsUrl(reviews[0]!.episodeId),
+      },
+    });
+    clinicianDigests += 1;
+  }
+
+  // ── Admin roll-up arm (opt-in) ──
+  let adminDigests = 0;
+  let adminSkippedAlreadySent = 0;
+  let adminRecipients = 0;
+  let rollupEnabled = false;
+  try {
+    const settings = await getPhysioSettings(orgId);
+    rollupEnabled = settings.physioReviewDigestAdminRollup === true;
+  } catch {
+    rollupEnabled = false;
+  }
+  if (rollupEnabled && rows.length > 0) {
+    const admins = await selectOrgAdminRecipients(orgId);
+    adminRecipients = admins.length;
+    // Group the full set by clinician so the admin email reads
+    // "Dr X (3): …; Unassigned (1): …". Unassigned reviews (null
+    // physio_id) are surfaced here even though no clinician digest
+    // could be sent for them.
+    const adminItems: Array<{ label: string; url: string }> = [];
+    for (const row of rows) {
+      const who =
+        row.reviewerPhysioId == null
+          ? "Unassigned"
+          : `Clinician #${row.reviewerPhysioId}`;
+      const line = digestLineFor(row);
+      adminItems.push({ label: `${who}: ${line.label}`, url: line.url });
+    }
+    const detail = digestSummary(rows);
+    for (const admin of admins) {
+      if (
+        await alreadyDigestSentToday(orgId, admin.id, "physio_review_digest_admin")
+      ) {
+        adminSkippedAlreadySent += 1;
+        continue;
+      }
+      await recordPhysioEvent("physio_review_digest_admin", {
+        orgId,
+        episodeId: null,
+        recipientType: "department",
+        recipientId: admin.id,
+        // Admins live in auth_users, so we resolve + pass the email
+        // explicitly (the dispatcher can't look it up from doctors).
+        recipient: admin.email,
+        message: detail,
+        payload: { detail, digestItems: adminItems, reviewCount: rows.length },
+      });
+      adminDigests += 1;
+    }
+  }
+
+  await audit(orgId, "reviewDigest", {
+    dueReviews: rows.length,
+    clinicians: byPhysio.size,
+    clinicianDigests,
+    clinicianSkippedAlreadySent,
+    skippedNoPhysio,
+    rollupEnabled,
+    adminRecipients,
+    adminDigests,
+    adminSkippedAlreadySent,
+  });
 }
 
 /**
@@ -1275,6 +1570,8 @@ export const __scheduler = {
   runNoShowRiskScoring,
   runHepComplianceCheck,
   runReviewDueCheck,
+  runReviewDigest,
+  selectDueReviewsByReviewerForOrg,
   runWeeklyAnalytics,
   runStaleEpisodeSweep,
   runAppointmentConfirmReminders,

@@ -192,6 +192,12 @@ export interface PhysioSettings {
    * default so date math can never crash on a malformed zone.
    */
   physioReviewTimezone: string;
+  /**
+   * Task #1155 — opt-in: when ON, the daily review-digest job also
+   * emails each org admin a roll-up of every clinician's overdue +
+   * due-today pending progress reviews. Default OFF.
+   */
+  physioReviewDigestAdminRollup: boolean;
   physioSessionRecordingEnabled: boolean;
   physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;
   physioNotificationTemplates: Required<
@@ -233,6 +239,7 @@ const DEFAULTS: PhysioSettings = {
   physioLateArrivalNotifyEnabled: true,
   physioProgressReviewWeeks: 4,
   physioReviewTimezone: "UTC",
+  physioReviewDigestAdminRollup: false,
   physioSessionRecordingEnabled: false,
   physioOutcomeScoreConfig: { ...DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG },
   physioNotificationTemplates: {
@@ -301,6 +308,7 @@ type RawRow = {
   physioLateArrivalNotifyEnabled: boolean | null;
   physioProgressReviewWeeks: number | null;
   physioReviewTimezone: string | null;
+  physioReviewDigestAdminRollup: boolean | null;
   physioSessionRecordingEnabled: boolean | null;
   physioOutcomeScoreConfig: unknown;
   physioNotificationTemplates: unknown;
@@ -442,6 +450,10 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
         ? v
         : DEFAULTS.physioReviewTimezone;
     })(),
+    physioReviewDigestAdminRollup: b(
+      row.physioReviewDigestAdminRollup,
+      DEFAULTS.physioReviewDigestAdminRollup,
+    ),
     physioSessionRecordingEnabled: b(
       row.physioSessionRecordingEnabled,
       DEFAULTS.physioSessionRecordingEnabled,
@@ -522,6 +534,7 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
       physioLateArrivalNotifyEnabled: orgSettingsTable.physioLateArrivalNotifyEnabled,
       physioProgressReviewWeeks: orgSettingsTable.physioProgressReviewWeeks,
       physioReviewTimezone: orgSettingsTable.physioReviewTimezone,
+      physioReviewDigestAdminRollup: orgSettingsTable.physioReviewDigestAdminRollup,
       physioSessionRecordingEnabled: orgSettingsTable.physioSessionRecordingEnabled,
       physioOutcomeScoreConfig: orgSettingsTable.physioOutcomeScoreConfig,
       physioNotificationTemplates: orgSettingsTable.physioNotificationTemplates,
@@ -574,6 +587,8 @@ export interface PhysioSettingsUpdate {
    * fall back and surprise the admin).
    */
   physioReviewTimezone?: string;
+  /** Task #1155 — toggle the admin roll-up arm of the review digest. */
+  physioReviewDigestAdminRollup?: boolean;
   physioSessionRecordingEnabled?: boolean;
   /** Full replacement of the outcome-score config map. */
   physioOutcomeScoreConfig?: PhysioOutcomeScoreConfig;
@@ -694,6 +709,9 @@ export async function updatePhysioSettings(
       throw new Error(`Invalid IANA timezone: ${patch.physioReviewTimezone}`);
     }
     setValues.physioReviewTimezone = tz;
+  }
+  if (patch.physioReviewDigestAdminRollup !== undefined) {
+    setValues.physioReviewDigestAdminRollup = patch.physioReviewDigestAdminRollup;
   }
   if (patch.physioSessionRecordingEnabled !== undefined) {
     setValues.physioSessionRecordingEnabled = patch.physioSessionRecordingEnabled;
