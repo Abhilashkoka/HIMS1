@@ -403,6 +403,7 @@ interface BrandHeader {
   brandName: string;
   brandTagline: string;
   primary: string;
+  logoBuffer: Buffer | null;
 }
 
 async function loadOrgBrandHeader(_orgId: number): Promise<BrandHeader> {
@@ -424,6 +425,19 @@ async function loadOrgBrandHeader(_orgId: number): Promise<BrandHeader> {
       )
       .limit(1);
     const spec = (rows[0]?.spec ?? {}) as Record<string, unknown>;
+    // Only PNG/JPEG data URLs can be embedded by pdfkit reliably.
+    let logoBuffer: Buffer | null = null;
+    const logoUrl = typeof spec["logoDataUrl"] === "string" ? (spec["logoDataUrl"] as string) : null;
+    if (logoUrl) {
+      const m = logoUrl.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+      if (m) {
+        try {
+          logoBuffer = Buffer.from(m[2], "base64");
+        } catch {
+          logoBuffer = null;
+        }
+      }
+    }
     return {
       brandName: typeof spec["brandName"] === "string" && spec["brandName"]
         ? (spec["brandName"] as string)
@@ -434,9 +448,10 @@ async function loadOrgBrandHeader(_orgId: number): Promise<BrandHeader> {
       primary: typeof spec["primary"] === "string" && /^#[0-9a-fA-F]{3,8}$/.test(spec["primary"] as string)
         ? (spec["primary"] as string)
         : "#1A8FCF",
+      logoBuffer,
     };
   } catch {
-    return { brandName: "Clinic", brandTagline: "", primary: "#1A8FCF" };
+    return { brandName: "Clinic", brandTagline: "", primary: "#1A8FCF", logoBuffer: null };
   }
 }
 
@@ -791,24 +806,46 @@ function renderLetterPdf(ctx: LetterContext): Promise<Buffer> {
       const left = doc.page.margins.left;
 
       // ── Header ────────────────────────────────────────────────
+      const headerTop = doc.y;
+      const logoSize = 48;
+      let headerLeft = left;
+      let headerWidth = pageWidth;
+      if (ctx.brand.logoBuffer) {
+        try {
+          doc.image(ctx.brand.logoBuffer, left, headerTop, {
+            fit: [logoSize, logoSize],
+          });
+          // Indent the text block so it sits beside the logo.
+          headerLeft = left + logoSize + 12;
+          headerWidth = pageWidth - logoSize - 12;
+        } catch {
+          // Ignore decode errors and fall back to text-only header.
+        }
+      }
       doc
         .fontSize(20)
         .font("Helvetica-Bold")
         .fillColor("#111111")
-        .text(ctx.brand.brandName, left, doc.y, { width: pageWidth });
+        .text(ctx.brand.brandName, headerLeft, headerTop, { width: headerWidth });
       if (ctx.brand.brandTagline) {
         doc
           .moveDown(0.1)
           .fontSize(10)
           .font("Helvetica")
           .fillColor("#555555")
-          .text(ctx.brand.brandTagline, { width: pageWidth });
+          .text(ctx.brand.brandTagline, headerLeft, doc.y, { width: headerWidth });
       }
       doc
         .moveDown(0.2)
         .fontSize(9)
         .fillColor("#777777")
-        .text("Physiotherapy Discharge Letter", { width: pageWidth });
+        .text("Physiotherapy Discharge Letter", headerLeft, doc.y, {
+          width: headerWidth,
+        });
+      // Ensure the divider clears the logo even if the text block is shorter.
+      if (ctx.brand.logoBuffer && doc.y < headerTop + logoSize) {
+        doc.y = headerTop + logoSize;
+      }
       doc.moveDown(0.4);
       const ruleY = doc.y;
       doc
