@@ -27,6 +27,7 @@ import {
   physioApi,
   resolveEnabledInstruments,
   unionEnabledInstruments,
+  deriveEpisodeSpecialty,
   type OutcomeScoreName,
   type PhysioAssessment,
   type PhysioEpisode,
@@ -239,6 +240,27 @@ export default function PhysioInitialAssessment() {
     }
     return unionEnabledInstruments(outcomeConfig);
   }, [outcomeConfig, outcomeSpecialty]);
+
+  // Auto-pick the outcome-instrument specialty filter from the episode's
+  // condition (explicit specialty, else derived from body region /
+  // diagnosis / ICD-10). This pre-filters the instrument dropdown so the
+  // assessor doesn't have to choose a specialty by hand every visit. We
+  // only apply it once, and only while the filter is still on its
+  // "All enabled instruments" default — the moment a user picks a
+  // specialty by hand we never override their choice. A derived key that
+  // doesn't match any configured specialty leaves the default in place.
+  const [specialtyAutoApplied, setSpecialtyAutoApplied] = useState(false);
+  useEffect(() => {
+    if (specialtyAutoApplied) return;
+    if (outcomeSpecialtyKeys.length === 0 || !episode) return;
+    // Never clobber an early manual pick made before the episode/config
+    // finished loading — only auto-apply while still on the default.
+    if (outcomeSpecialty === "") {
+      const derived = deriveEpisodeSpecialty(episode, outcomeSpecialtyKeys);
+      if (derived) setOutcomeSpecialty(derived);
+    }
+    setSpecialtyAutoApplied(true);
+  }, [specialtyAutoApplied, outcomeSpecialtyKeys, episode, outcomeSpecialty]);
 
   // Regions worth assessing, derived from the chief complaint + body-chart
   // pain markers, augmented by any regions the AI recommended. Drives the

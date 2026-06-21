@@ -107,6 +107,7 @@ const createBody = z
     icd10Primary: z.string().max(20).optional(),
     icd10Secondary: z.unknown().optional(),
     bodyRegion: z.string().max(60).optional(),
+    specialty: z.string().max(60).optional(),
     totalSessionsPlanned: z.number().int().positive().optional(),
     startDate: z.string().optional(),
     branchId: z.number().int().positive().optional(),
@@ -168,6 +169,7 @@ router.post(
             icd10Primary: parsed.data.icd10Primary,
             icd10Secondary: parsed.data.icd10Secondary as any,
             bodyRegion: parsed.data.bodyRegion,
+            specialty: parsed.data.specialty,
             totalSessionsPlanned: parsed.data.totalSessionsPlanned,
           } as any)
           .returning();

@@ -5,11 +5,13 @@ import {
   physioApi,
   resolveEnabledInstruments,
   unionEnabledInstruments,
+  deriveEpisodeSpecialty,
   describePhysioSaveError,
   type PhysioOutcomeScore,
   type OutcomeScoreName,
   type OutcomeMeasurementPoint,
   type PhysioPlan,
+  type PhysioEpisode,
   type PhysioOutcomeScoreConfig,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
@@ -110,6 +112,10 @@ export default function PhysioOutcomeTracker() {
   // newly-disabled instrument with historical data stays visible.
   const [outcomeConfig, setOutcomeConfig] = useState<PhysioOutcomeScoreConfig | null>(null);
   const [outcomeSpecialty, setOutcomeSpecialty] = useState<string>("");
+  // Episode context drives the auto-selected specialty filter (Task:
+  // auto-pick the right outcome instruments per patient). Best-effort —
+  // a failed load just leaves the dropdown on its union default.
+  const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,10 +138,44 @@ export default function PhysioOutcomeTracker() {
     };
   }, []);
 
+  // Load the episode so we can auto-pick its specialty filter below.
+  useEffect(() => {
+    if (!Number.isFinite(episodeId) || episodeId <= 0) return;
+    let cancelled = false;
+    physioApi
+      .getEpisode(episodeId)
+      .then((e) => {
+        if (!cancelled) setEpisode(e);
+      })
+      .catch(() => {
+        /* non-fatal — auto-pick simply doesn't run */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodeId]);
+
   const outcomeSpecialtyKeys = useMemo(
     () => (outcomeConfig ? Object.keys(outcomeConfig).sort() : []),
     [outcomeConfig],
   );
+
+  // Auto-pick the specialty filter from the episode's condition once,
+  // matching the Initial Assessment behaviour. Only applied while the
+  // filter is still on its default; a manual pick is never overridden,
+  // and a derived key with no matching configured specialty is a no-op.
+  const [specialtyAutoApplied, setSpecialtyAutoApplied] = useState(false);
+  useEffect(() => {
+    if (specialtyAutoApplied) return;
+    if (outcomeSpecialtyKeys.length === 0 || !episode) return;
+    // Never clobber an early manual pick made before the episode/config
+    // finished loading — only auto-apply while still on the default.
+    if (outcomeSpecialty === "") {
+      const derived = deriveEpisodeSpecialty(episode, outcomeSpecialtyKeys);
+      if (derived) setOutcomeSpecialty(derived);
+    }
+    setSpecialtyAutoApplied(true);
+  }, [specialtyAutoApplied, outcomeSpecialtyKeys, episode, outcomeSpecialty]);
 
   const enabledInstruments = useMemo<Set<OutcomeScoreName> | null>(() => {
     if (outcomeSpecialty) {

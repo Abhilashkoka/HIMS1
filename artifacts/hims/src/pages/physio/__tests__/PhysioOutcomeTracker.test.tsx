@@ -45,6 +45,7 @@ const { api } = vi.hoisted(() => ({
     updateOutcome: vi.fn(),
     deleteOutcome: vi.fn(),
     getOutcomeScoreConfig: vi.fn(),
+    getEpisode: vi.fn(),
     ai: vi.fn(),
   },
 }));
@@ -94,6 +95,15 @@ beforeEach(() => {
   // No admin-configured restriction by default → every canonical
   // instrument stays selectable, matching pre-#1086 behaviour.
   api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: null });
+  // Episode with no condition signals by default → derivation is a
+  // no-op and the specialty filter stays on its union default.
+  api.getEpisode.mockResolvedValue({
+    id: EPISODE_ID,
+    bodyRegion: null,
+    diagnosis: null,
+    icd10Primary: null,
+    specialty: null,
+  });
 });
 
 afterEach(() => {
@@ -226,6 +236,69 @@ describe("Task #1084: <PhysioOutcomeTracker /> — INVALID_BODY surfacing", () =
         }),
       );
     });
+  });
+});
+
+describe("Task #1096: <PhysioOutcomeTracker /> — specialty auto-pick", () => {
+  const CONFIG = {
+    musculoskeletal: ["NPRS", "OKS", "KOOS"],
+    neurological: ["NPRS", "BBS", "TUG"],
+    cardiopulmonary: ["NPRS", "TUG"],
+  };
+
+  it("pre-selects the specialty derived from the episode's diagnosis", async () => {
+    api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: CONFIG });
+    api.getEpisode.mockResolvedValue({
+      id: EPISODE_ID,
+      bodyRegion: null,
+      diagnosis: "Left knee osteoarthritis",
+      icd10Primary: null,
+      specialty: null,
+    });
+
+    render(<PhysioOutcomeTracker />);
+    await screen.findByTestId(`row-physio-outcome-${EXISTING_SCORE.id}`);
+
+    // The specialty filter only renders in the create form.
+    fireEvent.click(screen.getByTestId("button-physio-outcome-new"));
+    const trigger = await screen.findByTestId("select-physio-outcome-specialty");
+    await waitFor(() => expect(trigger).toHaveTextContent("musculoskeletal"));
+  });
+
+  it("prefers an explicit episode.specialty over the derived category", async () => {
+    api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: CONFIG });
+    // Diagnosis reads musculoskeletal, but the episode is explicitly
+    // tagged neurological — the explicit tag wins.
+    api.getEpisode.mockResolvedValue({
+      id: EPISODE_ID,
+      bodyRegion: "knee",
+      diagnosis: "knee pain",
+      icd10Primary: null,
+      specialty: "Neurological",
+    });
+
+    render(<PhysioOutcomeTracker />);
+    await screen.findByTestId(`row-physio-outcome-${EXISTING_SCORE.id}`);
+    fireEvent.click(screen.getByTestId("button-physio-outcome-new"));
+    const trigger = await screen.findByTestId("select-physio-outcome-specialty");
+    await waitFor(() => expect(trigger).toHaveTextContent("neurological"));
+  });
+
+  it("leaves the union default when nothing matches a configured specialty", async () => {
+    api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: CONFIG });
+    api.getEpisode.mockResolvedValue({
+      id: EPISODE_ID,
+      bodyRegion: null,
+      diagnosis: null,
+      icd10Primary: null,
+      specialty: null,
+    });
+
+    render(<PhysioOutcomeTracker />);
+    await screen.findByTestId(`row-physio-outcome-${EXISTING_SCORE.id}`);
+    fireEvent.click(screen.getByTestId("button-physio-outcome-new"));
+    const trigger = await screen.findByTestId("select-physio-outcome-specialty");
+    expect(trigger).toHaveTextContent("All enabled instruments");
   });
 });
 

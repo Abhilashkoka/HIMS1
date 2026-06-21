@@ -63,26 +63,27 @@ const { api } = vi.hoisted(() => ({
   api: {
     getAssessment: vi.fn(),
     getOutcomeScoreConfig: vi.fn(),
+    getEpisode: vi.fn(),
+    getReferral: vi.fn(),
     createAssessment: vi.fn(),
     updateAssessment: vi.fn(),
     signAssessment: vi.fn(),
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-  unionEnabledInstruments: (
-    config: Record<string, string[] | undefined> | null | undefined,
-  ) => {
-    const out = new Set<string>();
-    if (config) {
-      for (const list of Object.values(config)) {
-        for (const k of list ?? []) out.add(k);
-      }
-    }
-    return Array.from(out);
-  },
-}));
+// Preserve the real helpers (resolveEnabledInstruments,
+// unionEnabledInstruments, deriveEpisodeSpecialty) so the page's
+// specialty auto-pick exercises the production derivation logic — only
+// the network-facing physioApi is stubbed.
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioInitialAssessment from "../PhysioInitialAssessment";
 
@@ -128,6 +129,18 @@ beforeEach(() => {
   setLocationSpy.mockReset();
   for (const fn of Object.values(api)) fn.mockReset();
   api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: null });
+  // Episode with no condition signals + no referral by default → the
+  // specialty auto-pick stays on its union default and referral
+  // prefill is a no-op.
+  api.getEpisode.mockResolvedValue({
+    id: EPISODE_ID,
+    referralId: null,
+    bodyRegion: null,
+    diagnosis: null,
+    icd10Primary: null,
+    specialty: null,
+  });
+  api.getReferral.mockResolvedValue({});
   mockParams = { episodeId: String(EPISODE_ID) };
 });
 
@@ -258,6 +271,56 @@ describe("Task #1083: <PhysioInitialAssessment /> — update + sign flow", () =>
     // The pre-sign update body must still not include signedAt.
     const updateBody = api.updateAssessment.mock.calls[0][1] as Record<string, unknown>;
     expect(updateBody).not.toHaveProperty("signedAt");
+  });
+});
+
+describe("Task #1096: <PhysioInitialAssessment /> — specialty auto-pick", () => {
+  const CONFIG = {
+    musculoskeletal: ["NPRS", "OKS"],
+    neurological: ["NPRS", "BBS"],
+  };
+
+  it("pre-selects the specialty derived from the episode's ICD-10", async () => {
+    api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: CONFIG });
+    // ICD-10 G-chapter → neurological.
+    api.getEpisode.mockResolvedValue({
+      id: EPISODE_ID,
+      referralId: null,
+      bodyRegion: null,
+      diagnosis: "Parkinson's disease",
+      icd10Primary: "G20",
+      specialty: null,
+    });
+
+    render(<PhysioInitialAssessment />);
+
+    // The specialty filter lives inside the collapsible "Outcome
+    // measures" section, which is collapsed by default — expand it.
+    const section = await screen.findByTestId("section-outcomes");
+    fireEvent.click(section.querySelector("button")!);
+
+    const trigger = await screen.findByTestId("select-physio-outcome-specialty");
+    await waitFor(() => expect(trigger).toHaveTextContent("neurological"));
+  });
+
+  it("leaves the union default when nothing matches a configured specialty", async () => {
+    api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: CONFIG });
+    api.getEpisode.mockResolvedValue({
+      id: EPISODE_ID,
+      referralId: null,
+      bodyRegion: null,
+      diagnosis: null,
+      icd10Primary: null,
+      specialty: null,
+    });
+
+    render(<PhysioInitialAssessment />);
+
+    const section = await screen.findByTestId("section-outcomes");
+    fireEvent.click(section.querySelector("button")!);
+
+    const trigger = await screen.findByTestId("select-physio-outcome-specialty");
+    expect(trigger).toHaveTextContent("All enabled instruments");
   });
 });
 

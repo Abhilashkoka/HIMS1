@@ -64,6 +64,7 @@ export interface PhysioEpisode {
   diagnosis: string | null;
   icd10Primary: string | null;
   bodyRegion: string | null;
+  specialty: string | null;
   totalSessionsPlanned: number | null;
   sessionsCompleted: number;
   sessionsCancelled: number;
@@ -1016,6 +1017,174 @@ export function unionEnabledInstruments(
     }
   }
   return out;
+}
+
+/**
+ * Canonical clinical-specialty categories the outcome-instrument
+ * config is typically keyed by. Used purely as the target of the
+ * episode → specialty derivation; the admin config keys are still
+ * free-text so derivation always re-matches against the *actual*
+ * configured keys (see `deriveEpisodeSpecialty`).
+ */
+type SpecialtyCategory =
+  | "neurological"
+  | "cardiopulmonary"
+  | "paediatric"
+  | "sports"
+  | "musculoskeletal";
+
+/**
+ * Best-effort classification of an episode's clinical condition into a
+ * coarse specialty category from its free-text signals (body region,
+ * physio/medical diagnosis, ICD-10 primary code). Returns `null` when
+ * nothing matches confidently so the caller can fall back to the
+ * unfiltered union.
+ *
+ * Order matters: more specific categories (neuro, cardiopulmonary,
+ * paediatric, sports) are tested before the broad musculoskeletal
+ * bucket so e.g. a "post-stroke shoulder" reads as neurological, not
+ * MSK.
+ */
+function categoriseCondition(episode: {
+  bodyRegion?: string | null;
+  diagnosis?: string | null;
+  icd10Primary?: string | null;
+}): SpecialtyCategory | null {
+  const text = `${episode.bodyRegion ?? ""} ${episode.diagnosis ?? ""}`
+    .toLowerCase();
+  const icd = (episode.icd10Primary ?? "").trim().toUpperCase();
+  const icdLetter = icd.charAt(0);
+  // Numeric portion of the chapter (e.g. "I63" → 63) for ranges that
+  // split a single ICD letter across specialties.
+  const icdNum = Number(icd.slice(1, 3).replace(/[^0-9]/g, ""));
+
+  const has = (...words: string[]) => words.some((w) => text.includes(w));
+
+  // 1. Neurological — ICD G chapter, or cerebrovascular I60–I69.
+  if (
+    icdLetter === "G" ||
+    (icdLetter === "I" && Number.isFinite(icdNum) && icdNum >= 60 && icdNum <= 69) ||
+    has(
+      "stroke", "cva", "cerebrovascular", "hemiplegia", "hemiparesis",
+      "paraplegia", "quadriplegia", "tetraplegia", "spinal cord",
+      "parkinson", "multiple sclerosis", "neuro", "bell's palsy",
+      "guillain", "tbi", "traumatic brain", "ataxia", "neuropathy",
+    )
+  ) {
+    return "neurological";
+  }
+
+  // 2. Cardiopulmonary — ICD I00–I52 (cardiac) or J chapter (respiratory).
+  if (
+    icdLetter === "J" ||
+    (icdLetter === "I" && Number.isFinite(icdNum) && icdNum <= 52) ||
+    has(
+      "cardiac", "cardio", "heart", "copd", "respiratory", "pulmonary",
+      "pneumonia", "asthma", "bronchitis", "chest", "post-cabg", "cabg",
+      "thoracic surgery",
+    )
+  ) {
+    return "cardiopulmonary";
+  }
+
+  // 3. Paediatric.
+  if (
+    has(
+      "paediatric", "pediatric", "child", "infant", "developmental delay",
+      "cerebral palsy", "torticollis",
+    )
+  ) {
+    return "paediatric";
+  }
+
+  // 4. Sports.
+  if (
+    has(
+      "sport", "athlete", "acl", "meniscus", "rotator cuff tear",
+      "hamstring strain", "tendinopathy", "ankle sprain",
+    )
+  ) {
+    return "sports";
+  }
+
+  // 5. Musculoskeletal — ICD M chapter, injury S/T chapters, or any of
+  // the common MSK body regions / keywords. This is the broad default
+  // catch for ortho/MSK presentations.
+  if (
+    icdLetter === "M" ||
+    icdLetter === "S" ||
+    icdLetter === "T" ||
+    has(
+      "cervical", "neck", "shoulder", "elbow", "wrist", "hand", "lumbar",
+      "back", "spine", "hip", "knee", "ankle", "foot", "joint", "muscle",
+      "ligament", "tendon", "fracture", "osteoarthritis", "arthritis",
+      "msk", "musculoskeletal", "orthopaedic", "orthopedic",
+      "sprain", "strain",
+    )
+  ) {
+    return "musculoskeletal";
+  }
+
+  return null;
+}
+
+/**
+ * Resolve the specialty key to pre-select in the outcome-instrument
+ * dropdown for an episode, matched against the org's *actual*
+ * configured specialty keys (`availableSpecialties`).
+ *
+ * Precedence:
+ *  1. An explicit `episode.specialty` (admin-tagged on the episode).
+ *  2. A category derived from body region / diagnosis / ICD-10.
+ *
+ * Each candidate is matched case-insensitively against the configured
+ * keys (exact first, then substring either direction) so a derived
+ * "musculoskeletal" still selects an admin key like "Musculoskeletal"
+ * or "msk". Returns `""` when nothing matches — the caller then leaves
+ * the dropdown on "All enabled instruments" (the safe union default),
+ * so derivation can never hide instruments the admin enabled.
+ */
+export function deriveEpisodeSpecialty(
+  episode:
+    | {
+        specialty?: string | null;
+        bodyRegion?: string | null;
+        diagnosis?: string | null;
+        icd10Primary?: string | null;
+      }
+    | null
+    | undefined,
+  availableSpecialties: string[],
+): string {
+  if (!episode || !Array.isArray(availableSpecialties) || availableSpecialties.length === 0) {
+    return "";
+  }
+  // Normalise both sides the same way (lowercase, collapse spaces/
+  // hyphens to underscores) so e.g. an explicit "Neurological Rehab"
+  // matches a configured key "neurological_rehab" or "Neurological-Rehab".
+  const normalise = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const matchKey = (candidate: string): string => {
+    const norm = normalise(candidate);
+    if (!norm) return "";
+    const exact = availableSpecialties.find((k) => normalise(k) === norm);
+    if (exact) return exact;
+    const partial = availableSpecialties.find((k) => {
+      const nk = normalise(k);
+      return nk.includes(norm) || norm.includes(nk);
+    });
+    return partial ?? "";
+  };
+
+  if (episode.specialty) {
+    const m = matchKey(episode.specialty);
+    if (m) return m;
+  }
+  const category = categoriseCondition(episode);
+  if (category) {
+    const m = matchKey(category);
+    if (m) return m;
+  }
+  return "";
 }
 
 export const PHYSIO_NOTIFICATION_TEMPLATE_KEYS = [

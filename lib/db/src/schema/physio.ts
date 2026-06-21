@@ -89,6 +89,14 @@ export const physioCareEpisodesTable = pgTable(
     icd10Primary: varchar("icd10_primary", { length: 20 }),
     icd10Secondary: jsonb("icd10_secondary"),
     bodyRegion: varchar("body_region", { length: 60 }),
+    /**
+     * Clinical specialty this episode belongs to (e.g. musculoskeletal,
+     * neurological, cardiopulmonary). Drives the default pre-filter of
+     * the outcome-instrument dropdown on the Initial Assessment and
+     * Outcome Tracker. Optional — when null the frontend derives a
+     * specialty from body_region / ICD-10 / diagnosis instead.
+     */
+    specialty: varchar("specialty", { length: 60 }),
     totalSessionsPlanned: integer("total_sessions_planned"),
     sessionsCompleted: integer("sessions_completed").notNull().default(0),
     sessionsCancelled: integer("sessions_cancelled").notNull().default(0),
