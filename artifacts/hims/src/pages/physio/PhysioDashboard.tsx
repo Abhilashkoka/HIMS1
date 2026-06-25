@@ -16,6 +16,20 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -1168,6 +1182,23 @@ function OverdueReviewsCard({
   const [busy, setBusy] = useState<{ id: number; kind: "complete" | "reschedule" } | null>(
     null,
   );
+  // Task #1254 — inline "Complete review" popover state. `completingId`
+  // is the row whose quick-note popover is open; the three fields hold
+  // the optional clinical content the clinician can jot down before
+  // filing the review. All three are optional — an empty submission
+  // still posts `{ episodeId }` so the "just clear the nag" flow keeps
+  // working. Tracked at the card level so only one popover is open at a
+  // time, and reset whenever the popover closes.
+  const [completingId, setCompletingId] = useState<number | null>(null);
+  const [painScore, setPainScore] = useState<string>("");
+  const [decision, setDecision] = useState<string>("");
+  const [note, setNote] = useState<string>("");
+
+  const resetCompleteForm = () => {
+    setPainScore("");
+    setDecision("");
+    setNote("");
+  };
   const count = reviews.length;
   // Task #1172 — derive the per-physio dropdown options from the rows
   // currently in scope (the "all" view is the natural source). This
@@ -1224,8 +1255,31 @@ function OverdueReviewsCard({
       // the POST handler DELETEs the pending placeholder and inserts
       // a completed row in the same transaction, so the J4 cron stops
       // nagging on this episode immediately.
-      await physioApi.createReview({ episodeId: r.episodeId });
+      //
+      // Task #1254 — fold in any quick clinical content the clinician
+      // typed into the inline popover. Every field is optional: a blank
+      // popover still posts `{ episodeId }`, preserving the original
+      // "just clear the nag" behaviour. A pain score is only sent when
+      // it parses to a valid 0–10 integer; the decision and note are
+      // only sent when non-empty so we never overwrite the record with
+      // empty strings.
+      const body: Record<string, unknown> = { episodeId: r.episodeId };
+      const pain = Number(painScore);
+      if (
+        painScore.trim() !== "" &&
+        Number.isInteger(pain) &&
+        pain >= 0 &&
+        pain <= 10
+      ) {
+        body.painScore = pain;
+      }
+      if (decision) body.clinicalDecision = decision;
+      const trimmedNote = note.trim();
+      if (trimmedNote) body.planModificationNotes = trimmedNote;
+      await physioApi.createReview(body);
       onResolve(r.id);
+      setCompletingId(null);
+      resetCompleteForm();
       toast({ title: "Review marked complete" });
     } catch (e) {
       toast({
@@ -1389,16 +1443,143 @@ function OverdueReviewsCard({
                     a hidden button — same pattern the rest of the
                     physio surface uses.
                   */}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleComplete(r)}
-                    disabled={rowBusy || isRescheduling}
-                    data-testid={`button-physio-dashboard-overdue-review-complete-${r.id}`}
+                  {/*
+                    Task #1254 — the "Complete review" button now opens a
+                    small popover where the clinician can optionally jot a
+                    pain score, clinical decision, and a one-line note
+                    before filing the review. The popover form owns the
+                    submit; all fields are optional so an empty submission
+                    still files a bare review (the prior behaviour).
+                  */}
+                  <Popover
+                    open={completingId === r.id}
+                    onOpenChange={(open) => {
+                      if (open) {
+                        setCompletingId(r.id);
+                        resetCompleteForm();
+                      } else {
+                        setCompletingId(null);
+                        resetCompleteForm();
+                      }
+                    }}
                   >
-                    <Check className="h-3 w-3 mr-1" />
-                    {isCompleting ? "Completing…" : "Complete review"}
-                  </Button>
+                    <PopoverTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={rowBusy || isRescheduling}
+                        data-testid={`button-physio-dashboard-overdue-review-complete-${r.id}`}
+                      >
+                        <Check className="h-3 w-3 mr-1" />
+                        {isCompleting ? "Completing…" : "Complete review"}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="end"
+                      sideOffset={8}
+                      className="w-80"
+                      data-testid={`popover-physio-dashboard-overdue-review-complete-${r.id}`}
+                    >
+                      <div className="space-y-3">
+                        <div>
+                          <h3 className="text-sm font-medium">
+                            Complete progress review
+                          </h3>
+                          <p className="text-xs text-muted-foreground">
+                            {episode} · {name}. All fields optional.
+                          </p>
+                        </div>
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor={`overdue-complete-pain-${r.id}`}
+                            className="text-xs"
+                          >
+                            Pain score (0–10)
+                          </Label>
+                          <Input
+                            id={`overdue-complete-pain-${r.id}`}
+                            type="number"
+                            min={0}
+                            max={10}
+                            step={1}
+                            className="h-8 text-sm"
+                            value={painScore}
+                            onChange={(e) => setPainScore(e.target.value)}
+                            placeholder="—"
+                            data-testid={`input-physio-dashboard-overdue-review-pain-${r.id}`}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-xs">Clinical decision</Label>
+                          <Select
+                            value={decision || "none"}
+                            onValueChange={(v) =>
+                              setDecision(v === "none" ? "" : v)
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-8 text-sm"
+                              data-testid={`select-physio-dashboard-overdue-review-decision-${r.id}`}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">—</SelectItem>
+                              <SelectItem value="continue">
+                                Continue current plan
+                              </SelectItem>
+                              <SelectItem value="modify_plan">
+                                Modify plan
+                              </SelectItem>
+                              <SelectItem value="discharge">Discharge</SelectItem>
+                              <SelectItem value="refer_back">
+                                Refer back to surgeon/MD
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor={`overdue-complete-note-${r.id}`}
+                            className="text-xs"
+                          >
+                            Note
+                          </Label>
+                          <Textarea
+                            id={`overdue-complete-note-${r.id}`}
+                            rows={2}
+                            className="text-sm"
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="e.g. static, continue plan"
+                            data-testid={`textarea-physio-dashboard-overdue-review-note-${r.id}`}
+                          />
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setCompletingId(null);
+                              resetCompleteForm();
+                            }}
+                            disabled={isCompleting}
+                            data-testid={`button-physio-dashboard-overdue-review-complete-cancel-${r.id}`}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => void handleComplete(r)}
+                            disabled={isCompleting}
+                            data-testid={`button-physio-dashboard-overdue-review-complete-submit-${r.id}`}
+                          >
+                            {isCompleting ? "Completing…" : "Complete review"}
+                          </Button>
+                        </div>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                   <Button
                     size="sm"
                     variant="outline"

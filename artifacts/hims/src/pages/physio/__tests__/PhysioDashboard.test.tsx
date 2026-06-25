@@ -1181,16 +1181,24 @@ describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on ov
     });
   };
 
-  it("Complete review fires createReview, removes the row in place and updates the count", async () => {
+  it("Complete review (empty popover) fires createReview, removes the row in place and updates the count", async () => {
     seedOverdue();
     api.createReview.mockResolvedValue({ id: 12345 });
 
     render(<PhysioDashboard />);
 
+    // Task #1254 — the complete button now opens a quick-note popover;
+    // submitting with nothing filled keeps the bare `{ episodeId }`
+    // "just clear the nag" behaviour.
     const completeBtn = await screen.findByTestId(
       "button-physio-dashboard-overdue-review-complete-901",
     );
     fireEvent.click(completeBtn);
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-submit-901",
+      ),
+    );
 
     await waitFor(() => {
       expect(api.createReview).toHaveBeenCalledWith({ episodeId: 5001 });
@@ -1209,6 +1217,49 @@ describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on ov
       screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
     ).toContain("1 overdue review");
     expect(api.listOverdueReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it("Task #1254 — Complete review forwards the optional pain score and note", async () => {
+    seedOverdue();
+    api.createReview.mockResolvedValue({ id: 12346 });
+
+    render(<PhysioDashboard />);
+
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-901",
+      ),
+    );
+    fireEvent.change(
+      await screen.findByTestId(
+        "input-physio-dashboard-overdue-review-pain-901",
+      ),
+      { target: { value: "4" } },
+    );
+    fireEvent.change(
+      await screen.findByTestId(
+        "textarea-physio-dashboard-overdue-review-note-901",
+      ),
+      { target: { value: "static, continue plan" } },
+    );
+    fireEvent.click(
+      screen.getByTestId(
+        "button-physio-dashboard-overdue-review-complete-submit-901",
+      ),
+    );
+
+    await waitFor(() => {
+      expect(api.createReview).toHaveBeenCalledWith({
+        episodeId: 5001,
+        painScore: 4,
+        planModificationNotes: "static, continue plan",
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-overdue-review-901"),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("Reschedule opens an inline date picker, posts the new date and removes the row", async () => {
@@ -1276,6 +1327,11 @@ describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on ov
         "button-physio-dashboard-overdue-review-complete-901",
       ),
     );
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-submit-901",
+      ),
+    );
 
     await waitFor(() => {
       expect(
@@ -1295,6 +1351,11 @@ describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on ov
     fireEvent.click(
       await screen.findByTestId(
         "button-physio-dashboard-overdue-review-complete-901",
+      ),
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-submit-901",
       ),
     );
 
