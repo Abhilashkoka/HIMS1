@@ -170,6 +170,25 @@ export const orgSettingsTable = pgTable("org_settings", {
   physioSessionRecordingEnabled: boolean("physio_session_recording_enabled").notNull().default(false),
   physioOutcomeScoreConfig: jsonb("physio_outcome_score_config").notNull().default({}),
   physioNotificationTemplates: jsonb("physio_notification_templates").notNull().default({}),
+  // ── Mother & Child Care (MCH) module flags ──
+  // Source of truth for the mch_* columns is migration
+  // `0007_mch_bootstrap.sql`. These typed declarations mirror it so the
+  // MCH settings helper (`services/mch/settings.ts`) can use typed
+  // Drizzle column references and the typechecker will catch any future
+  // column rename at compile time (mirror of physio, Task #1182).
+  mchModuleEnabled: boolean("mch_module_enabled").notNull().default(true),
+  mchEnabledBranches: jsonb("mch_enabled_branches").notNull().default([]),
+  mchEnabledAt: timestamp("mch_enabled_at", { withTimezone: true }),
+  mchDisabledAt: timestamp("mch_disabled_at", { withTimezone: true }),
+  mchEnabledBy: integer("mch_enabled_by"),
+  mchFertilityEnabled: boolean("mch_fertility_enabled").notNull().default(true),
+  mchAncEnabled: boolean("mch_anc_enabled").notNull().default(true),
+  mchDeliveryEnabled: boolean("mch_delivery_enabled").notNull().default(true),
+  mchNicuEnabled: boolean("mch_nicu_enabled").notNull().default(true),
+  mchPediatricsEnabled: boolean("mch_pediatrics_enabled").notNull().default(true),
+  mchPatientPwaEnabled: boolean("mch_patient_pwa_enabled").notNull().default(true),
+  mch3dVisualizationsEnabled: boolean("mch_3d_visualizations_enabled").notNull().default(true),
+  mchAutoActivateBySpecialty: boolean("mch_auto_activate_by_specialty").notNull().default(true),
   // ── Webhook delivery-preview redaction key list ──
   // Org-tunable list of JSON field names whose values are replaced with
   // "[redacted]" in the admin webhook delivery preview / attempts views.
