@@ -36,6 +36,34 @@ export const VC_AI_TOGGLE_KEYS = [
 
 export type VcAiToggleKey = (typeof VC_AI_TOGGLE_KEYS)[number];
 
+/**
+ * Identity map of toggle keys to their `orgSettingsTable` column
+ * properties. The `satisfies` clause forces a future column rename in
+ * `lib/db/src/schema/auth.ts` to fail compilation here rather than
+ * silently no-op the SELECT/UPDATE — the same column-rename hole that
+ * Task #1182 closed for the physio helper. No hand-typed `vc_ai_*`
+ * strings live in this module outside the schema declaration.
+ */
+const VC_AI_TOGGLE_TO_COLUMN_KEY = {
+  vcAiEnabled: "vcAiEnabled",
+  vcAiSmartTriage: "vcAiSmartTriage",
+  vcAiSymptomQa: "vcAiSymptomQa",
+  vcAiFaceMatch: "vcAiFaceMatch",
+  vcAiIdCardOcr: "vcAiIdCardOcr",
+  vcAiEligibilityExtract: "vcAiEligibilityExtract",
+  vcAiLiveCaptionsDeepgram: "vcAiLiveCaptionsDeepgram",
+  vcAiTranslation: "vcAiTranslation",
+  vcAiSessionTranscription: "vcAiSessionTranscription",
+  vcAiClinicalSummary: "vcAiClinicalSummary",
+  vcAiDiagnosisSuggest: "vcAiDiagnosisSuggest",
+  vcAiPrescriptionSuggest: "vcAiPrescriptionSuggest",
+  vcAiDrugInteraction: "vcAiDrugInteraction",
+  vcAiRedFlagAlerts: "vcAiRedFlagAlerts",
+  vcAiFollowupPlanner: "vcAiFollowupPlanner",
+  vcAiPatientSummaryEmail: "vcAiPatientSummaryEmail",
+  vcAiNoShowPredictor: "vcAiNoShowPredictor",
+} as const satisfies Record<VcAiToggleKey, keyof typeof orgSettingsTable.$inferInsert>;
+
 export interface VcAiToggleState {
   vcAiEnabled: boolean;
   vcAiSmartTriage: boolean;
@@ -75,7 +103,34 @@ function resolveOrgId(orgId: number | null | undefined): number {
  */
 export async function getVcAiToggles(orgId: number | null | undefined): Promise<VcAiToggleState> {
   const id = resolveOrgId(orgId);
-  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.orgId, id)).limit(1);
+  // Typed SELECT against orgSettingsTable: the column references are
+  // checked at compile time, so renaming any vc_ai_* column in the
+  // schema would surface as a TS error here rather than a silent
+  // wrong/empty read at runtime.
+  const [row] = await db
+    .select({
+      vcAiEnabled: orgSettingsTable.vcAiEnabled,
+      vcAiSmartTriage: orgSettingsTable.vcAiSmartTriage,
+      vcAiSymptomQa: orgSettingsTable.vcAiSymptomQa,
+      vcAiFaceMatch: orgSettingsTable.vcAiFaceMatch,
+      vcAiIdCardOcr: orgSettingsTable.vcAiIdCardOcr,
+      vcAiEligibilityExtract: orgSettingsTable.vcAiEligibilityExtract,
+      vcAiLiveCaptionsDeepgram: orgSettingsTable.vcAiLiveCaptionsDeepgram,
+      vcAiTranslation: orgSettingsTable.vcAiTranslation,
+      vcAiSessionTranscription: orgSettingsTable.vcAiSessionTranscription,
+      vcAiClinicalSummary: orgSettingsTable.vcAiClinicalSummary,
+      vcAiDiagnosisSuggest: orgSettingsTable.vcAiDiagnosisSuggest,
+      vcAiPrescriptionSuggest: orgSettingsTable.vcAiPrescriptionSuggest,
+      vcAiDrugInteraction: orgSettingsTable.vcAiDrugInteraction,
+      vcAiRedFlagAlerts: orgSettingsTable.vcAiRedFlagAlerts,
+      vcAiFollowupPlanner: orgSettingsTable.vcAiFollowupPlanner,
+      vcAiPatientSummaryEmail: orgSettingsTable.vcAiPatientSummaryEmail,
+      vcAiNoShowPredictor: orgSettingsTable.vcAiNoShowPredictor,
+      vcAiDeepgramApiKey: orgSettingsTable.vcAiDeepgramApiKey,
+    })
+    .from(orgSettingsTable)
+    .where(eq(orgSettingsTable.orgId, id))
+    .limit(1);
   if (!row) {
     return {
       vcAiEnabled: true,
@@ -136,13 +191,21 @@ export async function updateVcAiToggles(
   },
 ): Promise<VcAiToggleState> {
   const id = resolveOrgId(orgId);
-  const updates: Record<string, unknown> = {};
+  // Each assignment below targets a typed `orgSettingsTable.<field>`
+  // property via the VC_AI_TOGGLE_TO_COLUMN_KEY map (and the literal
+  // `vcAiDeepgramApiKey` key), so the typechecker rejects any future
+  // column rename that wasn't propagated through the schema rather than
+  // silently no-op'ing the UPDATE.
+  type OrgSettingsUpdate = Parameters<
+    ReturnType<typeof db.update<typeof orgSettingsTable>>["set"]
+  >[0];
+  const updates: OrgSettingsUpdate = {};
   for (const key of VC_AI_TOGGLE_KEYS) {
     const v = input.toggles?.[key];
-    if (typeof v === "boolean") updates[key] = v;
+    if (typeof v === "boolean") updates[VC_AI_TOGGLE_TO_COLUMN_KEY[key]] = v;
   }
   if (input.deepgramApiKey !== undefined) {
-    updates["vcAiDeepgramApiKey"] = input.deepgramApiKey === "" ? null : input.deepgramApiKey;
+    updates.vcAiDeepgramApiKey = input.deepgramApiKey === "" ? null : input.deepgramApiKey;
   }
   if (Object.keys(updates).length === 0) {
     return getVcAiToggles(id);
