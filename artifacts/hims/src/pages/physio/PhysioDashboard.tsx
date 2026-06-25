@@ -1185,6 +1185,26 @@ function OverdueReviewsCard({
     return Array.from(ids).sort((a, b) => a - b);
   }, [reviews, currentUserId]);
 
+  // Task #1256 — resolve a physio's display name from the rows in
+  // scope so the picker and list show "Dr. Jane Doe" rather than the
+  // bare numeric id. Falls back to "Physio #N" when the name can't be
+  // resolved (e.g. the physio has no overdue rows in the current view,
+  // so we never learned their name).
+  const physioNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const r of reviews) {
+      if (r.primaryPhysioId == null) continue;
+      if (r.primaryPhysioName && !map.has(r.primaryPhysioId)) {
+        map.set(r.primaryPhysioId, r.primaryPhysioName);
+      }
+    }
+    return map;
+  }, [reviews]);
+  const physioLabel = (id: number) => {
+    const name = physioNameById.get(id);
+    return name ? `${name} (#${id})` : `Physio #${id}`;
+  };
+
   // Task #1172 — header copy mirrors the active selection so it's
   // obvious whose caseload the row count refers to. Keeps the
   // pre-1172 wording for "me" so existing tests / docs still match.
@@ -1279,7 +1299,7 @@ function OverdueReviewsCard({
               <option value="all">Whole team</option>
               {perPhysioIds.map((id) => (
                 <option key={id} value={String(id)}>
-                  Physio #{id}
+                  {physioLabel(id)}
                 </option>
               ))}
               {/* When viewing a specific physio that's no longer in
@@ -1290,7 +1310,7 @@ function OverdueReviewsCard({
               {typeof selection === "number" &&
                 !perPhysioIds.includes(selection) &&
                 selection !== currentUserId && (
-                  <option value={String(selection)}>Physio #{selection}</option>
+                  <option value={String(selection)}>{physioLabel(selection)}</option>
                 )}
             </select>
           </label>
@@ -1333,6 +1353,19 @@ function OverdueReviewsCard({
                 <div className="flex items-center gap-3 flex-wrap">
                   <span className="font-mono text-xs">{episode}</span>
                   <span className="text-sm">{name}</span>
+                  {/* Task #1256 — surface whose caseload the row belongs
+                      to so managers viewing "Whole team" (or a specific
+                      physio) can see at a glance who owns each overdue
+                      review. Falls back to "Physio #N" when the name
+                      can't be resolved. */}
+                  {r.primaryPhysioId != null && (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      data-testid={`text-physio-dashboard-overdue-review-physio-${r.id}`}
+                    >
+                      {physioLabel(r.primaryPhysioId)}
+                    </span>
+                  )}
                   <span className="ml-auto text-xs text-muted-foreground">
                     Scheduled {r.scheduledDate}
                   </span>

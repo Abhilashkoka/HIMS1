@@ -583,6 +583,7 @@ export interface OverdueReviewRow {
   scheduledDate: string;
   daysOverdue: number;
   primaryPhysioId: number | null;
+  primaryPhysioName: string | null;
   episodeNumber: string | null;
   branchId: number | null;
   patientFirstName: string | null;
@@ -620,6 +621,7 @@ export async function selectOverdueReviewsForOrg(
            r.patient_id,
            r.scheduled_date::text AS scheduled_date,
            e.primary_physio_id,
+           NULLIF(TRIM(COALESCE(u.full_name, u.username, '')), '') AS primary_physio_name,
            e.episode_number,
            e.branch_id,
            p.first_name AS patient_first_name,
@@ -628,6 +630,7 @@ export async function selectOverdueReviewsForOrg(
     FROM physio_progress_reviews r
     JOIN physio_care_episodes e ON e.id = r.episode_id
     LEFT JOIN patients p ON p.id = r.patient_id
+    LEFT JOIN auth_users u ON u.id = e.primary_physio_id
     WHERE r.org_id = ${orgId}
       AND r.review_status = 'pending'
       AND r.scheduled_date <= CURRENT_DATE
@@ -646,6 +649,10 @@ export async function selectOverdueReviewsForOrg(
     daysOverdue: Math.max(0, Number(row.days_overdue ?? 0)),
     primaryPhysioId:
       row.primary_physio_id == null ? null : Number(row.primary_physio_id),
+    primaryPhysioName:
+      typeof row.primary_physio_name === "string" && row.primary_physio_name.length > 0
+        ? row.primary_physio_name
+        : null,
     episodeNumber:
       typeof row.episode_number === "string" && row.episode_number.length > 0
         ? row.episode_number

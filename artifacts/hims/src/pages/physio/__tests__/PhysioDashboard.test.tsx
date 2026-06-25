@@ -860,6 +860,7 @@ describe("Task #1158: <PhysioDashboard /> — overdue reviews caseload card", ()
           scheduledDate: "2026-04-28",
           daysOverdue: 7,
           primaryPhysioId: 7,
+          primaryPhysioName: "Dr. Jane Doe",
           episodeNumber: "EP-2026-0001",
           branchId: null,
           patientFirstName: "Asha",
@@ -873,6 +874,7 @@ describe("Task #1158: <PhysioDashboard /> — overdue reviews caseload card", ()
           scheduledDate: "2026-05-05",
           daysOverdue: 0,
           primaryPhysioId: 7,
+          primaryPhysioName: "Dr. Jane Doe",
           episodeNumber: null,
           branchId: null,
           patientFirstName: null,
@@ -899,6 +901,12 @@ describe("Task #1158: <PhysioDashboard /> — overdue reviews caseload card", ()
     expect(rowOne.textContent).toContain("EP-2026-0001");
     expect(rowOne.textContent).toContain("Asha Verma");
     expect(rowOne.textContent).toContain("Scheduled 2026-04-28");
+    // Task #1256 — the owning physio's display name surfaces on the row
+    // (with the id as a secondary detail) so it's obvious whose patient
+    // is overdue.
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-review-physio-901").textContent,
+    ).toContain("Dr. Jane Doe (#7)");
     expect(
       screen.getByTestId("badge-physio-dashboard-overdue-review-901").textContent,
     ).toContain("7 days overdue");
@@ -1007,6 +1015,7 @@ describe("Task #1172: <PhysioDashboard /> — overdue reviews caseload picker", 
           scheduledDate: "2026-04-28",
           daysOverdue: 9,
           primaryPhysioId: 7,
+          primaryPhysioName: "Dr. Jane Doe",
           episodeNumber: "EP-0001",
           branchId: null,
           patientFirstName: "Asha",
@@ -1020,6 +1029,7 @@ describe("Task #1172: <PhysioDashboard /> — overdue reviews caseload picker", 
           scheduledDate: "2026-04-30",
           daysOverdue: 7,
           primaryPhysioId: 8,
+          primaryPhysioName: null,
           episodeNumber: "EP-0002",
           branchId: null,
           patientFirstName: null,
@@ -1047,6 +1057,15 @@ describe("Task #1172: <PhysioDashboard /> — overdue reviews caseload picker", 
     ) as HTMLSelectElement;
     const optionValues = Array.from(refetchedPicker.options).map((o) => o.value);
     expect(optionValues).toEqual(expect.arrayContaining(["me", "all", "7", "8"]));
+    // Task #1256 — each per-physio option shows the resolved display
+    // name (with the id as a secondary detail), and falls back to
+    // "Physio #N" when the name can't be resolved from the rows.
+    const optionLabels = Array.from(refetchedPicker.options).map(
+      (o) => o.textContent ?? "",
+    );
+    expect(optionLabels).toEqual(
+      expect.arrayContaining(["Dr. Jane Doe (#7)", "Physio #8"]),
+    );
 
     // Drilling into a specific physio re-fires the API with the
     // numeric id (not the string), which is the contract

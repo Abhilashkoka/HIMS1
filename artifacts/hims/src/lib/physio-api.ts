@@ -1665,6 +1665,7 @@ export interface PhysioOverdueReview {
   scheduledDate: string;
   daysOverdue: number;
   primaryPhysioId: number | null;
+  primaryPhysioName: string | null;
   episodeNumber: string | null;
   branchId: number | null;
   patientFirstName: string | null;

@@ -281,6 +281,14 @@ describe("Task #1158 — GET /api/physio/reviews/overdue", () => {
     expect(typeof first.daysOverdue).toBe("number");
     expect(first.daysOverdue).toBeGreaterThanOrEqual(1);
     expect(first.primaryPhysioId).toBe(PHYSIO_USER_ID);
+    // Task #1256 — the owning physio's display name is part of the
+    // response shape (resolved via a LEFT JOIN to auth_users). This
+    // fixture seeds `doctors` rather than `auth_users`, so the name
+    // resolves to null here; the value is exercised end-to-end in the
+    // PhysioDashboard unit test. The contract guarantee is that the
+    // field is always present so the UI can fall back to "Physio #N".
+    expect(first).toHaveProperty("primaryPhysioName");
+    expect(first.primaryPhysioName === null || typeof first.primaryPhysioName === "string").toBe(true);
     // Patient name comes through so the widget can render
     // "Asha Verma" instead of "Patient #1158801".
     expect(first.patientFirstName).toBe("Asha");
