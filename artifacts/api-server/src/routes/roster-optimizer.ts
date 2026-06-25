@@ -186,7 +186,7 @@ router.post("/roster/optimizer/solve", requireAuth, requireRbac("hr","hr_duty_ro
 
     const payload = {
       metadata: {
-        org_id: 1,
+        org_id: 1, // tenant-leak-guard:allow optimizer input shaping; not a DB write
         branch_ids: branchIdList,
         period_from: periodFrom,
         period_to: periodTo,

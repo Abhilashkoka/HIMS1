@@ -17,9 +17,9 @@ import {
   upsertProviderSetting,
 } from "../services/ai-model-settings";
 import aiHub from "../services/aiHub";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router: IRouter = Router();
-const ORG_ID = 1;
 
 /**
  * RBAC gate mirroring module-toggles: only Org Admin / Super Admin may read or
@@ -48,10 +48,12 @@ router.get(
   "/admin/ai-models",
   requireAuth,
   requireOrgOrSuperAdmin,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureAiModelTables();
-      const view = await loadAiSettingsForOrg(ORG_ID);
+      const view = await loadAiSettingsForOrg(orgId);
       res.json(view);
     } catch (err: unknown) {
       console.error("[ai-models GET]", err);
@@ -107,9 +109,11 @@ router.put(
       return;
     }
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureAiModelTables();
       await upsertTaskRoute({
-        orgId: ORG_ID,
+        orgId,
         taskKey,
         providerId: providerId as AiProviderId,
         modelId,
@@ -162,9 +166,11 @@ router.put(
       return;
     }
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureAiModelTables();
       await upsertProviderSetting({
-        orgId: ORG_ID,
+        orgId,
         providerId: providerId as AiProviderId,
         isEnabled,
         baseUrl: provider.isLocal ? baseUrl ?? null : null,
@@ -208,13 +214,15 @@ router.post(
       return;
     }
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureAiModelTables();
-      const resolved = await resolveModelForTask(ORG_ID, req.user!.branchId ?? null, taskKey);
+      const resolved = await resolveModelForTask(orgId, req.user!.branchId ?? null, taskKey);
       const result = await aiHub.queryMedGemma({
         module: "settings",
         task: taskKey,
         custom_prompt: "Reply with the single word: OK",
-        org_id: ORG_ID,
+        org_id: orgId,
         branch_id: req.user!.branchId ?? undefined,
         user_id: req.user!.userId,
         timeout_ms: 20000,

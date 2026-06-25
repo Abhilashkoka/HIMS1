@@ -23,7 +23,7 @@ import { getUserOrgId, requireUserOrgId } from "../lib/tenant-scope";
  * `requireAuth` for non-GET methods), so legacy callers can still
  * read but can never accidentally mutate org 1's data.
  */
-const LEGACY_ORG_ID = 1;
+const LEGACY_ORG_ID = 1; // tenant-leak-guard:allow read-only legacy-JWT fallback (Task #1178); writes use requireUserOrgId
 
 function readOrgId(req: Request): number {
   return getUserOrgId(req) ?? LEGACY_ORG_ID;

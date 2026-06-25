@@ -147,6 +147,21 @@ export function scanContent(raw: string, file: string, today: Date = new Date())
     ) {
       findings.push({ file, line: i + 1, text: line.trim(), rule: "tenant_coerced_or_one" });
     }
+
+    // Rule 9: plain hardcoded tenant-org default — `const orgId = 1`,
+    // `const ORG_ID = 1`, `invitingOrgId = 1`, or object-literal `orgId: 1`.
+    // This is the blind spot the `?? 1`/`|| 1` rules never caught: admin
+    // routes pinned the org to 1 with a bare assignment and no fallback
+    // operator at all. Both reads and writes must derive the org from the
+    // caller via `requireUserOrgId(req, res)` / `getUserOrgId(req)`.
+    // Comparisons (`=== 1`, `== 1`, `>= 1`, `<= 1`, `!= 1`) and any literal
+    // other than 1 are deliberately not matched.
+    if (
+      /\b\w*org_?id\b\s*=(?!=)\s*1\b/i.test(line) ||
+      /\b\w*org_?id\b\s*:\s*1\b/i.test(line)
+    ) {
+      findings.push({ file, line: i + 1, text: line.trim(), rule: "hardcoded_org_id_assignment" });
+    }
   }
 
   // Multi-line OR-fallback (e.g. `branchId ||\n  1`). Scan the normalized text.
@@ -343,6 +358,66 @@ describe("tenant-leak guard: scanContent (Rule 8 — coerced fallbacks)", () => 
   it("respects an active allowance marker", () => {
     const f = scanContent(`const b = Number(branchId) || 1; // tenant-leak-guard:allow seed\n`, "x.ts", today);
     expect(f.some(x => x.rule === "tenant_coerced_or_one")).toBe(false);
+  });
+});
+
+describe("tenant-leak guard: scanContent (Rule 9 — plain hardcoded org default)", () => {
+  const today = new Date(Date.UTC(2026, 5, 25));
+  const isHit = (src: string) =>
+    scanContent(src, "x.ts", today).some((x) => x.rule === "hardcoded_org_id_assignment");
+
+  it("flags `const orgId = 1`", () => {
+    expect(isHit(`const orgId = 1;\n`)).toBe(true);
+  });
+
+  it("flags `const ORG_ID = 1`", () => {
+    expect(isHit(`const ORG_ID = 1;\n`)).toBe(true);
+  });
+
+  it("flags `const org_id = 1`", () => {
+    expect(isHit(`const org_id = 1;\n`)).toBe(true);
+  });
+
+  it("flags `invitingOrgId = 1` (suffixed identifier)", () => {
+    expect(isHit(`    const invitingOrgId = 1;\n`)).toBe(true);
+  });
+
+  it("flags object-literal `orgId: 1`", () => {
+    expect(isHit(`await db.insert(t).values({ orgId: 1, name });\n`)).toBe(true);
+  });
+
+  it("flags object-literal `org_id: 1`", () => {
+    expect(isHit(`const payload = { org_id: 1, branch_ids };\n`)).toBe(true);
+  });
+
+  it("does NOT flag `orgId === 1` comparison", () => {
+    expect(isHit(`if (orgId === 1) return;\n`)).toBe(false);
+  });
+
+  it("does NOT flag `orgId == 1` comparison", () => {
+    expect(isHit(`if (orgId == 1) doThing();\n`)).toBe(false);
+  });
+
+  it("does NOT flag `orgId >= 1` / `orgId <= 1` / `orgId != 1`", () => {
+    expect(isHit(`if (orgId >= 1) {}\n`)).toBe(false);
+    expect(isHit(`if (orgId <= 1) {}\n`)).toBe(false);
+    expect(isHit(`if (orgId != 1) {}\n`)).toBe(false);
+  });
+
+  it("does NOT flag `orgId = 10` (literal other than 1)", () => {
+    expect(isHit(`const orgId = 10;\n`)).toBe(false);
+  });
+
+  it("does NOT flag a drizzle `eq(t.orgId, 1)` filter (no assignment/key)", () => {
+    expect(isHit(`.where(eq(t.orgId, 1))\n`)).toBe(false);
+  });
+
+  it("does NOT flag `branchId = 1` (org-only rule)", () => {
+    expect(isHit(`const branchId = 1;\n`)).toBe(false);
+  });
+
+  it("respects an active allowance marker", () => {
+    expect(isHit(`const ORG_ID = 1; // tenant-leak-guard:allow single-tenant fallback\n`)).toBe(false);
   });
 });
 

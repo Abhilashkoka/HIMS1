@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { createDraftInvoiceFromGrns } from "./finance";
 import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { requireUserOrgId } from "../lib/tenant-scope";
 import { requireRbac, attachBranchScope, assertBranchAllowed } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId, parseBranchIdQuery } from "../lib/branch-scope";
 import { qInt } from "../lib/query";
@@ -1948,6 +1949,8 @@ router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
     approvedBy: z.string(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
   try {
     const [grn] = await db.select().from(invGrnTable).where(eq(invGrnTable.id, id));
     if (!grn) { res.status(404).json({ error: "GRN not found" }); return; }
@@ -2102,7 +2105,7 @@ router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
     // best-effort budget pattern). Errors are logged for ops follow-up.
     let autoDraftedBillId: number | null = null;
     try {
-      const r = await createDraftInvoiceFromGrns([id], { orgId: 1, sourceType: 'auto_grn' });
+      const r = await createDraftInvoiceFromGrns([id], { orgId, sourceType: 'auto_grn' });
       autoDraftedBillId = r?.invoice?.id ?? null;
     } catch (e: any) {
       console.error(`[GRN ${id}] auto-draft bill failed:`, e?.message);
@@ -8790,9 +8793,10 @@ router.post("/inventory/seed-canteen", requireAuth, requireRbac("inventory",null
 });
 
 // ─── QR Template CRUD (Hospital Side) ───
-router.get("/inventory/qr-templates", requireAuth, requireRbac("inventory",null,null,"view"), async (_req, res) => {
+router.get("/inventory/qr-templates", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
-    const orgId = 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const rows = await db.select().from(invQrTemplatesTable)
       .where(eq(invQrTemplatesTable.orgId, orgId))
       .orderBy(desc(invQrTemplatesTable.createdAt));
@@ -8804,7 +8808,8 @@ router.get("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",n
   try {
     const id = paramId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-    const orgId = 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const [row] = await db.select().from(invQrTemplatesTable).where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId))).limit(1);
     if (!row) { res.status(404).json({ error: "Template not found" }); return; }
     res.json(row);
@@ -8837,7 +8842,8 @@ router.post("/inventory/qr-templates", requireAuth, requireRbac("inventory",null
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
 
   try {
-    const orgId = 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     if (body.data.isDefaultForCategory) {
       await db.update(invQrTemplatesTable)
         .set({ isDefaultForCategory: false })
@@ -8852,7 +8858,8 @@ router.post("/inventory/qr-templates", requireAuth, requireRbac("inventory",null
 router.patch("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const orgId = 1;
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
 
   const body = z.object({
     templateName: z.string().optional(),
@@ -8885,7 +8892,8 @@ router.patch("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory"
 router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const orgId = 1;
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
 
   try {
     const [tmpl] = await db.select().from(invQrTemplatesTable).where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId))).limit(1);
@@ -8922,7 +8930,8 @@ router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRbac("i
     const inviteToken = uuidv4();
     const inviteExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    const invitingOrgId = 1;
+    const invitingOrgId = requireUserOrgId(req, res);
+    if (invitingOrgId === null) return;
     const [user] = await db.insert(invVendorPortalUsersTable).values({
       vendorId: body.data.vendorId,
       orgId: invitingOrgId,
@@ -8941,7 +8950,8 @@ router.post("/inventory/vendor-portal-users/invite", requireAuth, requireRbac("i
 
 router.get("/inventory/vendor-portal-users", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
-    const orgId = 1;
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const vendorId = req.query.vendorId ? parseInt(req.query.vendorId as string) : undefined;
     const conds = [eq(invVendorPortalUsersTable.orgId, orgId)];
     if (vendorId) conds.push(eq(invVendorPortalUsersTable.vendorId, vendorId));

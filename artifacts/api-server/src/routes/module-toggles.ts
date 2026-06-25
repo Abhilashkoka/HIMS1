@@ -15,9 +15,9 @@ import {
   resolveAllForOrg,
   emitModuleToggleChange,
 } from "../services/module-toggles";
+import { requireUserOrgId } from "../lib/tenant-scope";
 
 const router: IRouter = Router();
-const ORG_ID = 1;
 
 /**
  * RBAC gate for module-toggle CRUD. Per Task #943, only ORG Admin and
@@ -51,8 +51,10 @@ router.get(
   "/admin/module-toggles",
   requireAuth,
   requireOrgOrSuperAdmin,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureModuleTogglesTable();
       const branches = await db
         .select({ id: authBranchesTable.id, name: authBranchesTable.name })
@@ -60,7 +62,7 @@ router.get(
         .where(eq(authBranchesTable.isActive, true))
         .orderBy(asc(authBranchesTable.name));
       const branchIds = branches.map((b) => b.id);
-      const resolved = await resolveAllForOrg(ORG_ID, branchIds);
+      const resolved = await resolveAllForOrg(orgId, branchIds);
       res.json({
         modules: MODULE_REGISTRY,
         branches,
@@ -110,6 +112,8 @@ router.put(
       return;
     }
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureModuleTogglesTable();
       // Validate branch belongs to org when provided.
       if (branchId != null) {
@@ -130,7 +134,7 @@ router.put(
         .select({ isEnabled: moduleTogglesTable.isEnabled })
         .from(moduleTogglesTable)
         .where(and(
-          eq(moduleTogglesTable.orgId, ORG_ID),
+          eq(moduleTogglesTable.orgId, orgId),
           eq(moduleTogglesTable.moduleKey, moduleKey),
           branchId == null
             ? isNull(moduleTogglesTable.branchId)
@@ -155,7 +159,7 @@ router.put(
             updatedAt: new Date(),
           })
           .where(and(
-            eq(moduleTogglesTable.orgId, ORG_ID),
+            eq(moduleTogglesTable.orgId, orgId),
             eq(moduleTogglesTable.moduleKey, moduleKey),
             branchId == null
               ? isNull(moduleTogglesTable.branchId)
@@ -167,7 +171,7 @@ router.put(
       if (updated.length === 0) {
         try {
           await db.insert(moduleTogglesTable).values({
-            orgId: ORG_ID,
+            orgId,
             branchId,
             moduleKey,
             isEnabled,
@@ -185,7 +189,7 @@ router.put(
       // Best-effort: failures inside listeners must not turn a
       // successful upsert into a 500.
       void emitModuleToggleChange({
-        orgId: ORG_ID,
+        orgId,
         branchId,
         moduleKey,
         isEnabled,
@@ -226,11 +230,13 @@ router.delete(
       return;
     }
     try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
       await ensureModuleTogglesTable();
       const removed = await db
         .delete(moduleTogglesTable)
         .where(and(
-          eq(moduleTogglesTable.orgId, ORG_ID),
+          eq(moduleTogglesTable.orgId, orgId),
           eq(moduleTogglesTable.moduleKey, moduleKey),
           branchId == null
             ? isNull(moduleTogglesTable.branchId)
