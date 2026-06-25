@@ -46,6 +46,54 @@ import {
 
 const router = Router();
 
+/**
+ * Recover the underlying postgres `DatabaseError` from a thrown error.
+ *
+ * Drizzle wraps any failed query in a generic `DrizzleQueryError`
+ * ("Failed query: …") and hangs the real node-postgres `DatabaseError`
+ * off `.cause` — occasionally nested one level deeper. The pg error is
+ * the only place that carries the SQLSTATE `code` (e.g. `22001` value
+ * too long, `23503` FK violation, `23502` NOT NULL), the offending
+ * `constraint`/`table`, and a human-readable `message`/`detail`.
+ *
+ * Walk the cause chain and return the first frame that looks like a pg
+ * error (has a string `code`). Returns `null` when no pg-style cause is
+ * found so callers can degrade gracefully.
+ */
+function unwrapPgError(err: unknown): {
+  code?: string;
+  message?: string;
+  constraint?: string;
+  table?: string;
+  detail?: string;
+} | null {
+  let cur: unknown = err;
+  const seen = new Set<unknown>();
+  while (cur && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    const e = cur as {
+      code?: unknown;
+      message?: unknown;
+      constraint?: unknown;
+      table?: unknown;
+      detail?: unknown;
+      cause?: unknown;
+    };
+    if (typeof e.code === "string" && /^[0-9A-Z]{5}$/.test(e.code)) {
+      return {
+        code: e.code,
+        message: typeof e.message === "string" ? e.message : undefined,
+        constraint:
+          typeof e.constraint === "string" ? e.constraint : undefined,
+        table: typeof e.table === "string" ? e.table : undefined,
+        detail: typeof e.detail === "string" ? e.detail : undefined,
+      };
+    }
+    cur = e.cause;
+  }
+  return null;
+}
+
 // `late` (Task #1092) is a derived attendance flag: the patient *did*
 // attend, but checked in more than `physioGracePeriodMinutes` after the
 // appointment's `start_time`. Counter-wise it behaves like `present` —
@@ -1168,7 +1216,42 @@ router.post(
     } catch (err: any) {
       const status = err?.status ?? 500;
       const code = err?.code ?? "PHYSIO_SESSION_SIGN_FAILED";
-      if (status >= 500) req.log?.error?.({ err }, "physio session sign failed");
+      if (status >= 500) {
+        // Drizzle wraps the real postgres failure in a generic
+        // "Failed query" Error and hangs the original pg DatabaseError
+        // off `.cause` (sometimes nested). Walk the cause chain to
+        // recover the SQLSTATE code, constraint name, and the actual
+        // postgres message so callers + logs see the root cause
+        // instead of the opaque drizzle wrapper.
+        const pg = unwrapPgError(err);
+        req.log?.error?.(
+          {
+            err,
+            pgCode: pg?.code,
+            pgConstraint: pg?.constraint,
+            pgTable: pg?.table,
+            pgDetail: pg?.detail,
+            pgMessage: pg?.message,
+          },
+          "physio session sign failed",
+        );
+        res.status(status).json({
+          code,
+          message: err?.message,
+          ...(pg
+            ? {
+                dbError: {
+                  ...(pg.code ? { code: pg.code } : {}),
+                  ...(pg.message ? { message: pg.message } : {}),
+                  ...(pg.constraint ? { constraint: pg.constraint } : {}),
+                  ...(pg.table ? { table: pg.table } : {}),
+                  ...(pg.detail ? { detail: pg.detail } : {}),
+                },
+              }
+            : {}),
+        });
+        return;
+      }
       res.status(status).json({ code, message: err?.message });
     }
   },
