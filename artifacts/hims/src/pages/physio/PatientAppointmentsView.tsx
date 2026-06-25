@@ -70,6 +70,7 @@ import {
   loadAppointmentQueue,
   loadCachedAppointments,
   type QueuedAppointmentAction,
+  type QueuedAppointmentEntry,
   type RejectedAppointmentAction,
 } from "@/lib/physio-portal-offline";
 import { formatAge } from "./PatientHepPortal";
@@ -221,7 +222,17 @@ export default function PatientAppointmentsView() {
         if (isNetworkFailure(e)) {
           const cached = loadCachedAppointments(token);
           if (cached) {
-            setData(cached.response);
+            // Rehydrate the optimistic confirm/reschedule badges from
+            // the offline queue. The cached GET predates any offline
+            // tap, so on its own it would show the row as un-actioned
+            // — the patient would reopen the page after closing the
+            // tab (or after a hard reload) and see no sign their
+            // reschedule request landed, even though the reason is
+            // safely queued on disk and will replay on reconnect.
+            // Overlaying the queued actions here makes the badge
+            // survive a fresh React mount, matching the live
+            // optimistic update they saw before the reload.
+            setData(overlayQueuedActions(cached.response, loadAppointmentQueue(token)));
             setSource("cache");
             return "cache";
           }
@@ -634,6 +645,38 @@ export default function PatientAppointmentsView() {
       </p>
     </Shell>
   );
+}
+
+/**
+ * Replay the queued offline actions on top of a cached
+ * appointments response so the optimistic confirm / reschedule
+ * badges survive a fresh React mount (closing the tab or a hard
+ * reload while still offline). The cached GET is from *before* the
+ * patient's offline tap, so without this overlay the row would show
+ * as un-actioned on the next mount even though the action is safely
+ * queued on disk. Each entry is replayed in queued-at order through
+ * the same `makeOptimistic*` helpers the live submit path uses, so
+ * the rehydrated state matches exactly what the patient saw before
+ * the reload. Entries whose appointment is no longer in the list are
+ * silently no-ops (the swap finds no matching row), same as `apply`.
+ */
+function overlayQueuedActions(
+  response: PhysioPortalMyAppointmentsResponse,
+  queue: QueuedAppointmentEntry[],
+): PhysioPortalMyAppointmentsResponse {
+  if (queue.length === 0) return response;
+  let result = response;
+  const ordered = queue.slice().sort((a, b) => a.queuedAt - b.queuedAt);
+  for (const entry of ordered) {
+    const optimistic =
+      entry.action.kind === "confirm"
+        ? makeOptimisticConfirm(entry.action.apptId, result)
+        : makeOptimisticReschedule(entry.action.apptId, entry.action.reason, result);
+    const swap = (list: PhysioPortalMyAppointment[]) =>
+      list.map((a) => (a.id === optimistic.id ? { ...a, ...optimistic } : a));
+    result = { ...result, upcoming: swap(result.upcoming), past: swap(result.past) };
+  }
+  return result;
 }
 
 function makeOptimisticConfirm(
