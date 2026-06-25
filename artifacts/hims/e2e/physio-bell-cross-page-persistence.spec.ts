@@ -35,6 +35,7 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { ensurePhysioEnabledForOrg } from "./_helpers/physio-module";
 
 const TAG = `phyb${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -94,32 +95,11 @@ test.beforeAll(async () => {
   fixtures.userId = userRows[0]!.id;
 
   // Physio is a strict-toggle paid addon (`defaultEnabled: false`).
-  // `routes/rbac.ts` hardcodes ORG_ID = 1 when resolving disabled
-  // modules for the caller, so the toggle row that matters is the
-  // one keyed to org 1 — see physio-episode-detail-tab-deep-link
-  // .spec.ts for the same pattern + rationale.
-  await q(
-    `CREATE TABLE IF NOT EXISTS module_toggles (
-       id          SERIAL PRIMARY KEY,
-       org_id      INTEGER NOT NULL,
-       branch_id   INTEGER,
-       module_key  VARCHAR(50) NOT NULL,
-       is_enabled  BOOLEAN NOT NULL DEFAULT TRUE,
-       updated_by  INTEGER,
-       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-     )`,
-  );
-  await q(
-    `CREATE UNIQUE INDEX IF NOT EXISTS module_toggles_org_uq
-       ON module_toggles(org_id, module_key) WHERE branch_id IS NULL`,
-  );
-  await q(
-    `INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled)
-     VALUES (1, NULL, 'physio', TRUE)
-     ON CONFLICT (org_id, module_key) WHERE branch_id IS NULL
-     DO UPDATE SET is_enabled = TRUE`,
-  );
+  // Enable it for the seeded throwaway org so the frontend
+  // `ModuleGate` lets the /physio routes render. The shared helper is
+  // the single source of truth for this bootstrap — see
+  // physio-episode-detail-tab-deep-link.spec.ts for the same pattern.
+  await ensurePhysioEnabledForOrg(fixtures.orgId!);
 });
 
 test.afterAll(async () => {
