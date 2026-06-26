@@ -271,10 +271,19 @@ export async function listPurgerAlertHistory(
     from?: string | Date;
     /** Task #1310 — inclusive upper bound on sent_at (ISO 8601). */
     to?: string | Date;
+    // Task #1320 — CSV export route opts into a higher per-call cap so a
+    // filtered SLA report can include the full retained window (bounded by
+    // DEFAULT_ALERT_HISTORY_MAX_ROWS so the response can't OOM). The
+    // interactive panel keeps the 200-row cap.
+    maxLimit?: number;
   } = {},
 ): Promise<PurgerAlertHistoryPage> {
   await ensureAlertHistoryTable();
-  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+  const cap = Math.max(
+    1,
+    Math.min(DEFAULT_ALERT_HISTORY_MAX_ROWS, Number(opts.maxLimit) || 200),
+  );
+  const limit = Math.min(cap, Math.max(1, Number(opts.limit) || 50));
   const offset = Math.max(0, Number(opts.offset) || 0);
   const conds: ReturnType<typeof sql>[] = [];
   if (

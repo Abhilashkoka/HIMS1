@@ -2075,6 +2075,77 @@ router.get(
   },
 );
 
+// Task #1320 — CSV companion to the purger alert history list above so
+// admins can attach the filtered SLA view to an incident report or paste
+// it into a spreadsheet instead of screenshotting the table. Mirrors the
+// per-delivery `webhook-purger-alert-deliveries.csv` pattern: same admin
+// role gate, same query params as the JSON list (purgerType + from/to),
+// UTF-8 BOM so Excel on Windows opens it cleanly, and an empty result
+// still writes the header row so the download is always a well-formed
+// file. The export caps at DEFAULT_ALERT_HISTORY_MAX_ROWS (5k) — the
+// history table is pruned to that size anyway, so a full export is always
+// the whole retained window.
+router.get(
+  "/admin/webhook-purger-alert-history.csv",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const rawPurger = String(req.query.purgerType ?? "").trim();
+      const purgerType =
+        rawPurger === "delivery_body" ||
+        rawPurger === "shared_view_events" ||
+        rawPurger === "filter_rescue"
+          ? rawPurger
+          : undefined;
+      const fromRaw = req.query.from;
+      const toRaw = req.query.to;
+      const from =
+        typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
+      const to =
+        typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
+      const page = await listPurgerAlertHistory({
+        limit: 5_000,
+        maxLimit: 5_000,
+        ...(purgerType ? { purgerType } : {}),
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      });
+      const csvEscape = (val: unknown): string => {
+        const s = val == null ? "" : String(val);
+        if (
+          s.includes(",") ||
+          s.includes('"') ||
+          s.includes("\n") ||
+          s.includes("\r")
+        ) {
+          return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+      };
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="webhook-purger-alert-history-${stamp}.csv"`,
+      );
+      const headers = ["sent_at", "purger", "kind", "message", "recipients"];
+      res.write("\uFEFF" + headers.join(",") + "\n");
+      for (const row of page.rows) {
+        res.write(
+          [
+            row.sentAt,
+            row.purgerType,
+            row.kind,
+            csvEscape(row.message),
+            String(row.recipientsCount),
+          ].join(",") + "\n",
+        );
+      }
+      res.end();
+    } catch (err) { dbError(res, err); }
+  },
+);
+
 // Task #1332 — paginated per-delivery audit log so admins can prove
 // "we sent this exact signature for this delivery on this date" when
 // a downstream team disputes an alert. Backed by

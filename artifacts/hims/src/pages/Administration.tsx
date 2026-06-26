@@ -3039,6 +3039,7 @@ function PurgerAlertHistoryTable() {
   // Task #1310 — admins narrow this audit list by purger and date range
   // (or quick presets) so SLA reporting on a single purger over a single
   // window doesn't require eyeballing 50 rows of mixed history.
+  const { toast } = useToast();
   const [purgerFilter, setPurgerFilter] = useState<string>("all");
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
@@ -3197,6 +3198,58 @@ function PurgerAlertHistoryTable() {
             Clear
           </Button>
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 ml-auto"
+          onClick={async () => {
+            // Task #1320 — one-click SLA export. Honors the active purger
+            // and date-window filters so the spreadsheet matches what's on
+            // screen, and pulls the full retained window (not just the
+            // 50-row preview page) so incident reports are complete.
+            try {
+              const params = new URLSearchParams();
+              if (purgerFilter !== "all")
+                params.set("purgerType", purgerFilter);
+              if (fromIso) params.set("from", fromIso);
+              if (toIso) params.set("to", toIso);
+              const qs = params.toString();
+              const r = await authFetch(
+                `${API}/admin/webhook-purger-alert-history.csv${
+                  qs ? "?" + qs : ""
+                }`,
+              );
+              if (!r.ok) {
+                const body = await r.json().catch(() => ({}));
+                throw new Error(
+                  body?.error || `Download failed (HTTP ${r.status}).`,
+                );
+              }
+              const blob = await r.blob();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              const stamp = new Date().toISOString().slice(0, 10);
+              a.download = `webhook-purger-alert-history-${stamp}.csv`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+            } catch (e) {
+              toast({
+                title: "Download failed",
+                description:
+                  e instanceof Error ? e.message : "Could not export CSV.",
+                variant: "destructive",
+              });
+            }
+          }}
+          data-testid="button-purger-alert-history-csv"
+        >
+          <Download className="h-3 w-3 mr-1.5" />
+          Download CSV
+        </Button>
       </div>
       {isLoading ? (
         <div className="px-3 py-3 text-sm text-muted-foreground">Loading…</div>
