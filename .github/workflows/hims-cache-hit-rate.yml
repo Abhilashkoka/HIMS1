@@ -1,0 +1,63 @@
+name: HIMS – dist cache hit-rate
+
+# Surfaces slow drift in the HIMS dist build cache. The per-PR check in
+# `hims-tests.yml` (detect-stale-cache-key.sh) catches one-off suspicious
+# misses, but it can't reveal a gradual decline from ~90% to ~30% over weeks.
+# This nightly job samples the `::notice title=HIMS dist cache::HIT|MISS` lines
+# from recent main-branch runs of "HIMS – test suites" and reports the rolling
+# hit-rate (last 7 / 30 days) into the job summary, appends a snapshot to a
+# committed JSON ledger so the trend accumulates, and warns when the short
+# window drops below the threshold.
+
+on:
+  schedule:
+    # 06:17 UTC nightly. Off-the-hour minute to avoid the cron stampede that
+    # makes on-the-hour scheduled jobs queue and start late on GitHub.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      warn_below:
+        description: "Warn if the short-window hit-rate falls below this percent"
+        required: false
+        default: "50"
+
+# Read run logs via the API; write the committed history ledger back to the repo.
+permissions:
+  contents: write
+  actions: read
+
+# Never let two reports race on the committed ledger.
+concurrency:
+  group: hims-cache-hit-rate
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report rolling hit-rate
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute & report HIMS dist cache hit-rate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WARN_BELOW: ${{ github.event.inputs.warn_below || '50' }}
+        run: bash .github/actions/hims-build/report-cache-hit-rate.sh
+
+      # Persist the appended snapshot so the trend accumulates across nights.
+      # Best-effort: a protected `main` may reject the push, in which case the
+      # job summary above is still the guaranteed-visible output.
+      - name: Commit updated hit-rate ledger
+        run: |
+          set -euo pipefail
+          file=".github/hims-cache-hit-rate-history.json"
+          if git diff --quiet -- "$file"; then
+            echo "No change to ${file} — nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$file"
+          git commit -m "chore(ci): record HIMS dist cache hit-rate snapshot [skip ci]"
+          git push || echo "::notice::Could not push ledger update (branch protection?) — job summary still has the report."
