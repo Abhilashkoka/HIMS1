@@ -44,6 +44,7 @@ const { api } = vi.hoisted(() => ({
     createDischarge: vi.fn(),
     updateDischarge: vi.fn(),
     sendDischargeLetter: vi.fn(),
+    listDischargeLetterSends: vi.fn(),
     ai: vi.fn(),
   },
 }));
@@ -106,6 +107,7 @@ beforeEach(() => {
   api.getDischarge.mockResolvedValue({ discharge: null });
   api.listSessions.mockResolvedValue({ sessions: [] });
   api.listOutcomes.mockResolvedValue({ outcomes: [] });
+  api.listDischargeLetterSends.mockResolvedValue({ sends: [] });
 });
 
 afterEach(() => {
@@ -505,5 +507,91 @@ describe("Task #1069: <PhysioDischarge /> — AI summary button", () => {
       expect(screen.getByTestId("textarea-physio-discharge-outcome"))
         .toHaveValue("AI-drafted discharge narrative.");
     });
+  });
+});
+
+describe("Task #1895: <PhysioDischarge /> — email history strip", () => {
+  it("renders an 'Emailed to …' line per send from listDischargeLetterSends", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        {
+          id: 901,
+          orgId: 1,
+          branchId: null,
+          dischargeId: BASE_DISCHARGE.id,
+          episodeId: EPISODE_ID,
+          sentBy: 7,
+          sentByName: "Dr. Sender",
+          recipients: [
+            { role: "patient", name: "Pat Test", email: "pat@test.local" },
+            { role: "referring_doctor", name: "Dr. Refer Ringer", email: "ref@test.local" },
+          ],
+          recipientEmails: ["pat@test.local", "ref@test.local"],
+          success: true,
+          errorMessage: null,
+          attachmentFilename: "discharge-letter-pat.pdf",
+          sentAt: "2026-05-05T09:00:00.000Z",
+          createdAt: "2026-05-05T09:00:00.000Z",
+        },
+      ],
+    });
+
+    render(<PhysioDischarge />);
+
+    const strip = await screen.findByTestId("physio-discharge-send-history");
+    expect(strip).toBeInTheDocument();
+
+    const line = await screen.findByTestId("physio-discharge-send-901");
+    // The strip composes "Emailed to <recipient> on <date>" per
+    // recipient role, plus who sent it.
+    expect(line).toHaveTextContent(/Emailed/);
+    expect(line).toHaveTextContent(/patient \(Pat Test\)/);
+    expect(line).toHaveTextContent(/Dr\. Refer Ringer/);
+    expect(line).toHaveTextContent(/5 May 2026/);
+    expect(line).toHaveTextContent(/by Dr\. Sender/);
+  });
+
+  it("renders a failed send as a 'Failed to email …' line with the error", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        {
+          id: 902,
+          orgId: 1,
+          branchId: null,
+          dischargeId: BASE_DISCHARGE.id,
+          episodeId: EPISODE_ID,
+          sentBy: 7,
+          sentByName: "Dr. Sender",
+          recipients: [
+            { role: "patient", name: "Pat Test", email: "pat@test.local" },
+          ],
+          recipientEmails: ["pat@test.local"],
+          success: false,
+          errorMessage: "SMTP connection refused",
+          attachmentFilename: null,
+          sentAt: "2026-05-06T09:00:00.000Z",
+          createdAt: "2026-05-06T09:00:00.000Z",
+        },
+      ],
+    });
+
+    render(<PhysioDischarge />);
+
+    const line = await screen.findByTestId("physio-discharge-send-902");
+    expect(line).toHaveTextContent(/Failed to email/);
+    expect(line).toHaveTextContent(/SMTP connection refused/);
+  });
+
+  it("renders nothing when there is no send history", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+    api.listDischargeLetterSends.mockResolvedValue({ sends: [] });
+
+    render(<PhysioDischarge />);
+
+    // Wait for the page to settle, then assert the strip is absent.
+    await screen.findByTestId("textarea-physio-discharge-outcome");
+    expect(screen.queryByTestId("physio-discharge-send-history")).toBeNull();
   });
 });
