@@ -20,7 +20,7 @@
  * fan-out always records the attempt — so the channel/recipient_type
  * columns we assert on are present regardless of delivery outcome.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -42,6 +42,8 @@ async function cleanupLog(): Promise<void> {
   await db.execute(sql`DELETE FROM physio_notifications_log WHERE org_id = ${ORG_ID}`);
 }
 
+let disablePhysio: () => Promise<void> = async () => {};
+
 beforeAll(async () => {
 
   await db.execute(sql`
@@ -49,11 +51,7 @@ beforeAll(async () => {
     VALUES (${ORG_ID}, ${"Physio Fanout Org " + TAG}, ${"PHYFAN-" + ORG_ID}, true)
     ON CONFLICT (id) DO NOTHING
   `);
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
   // Patient + doctor so address resolution has something to chew on for
   // the deliverable channels (not strictly required — the fan-out writes
   // the row either way — but it keeps the rows out of the `failed` path
@@ -90,7 +88,7 @@ afterAll(async () => {
   await db.execute(sql`DELETE FROM physio_care_episodes WHERE org_id = ${ORG_ID}`).catch(() => {});
   await db.execute(sql`DELETE FROM doctors WHERE id = ${DOCTOR_ID}`).catch(() => {});
   await db.execute(sql`DELETE FROM patients WHERE id = ${PATIENT_ID}`).catch(() => {});
-  await db.execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID}`).catch(() => {});
+  await disablePhysio();
   await db.execute(sql`DELETE FROM auth_organizations WHERE id = ${ORG_ID}`).catch(() => {});
 });
 

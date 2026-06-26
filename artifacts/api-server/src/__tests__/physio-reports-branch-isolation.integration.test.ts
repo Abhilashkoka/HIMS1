@@ -23,7 +23,7 @@
  * already mocks `hasPermission` to always allow, so we don't need to
  * seed the physio_reports permission to drive the route.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
@@ -48,6 +48,7 @@ const USER_ORG_ADMIN = 1_137_602;
 
 let app: any;
 let request: any;
+let disablePhysio: () => Promise<void> = async () => {};
 let branchAToken = "";
 let orgAdminToken = "";
 let branchASessionId = 0;
@@ -157,11 +158,7 @@ beforeAll(async () => {
   // opt-in addon), so without this row every request below would
   // short-circuit before hitting the report SQL we actually want to
   // assert on.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, true)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = true;
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 
   await insertBranch(BRANCH_A, `PHY-BR-A-${TAG}`, `Physio Branch A ${TAG}`);
   await insertBranch(BRANCH_B, `PHY-BR-B-${TAG}`, `Physio Branch B ${TAG}`);
@@ -310,6 +307,7 @@ afterAll(async () => {
   await db
     .execute(sql`DELETE FROM module_toggles WHERE org_id = ${ORG_ID} AND module_key = 'physio';`)
     .catch(() => {});
+  await disablePhysio();
 });
 
 describe("Task #1137 — /physio/reports/* branch isolation", () => {

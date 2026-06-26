@@ -8,7 +8,7 @@
  * legible `error_message`). Also confirms the admin viewer route
  * surfaces the rows + per-channel summary.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import request from "supertest";
 import jwt from "jsonwebtoken";
@@ -55,6 +55,7 @@ const DOCTOR_ID = 1_080_020;
 const TAG = `1080_${process.pid}`;
 
 let app: import("express").Express;
+let disablePhysio: () => Promise<void> = async () => {};
 let authUserId = 0;
 let authSessionId = 0;
 
@@ -102,11 +103,7 @@ beforeAll(async () => {
     VALUES (${ORG}, 'Physio Test Org 1080', ${'PHY1080-' + ORG}, true)
     ON CONFLICT (id) DO NOTHING
   `);
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG);
 
   // Seed an auth user + active session so requireAuth's session
   // lookup succeeds.
@@ -137,6 +134,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await cleanup();
+  await disablePhysio();
   resetSmsProvider();
   resetWhatsAppProvider();
   if (authSessionId) {

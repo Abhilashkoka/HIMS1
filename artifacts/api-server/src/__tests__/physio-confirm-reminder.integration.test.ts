@@ -13,7 +13,7 @@
  * The job is invoked directly through the `__scheduler` test export so
  * the assertions don't depend on the wall-clock tick.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -88,6 +88,8 @@ async function seedUpcomingAppt(
   return row!.id;
 }
 
+let disablePhysio: () => Promise<void> = async () => {};
+
 beforeAll(async () => {
 
   // PUBLIC_BASE_URL so the confirm + portal links resolve to a real
@@ -100,11 +102,7 @@ beforeAll(async () => {
     VALUES (${ORG_ID}, ${"Physio Confirm Org " + TAG}, ${"PHYCFM-" + ORG_ID}, true)
     ON CONFLICT (id) DO NOTHING
   `);
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 
   await db.execute(sql`
     INSERT INTO doctors (id, first_name, last_name, specialization, department_id,
@@ -161,7 +159,7 @@ afterAll(async () => {
   await db.execute(sql`DELETE FROM physio_care_episodes WHERE org_id = ${ORG_ID}`).catch(() => {});
   await db.execute(sql`DELETE FROM doctors WHERE id = ${PHYSIO_DOC}`).catch(() => {});
   await db.execute(sql`DELETE FROM patients WHERE id IN (${PATIENT_CONSENT}, ${PATIENT_NOCONSENT}, ${PATIENT_NOPHONE})`).catch(() => {});
-  await db.execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID}`).catch(() => {});
+  await disablePhysio();
   await db.execute(sql`DELETE FROM auth_organizations WHERE id = ${ORG_ID}`).catch(() => {});
   if (prevPublicBase === undefined) delete process.env["PUBLIC_BASE_URL"];
   else process.env["PUBLIC_BASE_URL"] = prevPublicBase;

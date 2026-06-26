@@ -21,7 +21,7 @@
  * `physio-notifications-dispatcher.integration.test.ts`. This test
  * only asserts the audit row + payload shape, which is what J4 owns.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -56,6 +56,8 @@ async function cleanup(): Promise<void> {
   await db.execute(sql`DELETE FROM physio_care_episodes WHERE org_id = ${ORG_ID}`);
 }
 
+let disablePhysio: () => Promise<void> = async () => {};
+
 beforeAll(async () => {
 
   await db.execute(sql`
@@ -68,11 +70,7 @@ beforeAll(async () => {
   // org job directly so we still seed it for symmetry with prod.
   // Per Task #1148 we key on `org_id` (the multi-tenant discriminator
   // from migration 0005); the surrogate `id` PK is not referenced.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 
   // Doctor row backs the assigned physio. The dispatcher resolves
   // recipient email from `doctors.email`, but this test only asserts
@@ -148,9 +146,7 @@ afterAll(async () => {
   await db
     .execute(sql`DELETE FROM patients WHERE id IN (${PATIENT_WITH_PHYSIO}, ${PATIENT_WITHOUT_PHYSIO})`)
     .catch(() => {});
-  await db
-    .execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID}`)
-    .catch(() => {});
+  await disablePhysio();
   await db
     .execute(sql`DELETE FROM auth_organizations WHERE id = ${ORG_ID}`)
     .catch(() => {});

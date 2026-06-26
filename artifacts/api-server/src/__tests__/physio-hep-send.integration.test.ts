@@ -15,7 +15,7 @@
  *      call it again — second call still succeeds, appends a fresh
  *      audit row, and keeps `sent_to_patient` true.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
@@ -39,6 +39,7 @@ const DEPT_ID = 1_077_501;
 
 let app: any;
 let request: any;
+let disablePhysio: () => Promise<void> = async () => {};
 let token = "";
 let userId = 0;
 let sessionId = 0;
@@ -67,16 +68,9 @@ async function seedFixtures(): Promise<void> {
   `);
   // The /physio/* routers sit behind `physioFeatureGuard`, which 403s
   // with PHYSIO_MODULE_DISABLED unless the org has the addon turned on.
-  // Upsert by org_id (the per-tenant key normalised in Task #1148) so the
-  // gate lets the send route through. The JWT carries a null branchId, so
-  // an empty physio_enabled_branches list passes the branch sub-check.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled, physio_enabled_branches)
-    VALUES (${ORG_ID}, true, '[]'::jsonb)
-    ON CONFLICT (org_id) DO UPDATE
-      SET physio_module_enabled  = EXCLUDED.physio_module_enabled,
-          physio_enabled_branches = EXCLUDED.physio_enabled_branches
-  `);
+  // The JWT carries a null branchId, so the empty physio_enabled_branches
+  // allow-list the helper writes passes the branch sub-check.
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 }
 
 async function setPatientConsents(opts: { whatsapp: boolean; sms: boolean }): Promise<void> {
@@ -189,6 +183,7 @@ afterAll(async () => {
   resetWhatsAppProvider();
   resetSmsProvider();
   await clearOrgState();
+  await disablePhysio();
   await db.execute(sql`DELETE FROM patients WHERE id = ${PATIENT_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM doctors WHERE id = ${DOCTOR_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM departments WHERE id = ${DEPT_ID};`).catch(() => {});

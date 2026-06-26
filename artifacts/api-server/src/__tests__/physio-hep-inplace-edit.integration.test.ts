@@ -14,7 +14,7 @@
  *      HEP_ALREADY_SENT and leaves the rows untouched.
  *   4. Editing a superseded version is rejected with 409 HEP_LOCKED.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
@@ -32,6 +32,7 @@ const DEPT_ID = 1_078_501;
 
 let app: any;
 let request: any;
+let disablePhysio: () => Promise<void> = async () => {};
 let token = "";
 let userId = 0;
 let sessionId = 0;
@@ -69,11 +70,7 @@ async function seedFixtures(): Promise<void> {
   `);
   // The PUT /hep/:id route is gated by physioFeatureGuard, which reads
   // `physio_module_enabled` from org_settings (not module_toggles).
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, true)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = true;
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 }
 
 async function createEpisode(): Promise<number> {
@@ -190,6 +187,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await clearOrgState();
+  await disablePhysio();
   await db.execute(sql`DELETE FROM patients WHERE id = ${PATIENT_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM doctors WHERE id = ${DOCTOR_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM departments WHERE id = ${DEPT_ID};`).catch(() => {});

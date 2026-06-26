@@ -19,7 +19,7 @@
  * Fixtures are namespaced into the 1_176_xxx ID range. RBAC is forced
  * to allow-all by `./setup`, so the seeded role doesn't gate anything.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
@@ -37,6 +37,7 @@ const USER_ID = 1_176_601;
 
 let app: any;
 let request: any;
+let disablePhysio: () => Promise<void> = async () => {};
 let token = "";
 let sessionId = 0;
 
@@ -94,11 +95,7 @@ beforeAll(async () => {
     ON CONFLICT (id) DO NOTHING
   `);
   // The API-side feature guard reads org_settings.physio_module_enabled.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Dept ${TAG}`})
@@ -164,7 +161,7 @@ afterAll(async () => {
   await db.execute(sql`DELETE FROM doctors WHERE id = ${PHYSIO_DOC_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM patients WHERE id = ${PATIENT_ID};`).catch(() => {});
   await db.execute(sql`DELETE FROM departments WHERE id = ${DEPT_ID};`).catch(() => {});
-  await db.execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID};`).catch(() => {});
+  await disablePhysio();
   await db.execute(sql`DELETE FROM auth_organizations WHERE id = ${ORG_ID};`).catch(() => {});
 });
 

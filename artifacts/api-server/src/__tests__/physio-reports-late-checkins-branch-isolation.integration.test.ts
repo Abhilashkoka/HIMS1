@@ -29,7 +29,7 @@
  *     distinct trend days, and aggregate late counts/minutes equal
  *     to the sum of A and B.
  */
-import "./setup";
+import { enablePhysioForOrg } from "./setup";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import jwt from "jsonwebtoken";
 import { db } from "@workspace/db";
@@ -53,6 +53,7 @@ const USER_ORG_ADMIN = 1_194_602;
 
 let app: any;
 let request: any;
+let disablePhysio: () => Promise<void> = async () => {};
 let branchAToken = "";
 let orgAdminToken = "";
 let branchASessionId = 0;
@@ -117,11 +118,7 @@ beforeAll(async () => {
   // The physio routes are mounted behind `physioFeatureGuard`, which
   // 403s when `org_settings.physio_module_enabled` is false. Flip it
   // on for our test org so the gate falls through to the route.
-  await db.execute(sql`
-    INSERT INTO org_settings (org_id, physio_module_enabled)
-    VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
-  `);
+  disablePhysio = await enablePhysioForOrg(ORG_ID);
 
   await insertBranch(BRANCH_A, `PHY-LC-A-${TAG}`, `Physio Late Branch A ${TAG}`);
   await insertBranch(BRANCH_B, `PHY-LC-B-${TAG}`, `Physio Late Branch B ${TAG}`);
@@ -185,9 +182,7 @@ afterAll(async () => {
   await db
     .execute(sql`DELETE FROM physio_appointments WHERE org_id = ${ORG_ID};`)
     .catch(() => {});
-  await db
-    .execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID};`)
-    .catch(() => {});
+  await disablePhysio();
   await db
     .execute(sql`DELETE FROM auth_sessions WHERE id IN (${branchASessionId}, ${orgAdminSessionId});`)
     .catch(() => {});
