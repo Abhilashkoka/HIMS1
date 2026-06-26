@@ -58,6 +58,10 @@ args = "typecheck-api-server"
 task = "workflow.run"
 args = "ddl-guard"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "test-db"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -157,6 +161,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "pnpm --filter @workspace/scripts run check-runtime-ddl"
+
+[workflows.workflow.metadata]
+isValidation = true
+
+[[workflows.workflow]]
+name = "test-db"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm --filter @workspace/db run test"
 
 [workflows.workflow.metadata]
 isValidation = true

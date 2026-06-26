@@ -14,7 +14,8 @@
     "rewrite-migrations": "tsx ./src/rewrite-migrations.ts",
     "migrate": "tsx ./src/migrate.ts",
     "baseline": "tsx ./src/migrate-baseline.ts",
-    "studio": "drizzle-kit studio --config ./drizzle.config.ts"
+    "studio": "drizzle-kit studio --config ./drizzle.config.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "drizzle-orm": "catalog:",
@@ -26,6 +27,7 @@
     "@types/node": "catalog:",
     "@types/pg": "^8.18.0",
     "drizzle-kit": "^0.31.9",
-    "tsx": "^4.21.0"
+    "tsx": "^4.21.0",
+    "vitest": "^3.2.4"
   }
 }
