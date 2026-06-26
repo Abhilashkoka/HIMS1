@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   RefreshCw,
   ChevronRight,
+  Download,
 } from "lucide-react";
 import {
   Area,
@@ -267,6 +268,27 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(outcomes.data?.period ?? pickerPeriod)}
         loadable={outcomes}
         testid="section-outcomes"
+        onDownload={
+          outcomes.data && outcomes.data.byScore.length > 0
+            ? () => {
+                const period = outcomes.data!.period ?? pickerPeriod;
+                downloadCsv(
+                  csvFileName("physio-outcomes", period),
+                  buildCsv(
+                    formatPeriodLabel(period),
+                    ["Score", "Samples", "Avg", "Avg change vs baseline", "MCID achievement %"],
+                    outcomes.data!.byScore.map((r) => [
+                      r.scoreName,
+                      r.samples,
+                      r.avgScore,
+                      r.avgChange,
+                      r.mcidAchievementRate,
+                    ]),
+                  ),
+                );
+              }
+            : undefined
+        }
       >
         {outcomes.data && outcomes.data.byScore.length > 0 ? (
           <div className="space-y-4">
@@ -351,6 +373,32 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(attendance.data?.period ?? pickerPeriod)}
         loadable={attendance}
         testid="section-attendance"
+        onDownload={
+          attendance.data && attendance.data.byDay.length > 0
+            ? () => {
+                const period = attendance.data!.period ?? pickerPeriod;
+                downloadCsv(
+                  csvFileName("physio-attendance", period),
+                  buildCsv(
+                    formatPeriodLabel(period),
+                    ["Date", "Attended", "Cancelled", "Late cancels", "No-shows", "Total", "Attendance %"],
+                    attendance.data!.byDay.map((d) => {
+                      const total = d.attended + d.noShows + d.cancelled + d.lateCancels;
+                      return [
+                        d.date,
+                        d.attended,
+                        d.cancelled,
+                        d.lateCancels,
+                        d.noShows,
+                        total,
+                        total === 0 ? 0 : Math.round((d.attended / total) * 100),
+                      ];
+                    }),
+                  ),
+                );
+              }
+            : undefined
+        }
       >
         {attendance.data && attendance.data.byDay.length > 0 ? (
           <div className="space-y-4">
@@ -469,6 +517,26 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(hep.data?.period ?? pickerPeriod)}
         loadable={hep}
         testid="section-hep"
+        onDownload={
+          hep.data && hep.data.distribution.length > 0
+            ? () => {
+                const period = hep.data!.period ?? pickerPeriod;
+                const total = hep.data!.distribution.reduce((sum, d) => sum + d.sessions, 0);
+                downloadCsv(
+                  csvFileName("physio-hep", period),
+                  buildCsv(
+                    formatPeriodLabel(period),
+                    ["Compliance", "Sessions", "Share %"],
+                    hep.data!.distribution.map((d) => [
+                      d.compliance.replace(/_/g, " "),
+                      d.sessions,
+                      total === 0 ? 0 : Math.round((d.sessions / total) * 100),
+                    ]),
+                  ),
+                );
+              }
+            : undefined
+        }
       >
         {hep.data ? (
           <div className="space-y-4">
@@ -589,6 +657,25 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(ipd.data?.period ?? pickerPeriod)}
         loadable={ipd}
         testid="section-ipd-rehab"
+        onDownload={
+          ipd.data && ipd.data.byType.length > 0
+            ? () => {
+                const period = ipd.data!.period ?? pickerPeriod;
+                downloadCsv(
+                  csvFileName("physio-ipd-rehab", period),
+                  buildCsv(
+                    formatPeriodLabel(period),
+                    ["Episode type", "Episodes", "Avg sessions"],
+                    ipd.data!.byType.map((r) => [
+                      r.episodeType.replace(/_/g, " "),
+                      r.episodes,
+                      r.avgSessions,
+                    ]),
+                  ),
+                );
+              }
+            : undefined
+        }
       >
         {ipd.data && ipd.data.byType.length > 0 ? (
           <div className="space-y-4">
@@ -662,6 +749,28 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(perf.data?.period ?? pickerPeriod)}
         loadable={perf}
         testid="section-physio-performance"
+        onDownload={
+          perf.data && perf.data.byPhysio.length > 0
+            ? () => {
+                const period = perf.data!.period ?? pickerPeriod;
+                downloadCsv(
+                  csvFileName("physio-performance", period),
+                  buildCsv(
+                    formatPeriodLabel(period),
+                    ["Physio ID", "Sessions", "Attended", "Episodes", "Attendance %", "Avg pain"],
+                    perf.data!.byPhysio.map((r) => [
+                      r.physioId,
+                      r.sessionsTotal,
+                      r.sessionsAttended,
+                      r.episodes,
+                      r.attendanceRate,
+                      r.avgPain,
+                    ]),
+                  ),
+                );
+              }
+            : undefined
+        }
       >
         {perf.data && perf.data.byPhysio.length > 0 ? (
           <div className="space-y-4">
@@ -941,15 +1050,28 @@ function Kpi({ label, value, suffix, testid }: { label: string; value: number | 
 }
 
 function Section<T>({
-  title, subtitle, loadable, children, testid,
-}: { title: string; subtitle?: string; loadable: Loadable<T>; children: React.ReactNode; testid: string }) {
+  title, subtitle, loadable, children, testid, onDownload,
+}: { title: string; subtitle?: string; loadable: Loadable<T>; children: React.ReactNode; testid: string; onDownload?: () => void }) {
   return (
     <div className="rounded-md border bg-card mb-6" data-testid={testid}>
       <div className="px-4 py-3 border-b flex items-center justify-between gap-3">
         <div className="text-sm font-medium">{title}</div>
-        {subtitle ? (
-          <div className="text-xs text-muted-foreground" data-testid={`${testid}-period`}>{subtitle}</div>
-        ) : null}
+        <div className="flex items-center gap-3">
+          {subtitle ? (
+            <div className="text-xs text-muted-foreground" data-testid={`${testid}-period`}>{subtitle}</div>
+          ) : null}
+          {onDownload ? (
+            <button
+              type="button"
+              onClick={onDownload}
+              className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-1 text-xs hover:bg-accent"
+              data-testid={`${testid}-download`}
+              title="Download this section as CSV"
+            >
+              <Download className="h-3 w-3" /> CSV
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="p-4">
         {loadable.loading ? (
@@ -1000,6 +1122,54 @@ function formatPeriodLabel(period: { from: string; to: string } | undefined | nu
 
 function Empty({ text }: { text: string }) {
   return <div className="text-sm text-muted-foreground">{text}</div>;
+}
+
+// ── Task #1268 — CSV export helpers ─────────────────────────────
+// Each report section can dump its underlying table to a self-describing
+// CSV: the active from/to are baked into the filename and a leading
+// "Period" row repeats the same human-readable label shown in the
+// section header (formatPeriodLabel), so the saved copy stands on its
+// own once it leaves the app.
+type CsvCell = string | number | null | undefined;
+
+function csvEscape(value: CsvCell): string {
+  const s = value === null || value === undefined ? "" : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function buildCsv(
+  periodLabel: string,
+  headers: string[],
+  rows: CsvCell[][],
+): string {
+  const lines: string[] = [];
+  lines.push(`Period,${csvEscape(periodLabel)}`);
+  lines.push("");
+  lines.push(headers.map(csvEscape).join(","));
+  for (const row of rows) lines.push(row.map(csvEscape).join(","));
+  return lines.join("\r\n");
+}
+
+function csvFileName(
+  slug: string,
+  period: { from: string; to: string },
+): string {
+  return `${slug}_${period.from.slice(0, 10)}_${period.to.slice(0, 10)}.csv`;
+}
+
+function downloadCsv(filename: string, content: string): void {
+  // Prepend a UTF-8 BOM so Excel opens the file with the right encoding.
+  const blob = new Blob([`\uFEFF${content}`], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 /**
