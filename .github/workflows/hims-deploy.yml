@@ -31,6 +31,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Need history so the stale-cache-key check below can diff the
+          # pushed commit range and decide whether a cache miss was
+          # "expected" (a keyed input changed) or suspicious.
+          fetch-depth: 0
 
       # Same composite action the e2e/typecheck/vitest jobs use, so the
       # deploy job shares their node_modules cache (keyed on the lockfile)
@@ -52,6 +57,44 @@ jobs:
           then echo "Reused cached HIMS bundle from the e2e job."
           else echo "Built a fresh HIMS bundle and populated the shared cache."
           fi
+
+      # A cache miss on a deploy run that didn't touch any keyed input is the
+      # most painful place for a stale bundle to slip through, so we run the
+      # exact same stale-cache-key detection the e2e job uses (shared script).
+      # We persist a per-branch "consecutive suspicious miss" counter via
+      # actions/cache and only warn once two deploy runs in a row miss without
+      # any keyed input changing — single misses are expected (cache eviction).
+      - name: Restore HIMS dist consecutive-miss streak
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: .hims-cache-miss-streak
+          key: hims-cache-miss-streak-deploy-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            hims-cache-miss-streak-deploy-${{ github.ref_name }}-
+
+      - name: Detect suspicious HIMS dist cache miss
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.hims-build.outputs.cache-hit }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.after }}
+          KEYED_PATHS: ${{ steps.hims-build.outputs.cache-key-paths }}
+          STREAK_FILE: .hims-cache-miss-streak
+          CONTEXT_LABEL: the ${{ github.ref_name }} branch
+        run: bash .github/actions/hims-build/detect-stale-cache-key.sh
+
+      # Always persist whatever streak value we ended up with so the next
+      # deploy run on this branch can see it. Each run uses a unique key
+      # (run_id) so this never collides; the prefix-based restore-keys above
+      # is what stitches consecutive runs together.
+      - name: Save HIMS dist consecutive-miss streak
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .hims-cache-miss-streak
+          key: hims-cache-miss-streak-deploy-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Upload HIMS bundle
         uses: actions/upload-artifact@v4

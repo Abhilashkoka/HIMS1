@@ -171,65 +171,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           KEYED_PATHS: ${{ steps.hims-build.outputs.cache-key-paths }}
-        run: |
-          set -euo pipefail
-
-          prev_streak=0
-          if [ -f .hims-cache-miss-streak ]; then
-            prev_streak=$(tr -d '[:space:]' < .hims-cache-miss-streak || echo 0)
-            [ -z "$prev_streak" ] && prev_streak=0
-          fi
-          echo "Previous consecutive-suspicious-miss streak for this PR: ${prev_streak}"
-
-          # On a hit, reset the streak and stop.
-          if [ "$CACHE_HIT" = "true" ]; then
-            echo "Cache HIT — resetting streak."
-            echo 0 > .hims-cache-miss-streak
-            exit 0
-          fi
-
-          # On a miss, check whether any keyed input actually changed.
-          git fetch --no-tags --quiet origin "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || true
-          changed_files=$(git diff --name-only "$BASE_SHA"..."$HEAD_SHA" || true)
-
-          echo "Files changed in this PR:"
-          echo "$changed_files" | sed 's/^/  /'
-          echo "Cache-key path patterns:"
-          echo "$KEYED_PATHS" | sed 's/^/  /'
-
-          # Pure-bash glob matcher (extglob + `==`) so we don't need a
-          # third-party tool.
-          shopt -s extglob globstar nullglob
-          touched_keyed_input=false
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            while IFS= read -r pattern; do
-              [ -z "$pattern" ] && continue
-              # shellcheck disable=SC2053
-              if [[ "$file" == $pattern ]]; then
-                touched_keyed_input=true
-                echo "  ✓ $file matches keyed pattern $pattern"
-                break
-              fi
-            done <<< "$KEYED_PATHS"
-            $touched_keyed_input && break
-          done <<< "$changed_files"
-
-          if [ "$touched_keyed_input" = "true" ]; then
-            echo "Cache miss is expected — at least one keyed input changed. Resetting streak."
-            echo 0 > .hims-cache-miss-streak
-            exit 0
-          fi
-
-          new_streak=$((prev_streak + 1))
-          echo "$new_streak" > .hims-cache-miss-streak
-
-          if [ "$new_streak" -ge 2 ]; then
-            msg="HIMS dist cache MISSED on ${new_streak} consecutive runs of this PR without any keyed input changing. The cache key in .github/actions/hims-build/action.yml is likely stale — either a new build input isn't covered by the keyed globs (so the cache will keep silently rebuilding) or the globs are too broad (so it invalidates on irrelevant changes). Please review and update the keyed glob list."
-            echo "::warning title=HIMS dist cache may be stale::${msg}"
-          else
-            echo "::notice title=HIMS dist cache::First suspicious miss for this PR — not warning yet, but will warn if the next run on this PR also misses without touching keyed inputs."
-          fi
+          STREAK_FILE: .hims-cache-miss-streak
+          CONTEXT_LABEL: this PR
+        run: bash .github/actions/hims-build/detect-stale-cache-key.sh
 
       # Always persist whatever streak value we ended up with so the
       # next run on this PR can see it. Each run uses a unique key
