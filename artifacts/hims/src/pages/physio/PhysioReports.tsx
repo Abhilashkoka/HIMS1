@@ -801,9 +801,10 @@ export default function PhysioReports() {
                   csvFileName("physio-performance", period),
                   buildCsv(
                     formatPeriodLabel(period),
-                    ["Physio ID", "Sessions", "Attended", "Episodes", "Attendance %", "Avg pain"],
+                    ["Physio ID", "Physio", "Sessions", "Attended", "Episodes", "Attendance %", "Avg pain"],
                     perf.data!.byPhysio.map((r) => [
                       r.physioId,
+                      r.physioName ?? `#${r.physioId}`,
                       r.sessionsTotal,
                       r.sessionsAttended,
                       r.episodes,
@@ -825,7 +826,7 @@ export default function PhysioReports() {
             >
               <ComposedChart
                 data={perf.data.byPhysio.map((r) => ({
-                  physio: `#${r.physioId}`,
+                  physio: r.physioName ?? `#${r.physioId}`,
                   sessions: r.sessionsTotal,
                   attended: r.sessionsAttended,
                   attendanceRate: Number(r.attendanceRate) || 0,
@@ -880,7 +881,16 @@ export default function PhysioReports() {
                 <tbody className="divide-y">
                   {perf.data.byPhysio.map((r) => (
                     <tr key={r.physioId} data-testid={`row-physio-performance-${r.physioId}`}>
-                      <td className="px-3 py-2">#{r.physioId}</td>
+                      <td className="px-3 py-2">
+                        {r.physioName ? (
+                          <>
+                            <div>{r.physioName}</div>
+                            <div className="text-xs text-muted-foreground">#{r.physioId}</div>
+                          </>
+                        ) : (
+                          `#${r.physioId}`
+                        )}
+                      </td>
                       <td className="px-3 py-2">{r.sessionsTotal}</td>
                       <td className="px-3 py-2">{r.sessionsAttended}</td>
                       <td className="px-3 py-2">{r.episodes}</td>

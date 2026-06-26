@@ -1671,7 +1671,7 @@ export interface PhysioReportHep {
 }
 export interface PhysioReportPerformance {
   period: { from: string; to: string };
-  byPhysio: { physioId: number; sessionsTotal: number; sessionsAttended: number; episodes: number; attendanceRate: number; avgPain: number }[];
+  byPhysio: { physioId: number; physioName?: string | null; sessionsTotal: number; sessionsAttended: number; episodes: number; attendanceRate: number; avgPain: number }[];
 }
 /**
  * Section 11 — a physio billing package row as returned by the

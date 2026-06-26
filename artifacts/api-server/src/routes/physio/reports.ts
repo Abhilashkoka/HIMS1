@@ -415,20 +415,28 @@ router.get(
       const branchClause = branchAnd(req, "physio_session_notes.branch_id");
       const r = await db.execute(sql`
         SELECT
-          physio_id,
+          physio_session_notes.physio_id                       AS physio_id,
+          NULLIF(TRIM(COALESCE(auth_users.full_name, auth_users.username, '')), '')
+                                                               AS physio_name,
           COUNT(*)                                              AS sessions_total,
           COUNT(*) FILTER (WHERE attendance_status='present')   AS sessions_attended,
           COUNT(DISTINCT episode_id)                            AS episodes,
           AVG(pain_score)::float                                AS avg_pain
         FROM physio_session_notes
+        LEFT JOIN auth_users
+          ON auth_users.id = physio_session_notes.physio_id
         WHERE org_id=${org} AND physio_id IS NOT NULL
           AND session_date BETWEEN ${from}::date AND ${to}::date${branchClause}
-        GROUP BY physio_id
+        GROUP BY physio_session_notes.physio_id, auth_users.full_name, auth_users.username
         ORDER BY sessions_total DESC
         LIMIT 50
       `);
       const byPhysio = rows<any>(r).map((row) => ({
         physioId: Number(row.physio_id),
+        physioName:
+          typeof row.physio_name === "string" && row.physio_name.trim() !== ""
+            ? row.physio_name
+            : null,
         sessionsTotal: Number(row.sessions_total ?? 0),
         sessionsAttended: Number(row.sessions_attended ?? 0),
         episodes: Number(row.episodes ?? 0),
