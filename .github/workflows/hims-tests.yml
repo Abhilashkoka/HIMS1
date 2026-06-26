@@ -141,6 +141,18 @@ jobs:
         id: hims-build
         uses: ./.github/actions/hims-build
 
+      # Offline-PWA chunk safety check (Task #1225 blank-page regression).
+      # The build step above runs this guardrail itself — but ONLY on a
+      # cache MISS. On a cache HIT the dist/ is restored and `vite build`
+      # (and therefore the in-build check) is skipped entirely. Run the
+      # check explicitly here against the built/restored dist/ so it
+      # gates EVERY pull request before the slow
+      # `portal-hep-offline-fresh-device*` Playwright specs run, failing
+      # fast if the entry chunk's transitive static import graph points
+      # at a chunk the service worker does not precache.
+      - name: Check SW precache import graph (offline-PWA safety)
+        run: pnpm --filter @workspace/hims run check:sw-precache-graph
+
       # If the cache missed on a PR but the PR didn't touch any of the
       # paths the cache key hashes, that's a red flag: either someone
       # added a new build input that isn't covered by the keyed globs
