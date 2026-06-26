@@ -431,3 +431,127 @@ describe("POST /finance/bank-recon/match: direction-aware linking", () => {
     expect(row.rows[0].matched_journal_entry_id).toBeNull();
   });
 });
+
+describe("POST /finance/bank-recon/unmatch: frees the journal for re-matching", () => {
+  async function getSuggestions() {
+    const res = await request()
+      .get(`/api/finance/bank-recon/suggestions?bank_account_id=${bankAccountId}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    return res.body as any[];
+  }
+  async function getUnmatchedPayments() {
+    const res = await request()
+      .get(`/api/finance/bank-recon/unmatched-payments?bank_account_id=${bankAccountId}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    return res.body as any[];
+  }
+  async function matchStmt(stmtId: number, journalEntryId: number, method = "manual") {
+    return request()
+      .post(`/api/finance/bank-recon/match`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ statement_id: stmtId, journal_entry_id: journalEntryId, method });
+  }
+  async function unmatchStmt(stmtId: number) {
+    return request()
+      .post(`/api/finance/bank-recon/unmatch`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ statement_id: stmtId });
+  }
+
+  it("outgoing: matching, unmatching, then re-matching a vendor payment to a different statement row", async () => {
+    const date = "2026-06-17";
+    const { journalEntryId } = await seedVendorPayment({ date, amount: 4800, utr: "UTRUNDO01" });
+    const stmtA = await seedStatement({ date, debit: 4800, description: "OUT UNDO A UTRUNDO01" });
+    const stmtB = await seedStatement({ date, debit: 4800, description: "OUT UNDO B UTRUNDO01" });
+
+    // Before matching, the journal is offered as both a suggestion and an
+    // unmatched payment.
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+
+    // Match it to the first statement row.
+    const m1 = await matchStmt(stmtA, journalEntryId);
+    expect(m1.status).toBe(200);
+    expect(Number(m1.body.matched_journal_entry_id)).toBe(journalEntryId);
+
+    // Once taken, the journal disappears from both lists.
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(false);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(false);
+
+    // Undo the match — the link is cleared and the row goes back to unmatched.
+    const u = await unmatchStmt(stmtA);
+    expect(u.status).toBe(200);
+    expect(u.body.matched_journal_entry_id).toBeNull();
+    expect(u.body.match_status).toBe("unmatched");
+    const rowA = await pool.query(
+      `SELECT matched_journal_entry_id, match_status, matched_by, match_method FROM fin_bank_statements WHERE id = $1`,
+      [stmtA],
+    );
+    expect(rowA.rows[0].matched_journal_entry_id).toBeNull();
+    expect(rowA.rows[0].match_status).toBe("unmatched");
+    expect(rowA.rows[0].matched_by).toBeNull();
+    expect(rowA.rows[0].match_method).toBeNull();
+
+    // The freed journal reappears in both lists — it isn't stranded as "taken".
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+
+    // And it can be matched again to a different statement row.
+    const m2 = await matchStmt(stmtB, journalEntryId);
+    expect(m2.status).toBe(200);
+    expect(Number(m2.body.matched_journal_entry_id)).toBe(journalEntryId);
+
+    await pool.query(`DELETE FROM fin_bank_statements WHERE id = ANY($1::int[])`, [[stmtA, stmtB]]);
+  });
+
+  it("incoming: matching, unmatching, then re-matching a receipt to the same statement row", async () => {
+    const date = "2026-06-18";
+    const journalEntryId = await seedReceiptJournal({ date, amount: 3900, narration: "Undo receipt" });
+    const stmtId = await seedStatement({ date, credit: 3900, description: "IN UNDO 3900" });
+
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+
+    const m1 = await matchStmt(stmtId, journalEntryId, "suggested");
+    expect(m1.status).toBe(200);
+    expect(Number(m1.body.matched_journal_entry_id)).toBe(journalEntryId);
+
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(false);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(false);
+
+    const u = await unmatchStmt(stmtId);
+    expect(u.status).toBe(200);
+    expect(u.body.matched_journal_entry_id).toBeNull();
+    expect(u.body.match_status).toBe("unmatched");
+
+    // Freed receipt journal is suggestible/unmatched again.
+    expect((await getSuggestions()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+    expect((await getUnmatchedPayments()).some((x) => Number(x.journal_entry_id) === journalEntryId)).toBe(true);
+
+    // Re-match the same statement row to the same freed journal.
+    const m2 = await matchStmt(stmtId, journalEntryId, "suggested");
+    expect(m2.status).toBe(200);
+    expect(Number(m2.body.matched_journal_entry_id)).toBe(journalEntryId);
+    const row = await pool.query(
+      `SELECT matched_journal_entry_id, match_status FROM fin_bank_statements WHERE id = $1`,
+      [stmtId],
+    );
+    expect(Number(row.rows[0].matched_journal_entry_id)).toBe(journalEntryId);
+    expect(row.rows[0].match_status).toBe("matched");
+
+    await pool.query(`DELETE FROM fin_bank_statements WHERE id = $1`, [stmtId]);
+  });
+
+  it("returns 400 when unmatching a row that is not currently matched", async () => {
+    const date = "2026-06-19";
+    const stmtId = await seedStatement({ date, debit: 1200, description: "NEVER MATCHED" });
+
+    const u = await unmatchStmt(stmtId);
+    expect(u.status).toBe(400);
+    expect(String(u.body.error || "").toLowerCase()).toContain("not matched");
+
+    await pool.query(`DELETE FROM fin_bank_statements WHERE id = $1`, [stmtId]);
+  });
+});
