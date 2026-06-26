@@ -105,6 +105,15 @@ function writeAllPassingChunks(assetsDir: string): void {
   writeJsChunk(assetsDir, "Dashboard-ffffffZZ.js", [
     "index-bbbbbbZZ.js",
   ]);
+  writeJsChunk(assetsDir, "IpdModule-ggggggZZ.js", [
+    "index-bbbbbbZZ.js",
+  ]);
+  writeJsChunk(assetsDir, "Pharmacy-hhhhhhZZ.js", [
+    "index-bbbbbbZZ.js",
+  ]);
+  writeJsChunk(assetsDir, "Billing-iiiiiiZZ.js", [
+    "index-bbbbbbZZ.js",
+  ]);
 }
 
 function runScript(fixture: Fixture): {
@@ -257,6 +266,30 @@ describe("check-route-closure-budget.mjs", () => {
     expect(stderr).toContain("FAIL");
     expect(stderr).toContain("/login");
     expect(stderr).toContain("exceljs-vendor-zzzzzzZZ.js");
+    expect(stdout).toContain("OVER");
+  });
+
+  it("exits 1 when a clinician route (e.g. /billing) statically pulls a heavy vendor over budget", () => {
+    writeAllPassingChunks(fixture!.assetsDir);
+    writeIncompressibleChunk(
+      fixture!.assetsDir,
+      "jspdf-vendor-yyyyyyZZ.js",
+      [],
+      // 500 KB raw → ≈ 500 KB gz (incompressible) — over the
+      // /billing budget (400 KB gz) on its own.
+      500 * 1024,
+    );
+    writeJsChunk(fixture!.assetsDir, "Billing-iiiiiiZZ.js", [
+      "index-bbbbbbZZ.js",
+      "jspdf-vendor-yyyyyyZZ.js",
+    ]);
+
+    const { status, stdout, stderr } = runScript(fixture!);
+
+    expect(status).toBe(1);
+    expect(stderr).toContain("FAIL");
+    expect(stderr).toContain("/billing");
+    expect(stderr).toContain("jspdf-vendor-yyyyyyZZ.js");
     expect(stdout).toContain("OVER");
   });
 

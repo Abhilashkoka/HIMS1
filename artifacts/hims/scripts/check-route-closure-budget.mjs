@@ -20,9 +20,10 @@
  * `check-portal-budget.mjs` already enforces a closure-style budget
  * for the patient portal initial load. This script extends the same
  * idea to other documented critical routes (/login, /admin shell,
- * /opd home, /dashboard) — those are the surfaces a clinician hits
- * first thing in the morning, so a multi-MB regression there
- * directly hurts time-to-first-interactive on slow hospital Wi-Fi.
+ * /opd home, /dashboard, /ipd, /pharmacy, /billing) — those are the
+ * surfaces a clinician hits first thing in the morning, so a
+ * multi-MB regression there directly hurts time-to-first-interactive
+ * on slow hospital Wi-Fi.
  *
  * What this script does:
  *
@@ -157,6 +158,38 @@ const CRITICAL_ROUTES = [
     // short of a second 100+ KB vendor riding in for free.
     gzipBudgetBytes: 650 * 1024,
     notes: "dashboard; charts-vendor in closure by design",
+  },
+  {
+    route: "/ipd",
+    pageChunkName: "IpdModule",
+    // Today (Jun 2026) /ipd closure ≈ 292 KB gz. IPD home pulls the
+    // bed-board, admissions list, and the shared gateway-checkout
+    // component; 360 KB gz (~20 % headroom) absorbs those growing
+    // modestly but trips if exceljs-vendor / charts-vendor / qr-vendor
+    // leaks into the static graph.
+    gzipBudgetBytes: 360 * 1024,
+    notes: "IPD home; bed board + admissions + gateway checkout",
+  },
+  {
+    route: "/pharmacy",
+    pageChunkName: "Pharmacy",
+    // Today (Jun 2026) /pharmacy closure ≈ 286 KB gz — the QR designer
+    // and barcode scanner are already lazy (see
+    // check-page-chunk-budget.mjs). 350 KB gz (~20 % headroom) keeps
+    // room for organic growth but catches the QR/barcode tooling or a
+    // heavy export vendor being pulled back in statically.
+    gzipBudgetBytes: 350 * 1024,
+    notes: "pharmacy home; QR/barcode tooling stays lazy",
+  },
+  {
+    route: "/billing",
+    pageChunkName: "Billing",
+    // Today (Jun 2026) /billing closure ≈ 326 KB gz. Billing renders
+    // the invoice workspace + payment-collection dialog on first
+    // paint; 400 KB gz (~20 % headroom) leaves room for those to grow
+    // without letting a PDF/Excel export vendor ride in for free.
+    gzipBudgetBytes: 400 * 1024,
+    notes: "billing home; invoice workspace + payment dialog",
   },
 ];
 
