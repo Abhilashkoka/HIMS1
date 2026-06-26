@@ -15,6 +15,24 @@ const KEYS = [
   "general",
 ];
 
+// Task #1898 — clinician-reviewed expansion of the condition→specialty
+// mapping. This mirrors the api-server `DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG`
+// keys plus the sub-specialties orgs commonly configure separately
+// (vestibular, oncology, womens_health). Used by the expanded-coverage
+// suites below so the new derivations have a configured key to resolve to.
+const KEYS_EXT = [
+  "musculoskeletal",
+  "neurological",
+  "vestibular",
+  "cardiopulmonary",
+  "oncology",
+  "womens_health",
+  "paediatric",
+  "geriatric",
+  "sports",
+  "general",
+];
+
 describe("deriveEpisodeSpecialty — explicit specialty precedence", () => {
   it("prefers an explicit episode.specialty (case-insensitive match)", () => {
     expect(
@@ -156,5 +174,192 @@ describe("deriveEpisodeSpecialty — fail-open", () => {
     expect(
       deriveEpisodeSpecialty({ icd10Primary: "G20" }, ["Neurological Rehab"]),
     ).toBe("Neurological Rehab");
+  });
+});
+
+// Task #1898 — expanded, clinician-reviewed coverage. The base KEYS list
+// (no vestibular/oncology/womens_health/geriatric keys) still proves the
+// fail-open contract for derivations an org hasn't configured; KEYS_EXT
+// proves the new mappings resolve when those keys ARE configured.
+
+describe("deriveEpisodeSpecialty — vestibular", () => {
+  it("derives vestibular from isolated BPPV", () => {
+    expect(
+      deriveEpisodeSpecialty({ diagnosis: "BPPV, right posterior canal" }, KEYS_EXT),
+    ).toBe("vestibular");
+  });
+
+  it("derives vestibular from a vertigo / labyrinthitis diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty({ diagnosis: "Acute labyrinthitis with vertigo" }, KEYS_EXT),
+    ).toBe("vestibular");
+  });
+
+  it("maps the H81–H83 ICD range to vestibular", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "H81.1" }, KEYS_EXT)).toBe(
+      "vestibular",
+    );
+  });
+
+  it("keeps a central cause neurological even when it mentions vertigo", () => {
+    // Post-stroke vertigo is a stroke patient first — the central neuro
+    // signal must outrank the peripheral vestibular word.
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Post-stroke vertigo and imbalance" },
+        KEYS_EXT,
+      ),
+    ).toBe("neurological");
+  });
+
+  it("fails open when vestibular isn't a configured key", () => {
+    expect(
+      deriveEpisodeSpecialty({ icd10Primary: "H81.1" }, KEYS),
+    ).toBe("");
+  });
+});
+
+describe("deriveEpisodeSpecialty — oncology rehab", () => {
+  it("maps the C chapter (malignant neoplasm) to oncology", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "C50.9" }, KEYS_EXT)).toBe(
+      "oncology",
+    );
+  });
+
+  it("derives oncology from a post-mastectomy lymphoedema diagnosis", () => {
+    // Mixed signal: breast-cancer sequel (oncology) with a shoulder/MSK
+    // word — oncology-rehab must win over the broad MSK catch-all.
+    expect(
+      deriveEpisodeSpecialty(
+        {
+          bodyRegion: "shoulder",
+          diagnosis: "Post-mastectomy lymphoedema, shoulder stiffness",
+        },
+        KEYS_EXT,
+      ),
+    ).toBe("oncology");
+  });
+
+  it("derives oncology from a chemotherapy-deconditioning diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Deconditioning following chemotherapy" },
+        KEYS_EXT,
+      ),
+    ).toBe("oncology");
+  });
+
+  it("fails open when oncology isn't a configured key", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "C50.9" }, KEYS)).toBe("");
+  });
+});
+
+describe("deriveEpisodeSpecialty — women's health", () => {
+  it("maps the O chapter (pregnancy/puerperium) to womens_health", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "O26.9" }, KEYS_EXT)).toBe(
+      "womens_health",
+    );
+  });
+
+  it("derives womens_health from a pelvic-floor diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Postpartum pelvic floor dysfunction" },
+        KEYS_EXT,
+      ),
+    ).toBe("womens_health");
+  });
+
+  it("maps genital prolapse (N81) to womens_health", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "N81.2" }, KEYS_EXT)).toBe(
+      "womens_health",
+    );
+  });
+
+  it("keeps a pelvic FRACTURE musculoskeletal, not womens_health", () => {
+    // Specific "pelvic floor"/"pelvic girdle" phrasing means a bare
+    // pelvic fracture is not mis-routed to women's health.
+    expect(
+      deriveEpisodeSpecialty({ diagnosis: "Pelvic ring fracture" }, KEYS_EXT),
+    ).toBe("musculoskeletal");
+  });
+
+  it("fails open when womens_health isn't a configured key", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "O26.9" }, KEYS)).toBe("");
+  });
+});
+
+describe("deriveEpisodeSpecialty — geriatric", () => {
+  it("derives geriatric from a falls/frailty diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Recurrent falls with frailty" },
+        KEYS_EXT,
+      ),
+    ).toBe("geriatric");
+  });
+
+  it("maps R54 (age-related debility) to geriatric", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "R54" }, KEYS_EXT)).toBe(
+      "geriatric",
+    );
+  });
+
+  it("does NOT pull an older patient's knee OA out of musculoskeletal", () => {
+    // No falls/frailty signal, so the MSK osteoarthritis wins — geriatric
+    // deliberately avoids bare "elderly".
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Elderly patient with knee osteoarthritis" },
+        KEYS_EXT,
+      ),
+    ).toBe("musculoskeletal");
+  });
+
+  it("keeps a falls-due-to-vertigo case vestibular over geriatric", () => {
+    // Vestibular is tested before geriatric, so an identifiable vestibular
+    // cause of falls routes to vestibular rehab.
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Recurrent falls due to BPPV vertigo" },
+        KEYS_EXT,
+      ),
+    ).toBe("vestibular");
+  });
+
+  it("fails open when geriatric isn't a configured key", () => {
+    expect(deriveEpisodeSpecialty({ icd10Primary: "R54" }, KEYS)).toBe("");
+  });
+});
+
+describe("deriveEpisodeSpecialty — expanded neuro / cardiopulmonary / sports", () => {
+  it("derives neurological from a radiculopathy diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty({ diagnosis: "Cervical radiculopathy" }, KEYS_EXT),
+    ).toBe("neurological");
+  });
+
+  it("derives cardiopulmonary from a post-MI cardiac rehab diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "Cardiac rehab post-MI" },
+        KEYS_EXT,
+      ),
+    ).toBe("cardiopulmonary");
+  });
+
+  it("derives paediatric from a spina bifida diagnosis", () => {
+    expect(
+      deriveEpisodeSpecialty({ diagnosis: "Spina bifida, lower limb weakness" }, KEYS_EXT),
+    ).toBe("paediatric");
+  });
+
+  it("derives sports from a return-to-play ACL reconstruction", () => {
+    expect(
+      deriveEpisodeSpecialty(
+        { diagnosis: "ACL reconstruction, return to play" },
+        KEYS_EXT,
+      ),
+    ).toBe("sports");
   });
 });

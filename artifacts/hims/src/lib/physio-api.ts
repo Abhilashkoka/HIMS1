@@ -1106,8 +1106,12 @@ export function unionEnabledInstruments(
  */
 type SpecialtyCategory =
   | "neurological"
+  | "vestibular"
   | "cardiopulmonary"
+  | "oncology"
+  | "womens_health"
   | "paediatric"
+  | "geriatric"
   | "sports"
   | "musculoskeletal";
 
@@ -1118,10 +1122,34 @@ type SpecialtyCategory =
  * nothing matches confidently so the caller can fall back to the
  * unfiltered union.
  *
- * Order matters: more specific categories (neuro, cardiopulmonary,
- * paediatric, sports) are tested before the broad musculoskeletal
- * bucket so e.g. a "post-stroke shoulder" reads as neurological, not
- * MSK.
+ * The returned category is a *slug* — it is never surfaced directly to
+ * the user. `deriveEpisodeSpecialty` re-matches it (exact, then
+ * substring either direction) against the org's actually-configured
+ * specialty keys, so a category with no matching configured key simply
+ * fails open (dropdown stays on the union default). That means it is
+ * always safe to return a more specific category here: a slug the org
+ * doesn't use just resolves to "" rather than hiding instruments.
+ *
+ * The slugs mirror the keys in the api-server
+ * `DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG` (musculoskeletal, neurological,
+ * cardiopulmonary, paediatric, geriatric, sports …) and add a few
+ * clinician-reviewed sub-specialties (vestibular, oncology,
+ * womens_health) that orgs commonly configure as separate keys.
+ *
+ * Order matters — more specific categories are tested before the broad
+ * musculoskeletal bucket so mixed-signal diagnoses resolve sensibly:
+ *  - A *central* neuro cause wins first, so "post-stroke vertigo" reads
+ *    neurological even though it also has a vestibular word, and
+ *    "post-stroke shoulder" reads neurological, not MSK.
+ *  - Isolated peripheral vertigo/BPPV (no central signal) then falls to
+ *    vestibular instead of being swept into the MSK catch-all.
+ *  - "Post-mastectomy lymphoedema with shoulder stiffness" reads
+ *    oncology (cancer-rehab) ahead of the MSK shoulder signal.
+ *  - Geriatric requires an explicit falls/frailty signal (never bare
+ *    "elderly"/"deconditioning"), so an older patient's knee OA stays
+ *    musculoskeletal rather than being pulled into geriatric.
+ *  - Women's-health uses specific phrases ("pelvic floor", not bare
+ *    "pelvic"), so a pelvic *fracture* still reads musculoskeletal.
  */
 function categoriseCondition(episode: {
   bodyRegion?: string | null;
@@ -1135,57 +1163,131 @@ function categoriseCondition(episode: {
   // Numeric portion of the chapter (e.g. "I63" → 63) for ranges that
   // split a single ICD letter across specialties.
   const icdNum = Number(icd.slice(1, 3).replace(/[^0-9]/g, ""));
+  const inIcdRange = (lo: number, hi: number) =>
+    Number.isFinite(icdNum) && icdNum >= lo && icdNum <= hi;
+  // Prefix match on the full 3-char code (e.g. "N81", "R54") for
+  // single-code mappings that don't cover a whole letter chapter.
+  const icdStarts = (...codes: string[]) =>
+    codes.some((c) => icd.startsWith(c));
 
   const has = (...words: string[]) => words.some((w) => text.includes(w));
 
-  // 1. Neurological — ICD G chapter, or cerebrovascular I60–I69.
+  // 1. Neurological — ICD G chapter, or cerebrovascular I60–I69. Tested
+  // first so any central-nervous-system signal outranks the more
+  // peripheral vestibular/MSK signals it often co-occurs with.
   if (
     icdLetter === "G" ||
-    (icdLetter === "I" && Number.isFinite(icdNum) && icdNum >= 60 && icdNum <= 69) ||
+    (icdLetter === "I" && inIcdRange(60, 69)) ||
     has(
       "stroke", "cva", "cerebrovascular", "hemiplegia", "hemiparesis",
       "paraplegia", "quadriplegia", "tetraplegia", "spinal cord",
       "parkinson", "multiple sclerosis", "neuro", "bell's palsy",
       "guillain", "tbi", "traumatic brain", "ataxia", "neuropathy",
+      "myelopathy", "radiculopathy", "facial palsy", "neuromuscular",
+      "motor neuron", "myasthenia",
     )
   ) {
     return "neurological";
   }
 
-  // 2. Cardiopulmonary — ICD I00–I52 (cardiac) or J chapter (respiratory).
+  // 2. Vestibular — peripheral balance disorders (ICD H81–H83). Sits
+  // after neurological so a central cause (e.g. post-stroke vertigo)
+  // still reads neurological, while isolated BPPV/labyrinthitis routes
+  // to dedicated vestibular rehab instead of the MSK catch-all.
+  if (
+    (icdLetter === "H" && inIcdRange(81, 83)) ||
+    has(
+      "vestibular", "vertigo", "bppv", "benign paroxysmal positional",
+      "labyrinthitis", "meniere", "ménière", "dizziness", "disequilibrium",
+    )
+  ) {
+    return "vestibular";
+  }
+
+  // 3. Cardiopulmonary — ICD I00–I52 (cardiac) or J chapter (respiratory).
   if (
     icdLetter === "J" ||
-    (icdLetter === "I" && Number.isFinite(icdNum) && icdNum <= 52) ||
+    (icdLetter === "I" && inIcdRange(0, 52)) ||
     has(
       "cardiac", "cardio", "heart", "copd", "respiratory", "pulmonary",
       "pneumonia", "asthma", "bronchitis", "chest", "post-cabg", "cabg",
-      "thoracic surgery",
+      "thoracic surgery", "heart failure", "myocardial", "post-mi",
+      "pleural effusion", "ventilator", "tracheostomy",
     )
   ) {
     return "cardiopulmonary";
   }
 
-  // 3. Paediatric.
+  // 4. Oncology-rehab — ICD C chapter (malignant neoplasms) plus common
+  // cancer-rehab presentations. Tested before women's-health/MSK so e.g.
+  // post-mastectomy lymphoedema (a breast-cancer sequel with shoulder
+  // signs) reads oncology rather than women's-health or MSK.
+  if (
+    icdLetter === "C" ||
+    has(
+      "cancer", "oncolog", "malignan", "tumour", "tumor", "neoplasm",
+      "carcinoma", "sarcoma", "lymphoma", "leukaemia", "leukemia",
+      "metasta", "chemotherapy", "radiotherapy", "mastectomy",
+      "lymphoedema", "lymphedema", "post-cancer", "palliative",
+    )
+  ) {
+    return "oncology";
+  }
+
+  // 5. Women's health — ICD O chapter (pregnancy/childbirth/puerperium)
+  // or genital prolapse (N81). Uses specific phrases ("pelvic floor",
+  // not bare "pelvic") so a pelvic fracture/girdle injury stays MSK.
+  if (
+    icdLetter === "O" ||
+    icdStarts("N81") ||
+    has(
+      "pelvic floor", "pelvic organ prolapse", "antenatal", "prenatal",
+      "postnatal", "postpartum", "post-partum", "peripartum",
+      "pregnancy-related", "pregnancy related", "diastasis recti",
+      "rectus diastasis", "perineal", "obstetric", "urinary incontinence",
+      "stress incontinence", "pelvic girdle pain", "symphysis pubis",
+    )
+  ) {
+    return "womens_health";
+  }
+
+  // 6. Paediatric.
   if (
     has(
       "paediatric", "pediatric", "child", "infant", "developmental delay",
-      "cerebral palsy", "torticollis",
+      "cerebral palsy", "torticollis", "erb's palsy", "spina bifida",
+      "down syndrome", "talipes", "clubfoot",
     )
   ) {
     return "paediatric";
   }
 
-  // 4. Sports.
+  // 7. Geriatric — falls/frailty in older adults (ICD R54 age-related
+  // debility). Deliberately requires an explicit falls/frailty signal
+  // and avoids bare "elderly"/"deconditioning" so an older patient's
+  // ortho complaint isn't pulled out of the musculoskeletal bucket.
+  if (
+    icdStarts("R54") ||
+    has(
+      "geriatric", "frailty", "frail", "recurrent falls", "fall risk",
+      "falls risk", "history of falls", "age-related decline", "sarcopenia",
+    )
+  ) {
+    return "geriatric";
+  }
+
+  // 8. Sports.
   if (
     has(
       "sport", "athlete", "acl", "meniscus", "rotator cuff tear",
-      "hamstring strain", "tendinopathy", "ankle sprain",
+      "hamstring strain", "tendinopathy", "ankle sprain", "return to play",
+      "return to sport", "overuse injury", "mcl tear", "acl reconstruction",
     )
   ) {
     return "sports";
   }
 
-  // 5. Musculoskeletal — ICD M chapter, injury S/T chapters, or any of
+  // 9. Musculoskeletal — ICD M chapter, injury S/T chapters, or any of
   // the common MSK body regions / keywords. This is the broad default
   // catch for ortho/MSK presentations.
   if (
