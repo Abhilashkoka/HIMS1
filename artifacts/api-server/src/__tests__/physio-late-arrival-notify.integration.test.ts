@@ -415,7 +415,10 @@ describe("Task #1126 — late-arrival therapist notification", () => {
         });
       expect(res2.status).toBe(201);
       expect(res2.body.attendanceStatus).toBe("late");
-      expect((await fetchLateArrivalNotifs(appt2)).length).toBe(2);
+      // Registry fans out in_app + whatsapp + push (Task #1209) ⇒ three rows
+      // once the mute is lifted, matching every other fresh-event assertion
+      // in this file (the count here had lagged the push-channel addition).
+      expect((await fetchLateArrivalNotifs(appt2)).length).toBe(3);
     } finally {
       // Belt-and-braces cleanup so a failure mid-test doesn't leak the
       // mute row into the next test's beforeEach (which clears

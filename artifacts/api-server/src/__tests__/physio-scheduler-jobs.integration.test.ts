@@ -23,6 +23,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { __scheduler } from "../services/physio/scheduler";
+import { setNotificationMute } from "../services/physio/snoozes";
 
 const TAG = `1082sched_${process.pid}`;
 const ORG_ID = 1_082_100;
@@ -409,6 +410,72 @@ describe("J3 — runHepComplianceCheck", () => {
     await __scheduler.runHepComplianceCheck(ORG_ID);
     expect(await readLog(ORG_ID)).toHaveLength(0);
     expect(await readAuditSummary(ORG_ID, "hepCompliance")).toMatchObject({ flagged: 0 });
+  });
+
+  it("still nudges the patient but silences the physio alert when the physio muted physio_hep_alert (Task #1210)", async () => {
+    // Active HEP with no compliance logs at all → silent > 3 days, so
+    // the job would normally write BOTH the patient non-compliance
+    // nudge AND the physio inbox alert.
+    await db.execute(sql`
+      INSERT INTO physio_hep_programs
+        (org_id, episode_id, patient_id, physio_id, hep_name, hep_status)
+      VALUES (${ORG_ID}, ${epHep}, ${PATIENT_A}, ${PHYSIO_DOC},
+              'Knee HEP', 'active')
+    `);
+
+    // The assigned physio has muted the inbox alert org-wide via their
+    // personal Notification preferences. The mutes table is not touched
+    // by wipeDynamic(), so we clear the mute in `finally` to keep the
+    // next test's slate clean.
+    await setNotificationMute({
+      orgId: ORG_ID,
+      physioId: PHYSIO_DOC,
+      notificationType: "physio_hep_alert",
+      muted: true,
+    });
+    try {
+      await __scheduler.runHepComplianceCheck(ORG_ID);
+
+      const rows = await readLog(ORG_ID);
+      const nudge = rows.filter((x) => x.notification_type === "physio_hep_noncompliance");
+      const alert = rows.filter((x) => x.notification_type === "physio_hep_alert");
+
+      // Patient-facing non-compliance nudge still ships — the mute only
+      // silences the physio inbox alert, not the patient comms.
+      expect(nudge).toHaveLength(1);
+      expect(nudge[0]!.recipient_type).toBe("patient");
+      expect(nudge[0]!.recipient_id).toBe(PATIENT_A);
+
+      // Physio inbox alert is suppressed before any audit row is written.
+      expect(alert).toHaveLength(0);
+
+      // The episode is still counted as flagged — the mute suppresses
+      // comms, not the clinical detection.
+      expect(await readAuditSummary(ORG_ID, "hepCompliance")).toMatchObject({ flagged: 1 });
+
+      // Un-mute and confirm the next run resumes the physio alert.
+      await setNotificationMute({
+        orgId: ORG_ID,
+        physioId: PHYSIO_DOC,
+        notificationType: "physio_hep_alert",
+        muted: false,
+      });
+      await db.execute(sql`DELETE FROM physio_notifications_log WHERE org_id = ${ORG_ID}`);
+      await __scheduler.runHepComplianceCheck(ORG_ID);
+      const resumed = (await readLog(ORG_ID)).filter(
+        (x) => x.notification_type === "physio_hep_alert",
+      );
+      expect(resumed).toHaveLength(1);
+      expect(resumed[0]!.recipient_type).toBe("physio");
+      expect(resumed[0]!.recipient_id).toBe(PHYSIO_DOC);
+    } finally {
+      await setNotificationMute({
+        orgId: ORG_ID,
+        physioId: PHYSIO_DOC,
+        notificationType: "physio_hep_alert",
+        muted: false,
+      });
+    }
   });
 });
 
