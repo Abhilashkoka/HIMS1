@@ -12,7 +12,9 @@
  *   - specialTests           → SpecialTestsPanel.SpecialTestEntry[]
  *   - functionalScores       → OutcomeScoreForm.OutcomeScoreEntry[]
  *   - redFlags / yellowFlags → string[] (RED_FLAGS / YELLOW_FLAGS)
- *   - neurologicalFindings   → object (no concrete UI shape yet)
+ *   - neurologicalFindings   → NeurologicalPanel.NeurologicalFindings
+ *                              (structured reflexes/dermatomes/myotomes,
+ *                              Task #1276)
  *
  * For each schema we assert two things:
  *   1. Happy path — the canonical client payload validates and the
@@ -34,6 +36,9 @@ import {
   functionalScoresSchema,
   functionalScoreEntrySchema,
   neurologicalFindingsSchema,
+  reflexEntrySchema,
+  dermatomeEntrySchema,
+  myotomeEntrySchema,
 } from "../routes/physio/assessments";
 
 describe("Task #1214: redFlags / yellowFlags schema", () => {
@@ -225,24 +230,88 @@ describe("Task #1214: functionalScores schema", () => {
   });
 });
 
-describe("Task #1214: neurologicalFindings schema", () => {
-  it("accepts an empty object (no findings recorded yet)", () => {
+describe("Task #1276: neurologicalFindings schema (structured panel)", () => {
+  it("accepts a fully-populated structured payload and round-trips it", () => {
+    // Mirrors NeurologicalPanel.NeurologicalFindings — reflexes,
+    // dermatomes, and myotomes each tested per side.
+    const findings = {
+      reflexes: [
+        { reflex: "Biceps (C5–C6)", left: "2+", right: "1+" },
+        { reflex: "Achilles / Ankle (S1)", left: "0", right: "2+" },
+      ],
+      dermatomes: [
+        { level: "L4", left: "normal", right: "reduced" },
+        { level: "S1", left: "absent", right: "altered" },
+      ],
+      myotomes: [
+        { level: "L5", left: 4, right: 5 },
+        { level: "S1", left: null, right: 3 },
+      ],
+    };
+    const parsed = neurologicalFindingsSchema.parse(findings);
+    expect(parsed).toEqual(findings);
+  });
+
+  it("accepts an empty object (no panel data recorded yet)", () => {
+    // A pre-#1276 row (or one where the clinician left the neuro
+    // panel blank) has no sub-arrays at all — re-saving must not 400.
     expect(neurologicalFindingsSchema.parse({})).toEqual({});
   });
 
-  it("preserves forward-compatible structured fields (panel not yet finalised)", () => {
-    // The Observation & Neurological section currently only writes
-    // posturalFindings / gaitFindings. A future structured panel
-    // may push reflex / dermatome / myotome data through this
-    // field — those keys must round-trip even though the schema
-    // doesn't enumerate them yet.
-    const future = {
-      reflexes: { biceps: { left: "2+", right: "2+" } },
-      dermatomes: ["L4 reduced light touch on right"],
-      myotomes: { L5: 4 },
+  it("accepts a partially-filled panel (only one sub-grid touched)", () => {
+    const onlyReflexes = { reflexes: [{ reflex: "Triceps (C7)", left: "2+", right: null }] };
+    const parsed = neurologicalFindingsSchema.parse(onlyReflexes);
+    expect(parsed).toMatchObject(onlyReflexes);
+  });
+
+  it("accepts entries missing the per-side cells (blank '—' cells)", () => {
+    const blanks = {
+      reflexes: [{ reflex: "Patellar / Knee (L3–L4)" }],
+      dermatomes: [{ level: "C6" }],
+      myotomes: [{ level: "C5" }],
     };
-    const parsed = neurologicalFindingsSchema.parse(future) as Record<string, unknown>;
-    expect(parsed).toEqual(future);
+    expect(neurologicalFindingsSchema.safeParse(blanks).success).toBe(true);
+    expect(reflexEntrySchema.parse({ reflex: "Plantar (Babinski)" })).toMatchObject({
+      reflex: "Plantar (Babinski)",
+    });
+    expect(dermatomeEntrySchema.parse({ level: "T1" })).toMatchObject({ level: "T1" });
+    expect(myotomeEntrySchema.parse({ level: "L2" })).toMatchObject({ level: "L2" });
+  });
+
+  it("preserves forward-compatible extra keys at both levels", () => {
+    const future = {
+      reflexes: [{ reflex: "Biceps (C5–C6)", left: "2+", right: "2+", clonusBeats: 3 }],
+      examinerNote: "tested supine", // unknown top-level key
+    };
+    const parsed = neurologicalFindingsSchema.parse(future) as Record<string, any>;
+    expect(parsed.examinerNote).toBe("tested supine");
+    expect(parsed.reflexes[0].clonusBeats).toBe(3);
+  });
+
+  it("rejects an out-of-range reflex grade (typo guard)", () => {
+    expect(
+      neurologicalFindingsSchema.safeParse({
+        reflexes: [{ reflex: "Biceps", left: "5+", right: "2+" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects an unknown dermatome sensation status (typo guard)", () => {
+    expect(
+      neurologicalFindingsSchema.safeParse({
+        dermatomes: [{ level: "L4", left: "tingly" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a non-array sub-field (structured shape guard)", () => {
+    // The old open-passthrough schema accepted reflexes as an object;
+    // the structured schema requires the three sub-fields to be arrays.
+    expect(
+      neurologicalFindingsSchema.safeParse({
+        reflexes: { biceps: { left: "2+" } },
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects a non-object payload (must be a JSONB object)", () => {

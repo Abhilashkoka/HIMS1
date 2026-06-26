@@ -42,6 +42,11 @@ import { StrengthTestGrid, getDefaultStrengthEntries, type StrengthEntry } from 
 import { SpecialTestsPanel, getDefaultSpecialTests, type SpecialTestEntry, TESTS_BY_REGION } from "./components/SpecialTestsPanel";
 import { OutcomeScoreForm, type OutcomeScoreEntry } from "./components/OutcomeScoreForm";
 import {
+  NeurologicalPanel,
+  getDefaultNeurologicalFindings,
+  type NeurologicalFindings,
+} from "./components/NeurologicalPanel";
+import {
   type BodyRegion,
   deriveRelevantRegions,
   BODY_REGION_LABELS,
@@ -173,6 +178,9 @@ export default function PhysioInitialAssessment() {
   const [strengthEntries, setStrengthEntries] = useState<StrengthEntry[]>(getDefaultStrengthEntries());
   const [specialTests, setSpecialTests] = useState<SpecialTestEntry[]>(getDefaultSpecialTests());
   const [outcomeScores, setOutcomeScores] = useState<OutcomeScoreEntry[]>([]);
+  const [neuroFindings, setNeuroFindings] = useState<NeurologicalFindings>(
+    getDefaultNeurologicalFindings(),
+  );
   const [redFlags, setRedFlags] = useState<Set<string>>(new Set());
   const [yellowFlags, setYellowFlags] = useState<Set<string>>(new Set());
 
@@ -335,6 +343,15 @@ export default function PhysioInitialAssessment() {
         if (Array.isArray(a.strengthTesting)) setStrengthEntries(a.strengthTesting as StrengthEntry[]);
         if (Array.isArray(a.specialTests)) setSpecialTests(a.specialTests as SpecialTestEntry[]);
         if (Array.isArray(a.functionalScores)) setOutcomeScores(a.functionalScores as OutcomeScoreEntry[]);
+        if (a.neurologicalFindings && typeof a.neurologicalFindings === "object" && !Array.isArray(a.neurologicalFindings)) {
+          const nf = a.neurologicalFindings as Partial<NeurologicalFindings>;
+          const base = getDefaultNeurologicalFindings();
+          setNeuroFindings({
+            reflexes: Array.isArray(nf.reflexes) ? nf.reflexes : base.reflexes,
+            dermatomes: Array.isArray(nf.dermatomes) ? nf.dermatomes : base.dermatomes,
+            myotomes: Array.isArray(nf.myotomes) ? nf.myotomes : base.myotomes,
+          });
+        }
         if (Array.isArray(a.redFlags)) setRedFlags(new Set(a.redFlags as string[]));
         if (Array.isArray(a.yellowFlags)) setYellowFlags(new Set(a.yellowFlags as string[]));
       })
@@ -420,6 +437,14 @@ export default function PhysioInitialAssessment() {
     };
   }, [episodeId]);
 
+  // A neuro panel is "filled in" once any reflex / dermatome / myotome
+  // cell has a non-null value. On a brand-new assessment we skip
+  // sending the all-blank default so we don't persist an empty grid.
+  const hasNeuroFindings = (nf: NeurologicalFindings) =>
+    nf.reflexes.some((r) => r.left != null || r.right != null) ||
+    nf.dermatomes.some((d) => d.left != null || d.right != null) ||
+    nf.myotomes.some((m) => m.left != null || m.right != null);
+
   const buildPayload = () => {
     const p: Record<string, unknown> = { episodeId, assessmentType: form.assessmentType };
 
@@ -445,6 +470,7 @@ export default function PhysioInitialAssessment() {
       p.romMeasurements = romEntries;
       p.strengthTesting = strengthEntries;
       p.specialTests = specialTests;
+      p.neurologicalFindings = neuroFindings;
       p.functionalScores = outcomeScores;
       p.clinicalImpression = strOrNull(form.clinicalImpression);
       p.physioDiagnosis = strOrNull(form.physioDiagnosis);
@@ -470,6 +496,7 @@ export default function PhysioInitialAssessment() {
       if (romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null)) p.romMeasurements = romEntries;
       if (strengthEntries.some((s) => s.grade !== null)) p.strengthTesting = strengthEntries;
       if (specialTests.some((s) => s.result !== "not_performed")) p.specialTests = specialTests;
+      if (hasNeuroFindings(neuroFindings)) p.neurologicalFindings = neuroFindings;
       if (outcomeScores.length > 0) p.functionalScores = outcomeScores;
       if (form.clinicalImpression) p.clinicalImpression = form.clinicalImpression;
       if (form.physioDiagnosis) p.physioDiagnosis = form.physioDiagnosis;
@@ -940,6 +967,11 @@ export default function PhysioInitialAssessment() {
               />
             </div>
           </div>
+          <NeurologicalPanel
+            value={neuroFindings}
+            onChange={setNeuroFindings}
+            readOnly={isReadOnly}
+          />
         </Section>
 
         {/* ROM */}

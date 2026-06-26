@@ -144,15 +144,54 @@ export const functionalScoreEntrySchema = z
   .passthrough();
 export const functionalScoresSchema = z.array(functionalScoreEntrySchema);
 
-// `neurologicalFindings` is reserved for a future dedicated panel
-// (the current Observation & Neurological section only uses the
-// free-text `posturalFindings` / `gaitFindings` columns). It still
-// has to land in JSONB if a client sends a structured payload
-// today, so we accept any object and pass keys through. This pins
-// the wire contract to "must be an object", which is stricter than
-// `z.unknown()` while not over-committing to a shape we haven't
-// frozen in the UI yet.
-export const neurologicalFindingsSchema = z.object({}).passthrough();
+// Mirrors `NeurologicalFindings` from NeurologicalPanel.tsx, which
+// now produces a concrete structured neuro exam (Task #1276) — deep
+// tendon reflexes, dermatome sensation, and myotome motor grades,
+// each tested per side. Before this the Observation & Neurological
+// section only wrote the free-text posturalFindings / gaitFindings
+// columns, so this field had to stay an open passthrough object.
+//
+// Same legacy-tolerant + passthrough pattern as the other #1214
+// schemas:
+//   - The three arrays are each OPTIONAL so a row saved before the
+//     panel existed (or with only one sub-grid filled) still parses
+//     and re-saves cleanly.
+//   - Per-cell `left`/`right` are nullable+optional (a "—" cell).
+//   - `.passthrough()` at both the entry and container level keeps
+//     forward-compatible extra keys instead of stripping them.
+const REFLEX_GRADES = ["0", "1+", "2+", "3+", "4+"] as const;
+export const reflexEntrySchema = z
+  .object({
+    reflex: z.string(),
+    left: z.enum(REFLEX_GRADES).nullable().optional(),
+    right: z.enum(REFLEX_GRADES).nullable().optional(),
+  })
+  .passthrough();
+
+const SENSATION_STATUSES = ["normal", "reduced", "absent", "altered"] as const;
+export const dermatomeEntrySchema = z
+  .object({
+    level: z.string(),
+    left: z.enum(SENSATION_STATUSES).nullable().optional(),
+    right: z.enum(SENSATION_STATUSES).nullable().optional(),
+  })
+  .passthrough();
+
+export const myotomeEntrySchema = z
+  .object({
+    level: z.string(),
+    left: z.number().nullable().optional(),
+    right: z.number().nullable().optional(),
+  })
+  .passthrough();
+
+export const neurologicalFindingsSchema = z
+  .object({
+    reflexes: z.array(reflexEntrySchema).optional(),
+    dermatomes: z.array(dermatomeEntrySchema).optional(),
+    myotomes: z.array(myotomeEntrySchema).optional(),
+  })
+  .passthrough();
 
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
