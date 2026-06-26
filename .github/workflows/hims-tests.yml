@@ -153,6 +153,40 @@ jobs:
       - name: Check SW precache import graph (offline-PWA safety)
         run: pnpm --filter @workspace/hims run check:sw-precache-graph
 
+      # Surface the per-route initial-load closure sizes that the build
+      # already computed. `check-route-closure-budget.mjs` writes
+      # `dist/route-closure-report.{json,md}` during `vite build` and the
+      # files live inside the cached `artifacts/hims/dist`, so they are
+      # present on both a cache MISS (just written) and a cache HIT
+      # (restored). Uploading them as a CI artifact lets us track route-by-
+      # route gzipped initial-load size + budget headroom day-over-day and
+      # spot a slow creep before it trips a hard budget — without having to
+      # re-run the build to recover the numbers.
+      - name: Upload route closure report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: route-closure-report
+          path: |
+            artifacts/hims/dist/route-closure-report.json
+            artifacts/hims/dist/route-closure-report.md
+          retention-days: 30
+          if-no-files-found: warn
+
+      # Render the same per-route closure table directly into the GitHub
+      # Actions run summary so reviewers see the sizes + headroom inline on
+      # the build page, not just by downloading the artifact above.
+      - name: Render route closure report in build summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          report=artifacts/hims/dist/route-closure-report.md
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "route-closure-report.md not found — closure budget check did not run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # If the cache missed on a PR but the PR didn't touch any of the
       # paths the cache key hashes, that's a red flag: either someone
       # added a new build input that isn't covered by the keyed globs

@@ -4,8 +4,10 @@ import { gzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -148,6 +150,85 @@ describe("check-route-closure-budget.mjs", () => {
     expect(stdout).toContain("OK");
     expect(stdout).toContain("/login");
     expect(stdout).toContain("/dashboard");
+  });
+
+  it("writes a JSON + Markdown closure report alongside dist/ on a passing build", () => {
+    writeAllPassingChunks(fixture!.assetsDir);
+
+    const { status } = runScript(fixture!);
+    expect(status).toBe(0);
+
+    // Reports land one level up from dist/public (i.e. <root>/dist).
+    const reportRoot = join(fixture!.root, "dist");
+    const jsonPath = join(reportRoot, "route-closure-report.json");
+    const mdPath = join(reportRoot, "route-closure-report.md");
+    expect(existsSync(jsonPath)).toBe(true);
+    expect(existsSync(mdPath)).toBe(true);
+
+    const report = JSON.parse(readFileSync(jsonPath, "utf8"));
+    expect(report.schemaVersion).toBe(1);
+    expect(typeof report.generatedAt).toBe("string");
+    // One entry per critical route, in declaration order.
+    expect(report.routes.map((r: { route: string }) => r.route)).toEqual([
+      "/login",
+      "/admin",
+      "/opd",
+      "/dashboard",
+    ]);
+
+    const login = report.routes.find(
+      (r: { route: string }) => r.route === "/login",
+    );
+    expect(login.status).toBe("ok");
+    expect(login.totalGzBytes).toBeGreaterThan(0);
+    expect(login.budgetGzBytes).toBeGreaterThan(0);
+    // Passing build → positive gzipped headroom under budget.
+    expect(login.headroomGzBytes).toBe(
+      login.budgetGzBytes - login.totalGzBytes,
+    );
+    expect(login.headroomGzBytes).toBeGreaterThan(0);
+    expect(login.chunkCount).toBe(login.chunks.length);
+    expect(login.heaviestChunk).not.toBeNull();
+    // Entry CSS is part of every closure and surfaced separately too.
+    expect(report.entryCss.length).toBeGreaterThan(0);
+
+    const md = readFileSync(mdPath, "utf8");
+    expect(md).toContain("# HIMS critical-route closure report");
+    expect(md).toContain("`/login`");
+    expect(md).toContain("`/dashboard`");
+  });
+
+  it("records the over-budget route in the report with negative headroom", () => {
+    writeAllPassingChunks(fixture!.assetsDir);
+    writeIncompressibleChunk(
+      fixture!.assetsDir,
+      "exceljs-vendor-zzzzzzZZ.js",
+      [],
+      600 * 1024,
+    );
+    writeJsChunk(fixture!.assetsDir, "Login-ccccccZZ.js", [
+      "index-bbbbbbZZ.js",
+      "exceljs-vendor-zzzzzzZZ.js",
+    ]);
+
+    // Over budget → exit 1, but the report must still be written so the
+    // numbers are captured for day-over-day tracking.
+    const { status } = runScript(fixture!);
+    expect(status).toBe(1);
+
+    const jsonPath = join(
+      fixture!.root,
+      "dist",
+      "route-closure-report.json",
+    );
+    expect(existsSync(jsonPath)).toBe(true);
+    const report = JSON.parse(readFileSync(jsonPath, "utf8"));
+    const login = report.routes.find(
+      (r: { route: string }) => r.route === "/login",
+    );
+    expect(login.status).toBe("over");
+    expect(login.headroomGzBytes).toBeLessThan(0);
+    expect(login.heaviestChunk.name).toBe("exceljs-vendor-zzzzzzZZ.js");
   });
 
   it("exits 1 when a route statically pulls a heavy vendor chunk that pushes its closure over budget", () => {

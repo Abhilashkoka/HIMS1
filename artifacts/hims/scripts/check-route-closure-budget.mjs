@@ -73,7 +73,7 @@
  *       referenced chunk missing on disk, …).
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -87,6 +87,16 @@ const DIST = process.env.ROUTE_CLOSURE_DIST_DIR
   ? resolve(process.env.ROUTE_CLOSURE_DIST_DIR)
   : resolve(ROOT, "dist", "public");
 const ASSETS = resolve(DIST, "assets");
+// The closure report is written one level up from the served
+// `public/` dir (i.e. `dist/route-closure-report.{json,md}`) so it
+// ships as a build artifact without being served to browsers. CI
+// uploads these files so per-route closure sizes can be tracked
+// day-over-day without re-running the build. In tests `DIST` points
+// at a synthetic `<tmp>/dist/public`, so its parent is `<tmp>/dist`
+// — the report lands there too, keeping the layout identical.
+const REPORT_DIR = resolve(DIST, "..");
+const REPORT_JSON = resolve(REPORT_DIR, "route-closure-report.json");
+const REPORT_MD = resolve(REPORT_DIR, "route-closure-report.md");
 
 // Critical routes whose initial-load closure we budget. Each entry:
 //   - `route`            human-readable URL for log lines and errors.
@@ -238,6 +248,109 @@ function findEntryCss(files) {
   return files.filter((f) => re.test(f));
 }
 
+// Render the machine-readable JSON report. `routes` is the per-route
+// data collected in `main()`; each entry already carries its closure
+// chunk list, totals, budget and status. The JSON is the source of
+// truth for tracking day-over-day deltas; the Markdown sibling below
+// is a human-friendly rendering of the same numbers.
+function buildReportJson(routes, entryCssRows) {
+  return {
+    generatedAt: new Date().toISOString(),
+    schemaVersion: 1,
+    entryCss: entryCssRows.map((r) => ({
+      name: r.name,
+      rawBytes: r.raw,
+      gzBytes: r.gz,
+    })),
+    routes: routes.map((r) => ({
+      route: r.route,
+      pageChunkName: r.pageChunkName,
+      pageChunk: r.pageChunk,
+      chunkCount: r.rows.length,
+      totalRawBytes: r.totalRaw,
+      totalGzBytes: r.totalGz,
+      budgetGzBytes: r.budgetGz,
+      // Positive = bytes of gzipped headroom left under budget;
+      // negative = bytes over budget.
+      headroomGzBytes: r.budgetGz - r.totalGz,
+      headroomPct:
+        r.budgetGz > 0
+          ? Number(
+              (((r.budgetGz - r.totalGz) / r.budgetGz) * 100).toFixed(1),
+            )
+          : 0,
+      status: r.totalGz > r.budgetGz ? "over" : "ok",
+      heaviestChunk: r.rows.length
+        ? { name: r.rows[0].name, gzBytes: r.rows[0].gz }
+        : null,
+      notes: r.notes,
+      chunks: r.rows.map((c) => ({
+        name: c.name,
+        kind: c.kind,
+        rawBytes: c.raw,
+        gzBytes: c.gz,
+      })),
+    })),
+  };
+}
+
+// Render the human-readable Markdown report — a single table with one
+// row per critical route plus a generated-at line, so a reviewer
+// browsing the CI artifact can eyeball the closure sizes and headroom
+// without parsing JSON.
+function buildReportMarkdown(report) {
+  const lines = [];
+  lines.push("# HIMS critical-route closure report");
+  lines.push("");
+  lines.push(`_Generated: ${report.generatedAt}_`);
+  lines.push("");
+  lines.push(
+    "Each row is a critical route's initial-load closure — the gzipped sum of every chunk the browser downloads synchronously to render that route on a cold visit, plus the entry CSS.",
+  );
+  lines.push("");
+  lines.push(
+    "| Route | Chunks | Raw | Gzipped | Budget (gz) | Headroom (gz) | Status |",
+  );
+  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | :---: |");
+  for (const r of report.routes) {
+    const headroom = r.headroomGzBytes;
+    const headroomStr =
+      (headroom >= 0 ? "" : "-") +
+      fmtKB(Math.abs(headroom)) +
+      ` (${r.headroomPct}%)`;
+    lines.push(
+      `| \`${r.route}\` | ${r.chunkCount} | ${fmtKB(
+        r.totalRawBytes,
+      )} | ${fmtKB(r.totalGzBytes)} | ${fmtKB(r.budgetGzBytes)} | ${headroomStr} | ${
+        r.status === "over" ? "⚠️ OVER" : "✅ ok"
+      } |`,
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+// Persist both report formats next to dist/. Best-effort: a write
+// failure (read-only FS, etc.) must NOT change the pass/fail verdict
+// the budget check itself produced, so we warn and carry on rather
+// than exit non-zero.
+function writeReports(routes, entryCssRows) {
+  const report = buildReportJson(routes, entryCssRows);
+  try {
+    writeFileSync(REPORT_JSON, JSON.stringify(report, null, 2) + "\n");
+    writeFileSync(REPORT_MD, buildReportMarkdown(report));
+    console.log(
+      `[check-route-closure-budget] wrote closure report → ${REPORT_JSON} (+ .md)`,
+    );
+  } catch (err) {
+    console.warn(
+      `[check-route-closure-budget] could not write closure report: ${
+        err && err.message ? err.message : err
+      } — continuing.`,
+    );
+  }
+}
+
 function main() {
   const files = listAssets();
   const jsFiles = files.filter((f) => f.endsWith(".js"));
@@ -259,6 +372,17 @@ function main() {
 
   /** @type {string[]} */
   const failures = [];
+  // Per-route closure data accumulated for the build report
+  // (dist/route-closure-report.{json,md}). One entry per critical
+  // route, in declaration order.
+  const reportRoutes = [];
+
+  // Entry CSS rows (raw + gzipped) recorded once so the report can
+  // surface the shared first-paint stylesheet cost separately.
+  const entryCssRows = entryCss.map((name) => {
+    const buf = readFileSync(resolve(ASSETS, name));
+    return { name, raw: buf.length, gz: gzipSize(buf) };
+  });
 
   console.log(
     `[check-route-closure-budget] checking ${CRITICAL_ROUTES.length} critical route closure(s).\n`,
@@ -301,16 +425,14 @@ function main() {
     }
 
     const rows = [
-      ...closure.map((c) => ({ name: c, kind: "js" })),
-      ...entryCss.map((c) => ({ name: c, kind: "css" })),
-    ].map((r) => {
-      const buf = readFileSync(resolve(ASSETS, r.name));
-      return {
-        ...r,
-        raw: buf.length,
-        gz: gzipSize(buf),
-      };
-    });
+      ...closure.map((c) => {
+        const buf = readFileSync(resolve(ASSETS, c));
+        return { name: c, kind: "js", raw: buf.length, gz: gzipSize(buf) };
+      }),
+      // Reuse the entry CSS rows measured once above rather than
+      // re-reading + re-gzipping the same file for every route.
+      ...entryCssRows.map((r) => ({ ...r, kind: "css" })),
+    ];
     rows.sort((a, b) => b.gz - a.gz);
 
     let totalRaw = 0;
@@ -326,6 +448,17 @@ function main() {
       `  ${route.route.padEnd(14)}  ${rows.length.toString().padStart(2)} chunk(s)  ${fmtKB(totalRaw).padStart(10)} raw  ${fmtKB(totalGz).padStart(10)} gz  / budget ${fmtKB(route.gzipBudgetBytes).padStart(10)} gz  ${status}`,
     );
 
+    reportRoutes.push({
+      route: route.route,
+      pageChunkName: route.pageChunkName,
+      pageChunk: startChunk,
+      notes: route.notes,
+      budgetGz: route.gzipBudgetBytes,
+      totalRaw,
+      totalGz,
+      rows,
+    });
+
     if (overBy > 0) {
       const heaviest = rows[0];
       failures.push(
@@ -333,6 +466,12 @@ function main() {
       );
     }
   }
+
+  // Emit the build report before the pass/fail verdict so the numbers
+  // are captured whether or not a route is over budget. Write failures
+  // (exit 2) earlier in the loop bail before this point, which is fine —
+  // a partial/stale build has nothing meaningful to report.
+  writeReports(reportRoutes, entryCssRows);
 
   console.log("");
 
