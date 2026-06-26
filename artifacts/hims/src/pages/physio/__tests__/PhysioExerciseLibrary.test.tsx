@@ -25,7 +25,22 @@ vi.mock("../components/PhysioSubNav", () => ({
 }));
 
 vi.mock("../components/ExerciseCard", () => ({
-  ExerciseCard: () => <div data-testid="stub-exercise-card" />,
+  ExerciseCard: ({ exercise, onDelete }: {
+    exercise: { id?: number; exerciseName?: string };
+    onDelete?: (ex: unknown) => void;
+  }) => (
+    <div data-testid={`stub-exercise-card-${exercise?.id}`}>
+      <span>{exercise?.exerciseName}</span>
+      {onDelete && (
+        <button
+          data-testid={`stub-exercise-delete-${exercise?.id}`}
+          onClick={() => onDelete(exercise)}
+        >
+          delete
+        </button>
+      )}
+    </div>
+  ),
 }));
 
 const { api } = vi.hoisted(() => ({
@@ -92,5 +107,42 @@ describe("Task #1091: <PhysioExerciseLibrary /> — INVALID_BODY surfacing", () 
         }),
       );
     });
+  });
+});
+
+describe("Task #1896: <PhysioExerciseLibrary /> — delete INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when delete returns INVALID_BODY", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    api.listLibraryExercises.mockResolvedValue({
+      exercises: [{ id: 7, exerciseName: "Standing hamstring stretch" }],
+    });
+    api.deleteLibraryExercise.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            exerciseId: { _errors: ["Invalid id"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioExerciseLibrary />);
+
+    fireEvent.click(await screen.findByTestId("stub-exercise-delete-7"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Delete failed",
+          variant: "destructive",
+          description: expect.stringContaining("exerciseId"),
+        }),
+      );
+    });
+
+    confirmSpy.mockRestore();
   });
 });

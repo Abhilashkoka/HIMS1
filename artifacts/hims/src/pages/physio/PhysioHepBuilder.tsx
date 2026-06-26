@@ -509,7 +509,7 @@ export default function PhysioHepBuilder() {
         }
       }
     } catch (e) {
-      toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Send failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSending(false);
     }

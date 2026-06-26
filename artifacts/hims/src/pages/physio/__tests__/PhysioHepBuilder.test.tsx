@@ -395,3 +395,41 @@ describe("Task #1091: <PhysioHepBuilder /> — INVALID_BODY surfacing", () => {
     });
   });
 });
+
+describe("Task #1896: <PhysioHepBuilder /> — send INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when send returns INVALID_BODY", async () => {
+    // A brand-new HEP persists via createHep, then dispatches via
+    // sendHep. The "Send failed" toast must surface the rejected field
+    // when the dispatch endpoint returns INVALID_BODY.
+    api.createHep.mockResolvedValue({ ...EXISTING_HEP, id: 101, hepVersion: 1 });
+    api.sendHep.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            channel: { _errors: ["Invalid channel"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioHepBuilder />);
+    await waitFor(() => expect(api.listLibraryExercises).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId("button-hep-add-custom"));
+
+    fireEvent.click(screen.getByTestId("button-hep-send"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Send failed",
+          variant: "destructive",
+          description: expect.stringContaining("channel"),
+        }),
+      );
+    });
+  });
+});

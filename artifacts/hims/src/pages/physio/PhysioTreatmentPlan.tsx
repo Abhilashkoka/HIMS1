@@ -317,7 +317,7 @@ export default function PhysioTreatmentPlan() {
       const plan = await physioApi.getPlan(planId);
       setExistingPlan(plan);
     } catch (e) {
-      toast({ title: "Consent failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Consent failed", description: describePhysioSaveError(e), variant: "destructive" });
     }
   };
 
@@ -328,7 +328,7 @@ export default function PhysioTreatmentPlan() {
       toast({ title: "Plan cancelled" });
       setLocation(`/physio/episodes/${episodeId}`);
     } catch (e) {
-      toast({ title: "Cancel failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Cancel failed", description: describePhysioSaveError(e), variant: "destructive" });
     }
   };
 

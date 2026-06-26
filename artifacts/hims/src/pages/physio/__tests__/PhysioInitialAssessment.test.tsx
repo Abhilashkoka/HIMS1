@@ -361,3 +361,44 @@ describe("Task #1083: <PhysioInitialAssessment /> — AI suggest button", () => 
     expect(await screen.findByTestId("ai-insight-card")).toBeInTheDocument();
   });
 });
+
+describe("Task #1896: <PhysioInitialAssessment /> — sign INVALID_BODY surfacing", () => {
+  beforeEach(() => {
+    mockParams = { episodeId: String(EPISODE_ID), assessmentId: "42" };
+    api.getAssessment.mockResolvedValue(EXISTING_ASSESSMENT);
+  });
+
+  it("toast description names the offending field when sign returns INVALID_BODY", async () => {
+    api.updateAssessment.mockResolvedValue(EXISTING_ASSESSMENT);
+    api.signAssessment.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            chiefComplaint: { _errors: ["Required"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioInitialAssessment />);
+    await waitFor(() =>
+      expect(screen.getByTestId("textarea-chief-complaint"))
+        .toHaveValue("Right shoulder pain after fall"),
+    );
+
+    fireEvent.click(screen.getByTestId("btn-sign-assessment"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Sign failed",
+          variant: "destructive",
+          description: expect.stringContaining("chiefComplaint"),
+        }),
+      );
+    });
+  });
+});

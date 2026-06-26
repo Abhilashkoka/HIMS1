@@ -311,7 +311,7 @@ export default function PhysioSessionNote() {
       const s = await physioApi.getSession(sessionId);
       setExistingSession(s);
     } catch (e) {
-      toast({ title: "Sign failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Sign failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSigning(false);
     }

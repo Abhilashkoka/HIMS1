@@ -507,7 +507,7 @@ export default function PhysioInitialAssessment() {
       setExistingAssessment(signed);
       toast({ title: "Assessment signed and locked" });
     } catch (e) {
-      toast({ title: "Sign failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Sign failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSigning(false);
     }

@@ -303,3 +303,44 @@ describe("Task #1091: <PhysioSessionNote /> — INVALID_BODY surfacing", () => {
     });
   });
 });
+
+describe("Task #1896: <PhysioSessionNote /> — sign INVALID_BODY surfacing", () => {
+  beforeEach(() => {
+    mockParams = { episodeId: String(EPISODE_ID), sessionId: "88" };
+    api.getSession.mockResolvedValue(EXISTING_SESSION);
+  });
+
+  it("toast description names the offending field when sign returns INVALID_BODY", async () => {
+    api.updateSession.mockResolvedValue(EXISTING_SESSION);
+    api.signSession.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            soapPlan: { _errors: ["Required"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioSessionNote />);
+    await waitFor(() =>
+      expect(screen.getByTestId("textarea-session-subjective"))
+        .toHaveValue("Feeling stronger this week"),
+    );
+
+    fireEvent.click(screen.getByTestId("button-session-sign"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Sign failed",
+          variant: "destructive",
+          description: expect.stringContaining("soapPlan"),
+        }),
+      );
+    });
+  });
+});

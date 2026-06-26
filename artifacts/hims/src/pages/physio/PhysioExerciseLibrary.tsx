@@ -182,7 +182,7 @@ export default function PhysioExerciseLibrary() {
       toast({ title: "Exercise removed" });
       await reload();
     } catch (e) {
-      toast({ title: "Delete failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Delete failed", description: describePhysioSaveError(e), variant: "destructive" });
     }
   };
 

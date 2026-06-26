@@ -308,3 +308,81 @@ describe("Task #1091: <PhysioTreatmentPlan /> — INVALID_BODY surfacing", () =>
     });
   });
 });
+
+describe("Task #1896: <PhysioTreatmentPlan /> — consent + cancel INVALID_BODY surfacing", () => {
+  beforeEach(() => {
+    mockParams = { episodeId: String(EPISODE_ID), planId: "77" };
+    api.getPlan.mockResolvedValue(EXISTING_PLAN);
+  });
+
+  it("consent toast names the offending field when consent returns INVALID_BODY", async () => {
+    api.consentPlan.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            patientConsent: { _errors: ["Expected boolean"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioTreatmentPlan />);
+    await waitFor(() =>
+      expect(screen.getByTestId("input-problem-0"))
+        .toHaveValue("Reduced shoulder ROM"),
+    );
+
+    // The "Patient Consent" section is collapsed by default — open it
+    // so the consent button mounts.
+    fireEvent.click(screen.getByText("Patient Consent"));
+    fireEvent.click(await screen.findByTestId("button-plan-consent"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Consent failed",
+          variant: "destructive",
+          description: expect.stringContaining("patientConsent"),
+        }),
+      );
+    });
+  });
+
+  it("cancel toast names the offending field when cancel returns INVALID_BODY", async () => {
+    api.cancelPlan.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            planStatus: { _errors: ["Invalid transition"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioTreatmentPlan />);
+    await waitFor(() =>
+      expect(screen.getByTestId("input-problem-0"))
+        .toHaveValue("Reduced shoulder ROM"),
+    );
+
+    // The "Cancel plan" button only mounts for an active plan in edit
+    // mode and has no dedicated test-id — resolve it by its label.
+    fireEvent.click(screen.getByText("Cancel plan"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Cancel failed",
+          variant: "destructive",
+          description: expect.stringContaining("planStatus"),
+        }),
+      );
+    });
+  });
+});
