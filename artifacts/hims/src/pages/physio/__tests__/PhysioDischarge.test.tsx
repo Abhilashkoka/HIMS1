@@ -44,6 +44,8 @@ const { api } = vi.hoisted(() => ({
     createDischarge: vi.fn(),
     updateDischarge: vi.fn(),
     sendDischargeLetter: vi.fn(),
+    getDischargeLetter: vi.fn(),
+    emailDischargeLetter: vi.fn(),
     listDischargeLetterSends: vi.fn(),
     ai: vi.fn(),
   },
@@ -593,5 +595,153 @@ describe("Task #1895: <PhysioDischarge /> — email history strip", () => {
     // Wait for the page to settle, then assert the strip is absent.
     await screen.findByTestId("textarea-physio-discharge-outcome");
     expect(screen.queryByTestId("physio-discharge-send-history")).toBeNull();
+  });
+});
+
+describe("Task #1894: <PhysioDischarge /> — warn before re-emailing", () => {
+  const LETTER = {
+    html: "<p>letter</p>",
+    text: "letter",
+    subject: "Discharge letter",
+    recipients: {
+      patient: { name: "Jane Smith", email: "jane@example.com" },
+      referringDoctor: { name: "Dr Patel", email: "patel@example.com" },
+    },
+  };
+
+  function priorSend(over: Record<string, unknown>) {
+    return {
+      id: 1,
+      orgId: 1,
+      branchId: null,
+      dischargeId: BASE_DISCHARGE.id,
+      episodeId: EPISODE_ID,
+      sentBy: 9,
+      sentByName: "Phys Io",
+      recipients: [],
+      recipientEmails: [],
+      success: true,
+      errorMessage: null,
+      attachmentFilename: null,
+      sentAt: "2026-05-05T09:00:00.000Z",
+      createdAt: "2026-05-05T09:00:00.000Z",
+      ...over,
+    };
+  }
+
+  async function openDialogSigned() {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+    api.getDischargeLetter.mockResolvedValue(LETTER);
+    render(<PhysioDischarge />);
+    const signBox = await screen.findByTestId("checkbox-physio-discharge-sign");
+    fireEvent.click(signBox);
+    await waitFor(() => expect(signBox).toBeChecked());
+    fireEvent.click(screen.getByTestId("button-physio-discharge-email"));
+    await screen.findByTestId("dialog-physio-discharge-email");
+  }
+
+  it("shows an inline 'already emailed' warning for a previously emailed recipient", async () => {
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        priorSend({
+          recipients: [{ role: "patient", name: "Jane Smith", email: "jane@example.com" }],
+        }),
+      ],
+    });
+
+    await openDialogSigned();
+
+    expect(
+      screen.getByTestId("warning-physio-discharge-email-patient-resend"),
+    ).toHaveTextContent("Already emailed on 5 May 2026");
+    // The referring clinician was never emailed → no warning for them.
+    expect(
+      screen.queryByTestId("warning-physio-discharge-email-doctor-resend"),
+    ).toBeNull();
+  });
+
+  it("requires a second click to confirm before re-sending to an emailed recipient", async () => {
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        priorSend({
+          recipients: [{ role: "patient", name: "Jane Smith", email: "jane@example.com" }],
+        }),
+      ],
+    });
+    api.emailDischargeLetter.mockResolvedValue({
+      sent: true,
+      recipients: ["jane@example.com"],
+      missing: [],
+    });
+
+    await openDialogSigned();
+
+    const sendBtn = screen.getByTestId("button-physio-discharge-email-send");
+    // First click: armed, not sent.
+    fireEvent.click(sendBtn);
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Already emailed", variant: "destructive" }),
+      ),
+    );
+    expect(api.emailDischargeLetter).not.toHaveBeenCalled();
+    expect(sendBtn).toHaveTextContent("Confirm re-send");
+
+    // Second click: actually sends.
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(api.emailDischargeLetter).toHaveBeenCalledTimes(1));
+  });
+
+  it("sends immediately (no confirm) when no ticked recipient was emailed before", async () => {
+    // History exists but only for the referring clinician; the patient
+    // checkbox stays the only thing that could trigger a confirm.
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        priorSend({
+          recipients: [{ role: "referring_doctor", name: "Dr Patel", email: "patel@example.com" }],
+        }),
+      ],
+    });
+    api.emailDischargeLetter.mockResolvedValue({
+      sent: true,
+      recipients: ["jane@example.com"],
+      missing: [],
+    });
+
+    await openDialogSigned();
+
+    // Untick the referring clinician so only the never-emailed patient remains.
+    fireEvent.click(screen.getByTestId("checkbox-physio-discharge-email-doctor"));
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-email-send"));
+    await waitFor(() => expect(api.emailDischargeLetter).toHaveBeenCalledTimes(1));
+    expect(toastSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Already emailed" }),
+    );
+  });
+
+  it("ignores failed prior sends — a failed attempt does not require confirmation", async () => {
+    api.listDischargeLetterSends.mockResolvedValue({
+      sends: [
+        priorSend({
+          success: false,
+          errorMessage: "SMTP down",
+          recipients: [{ role: "patient", name: "Jane Smith", email: "jane@example.com" }],
+        }),
+      ],
+    });
+    api.emailDischargeLetter.mockResolvedValue({
+      sent: true,
+      recipients: ["jane@example.com"],
+      missing: [],
+    });
+
+    await openDialogSigned();
+
+    expect(
+      screen.queryByTestId("warning-physio-discharge-email-patient-resend"),
+    ).toBeNull();
+    fireEvent.click(screen.getByTestId("button-physio-discharge-email-send"));
+    await waitFor(() => expect(api.emailDischargeLetter).toHaveBeenCalledTimes(1));
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
 import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock, Download, Mail } from "lucide-react";
 import {
@@ -210,6 +210,10 @@ export default function PhysioDischarge() {
   const [emailToPatient, setEmailToPatient] = useState(false);
   const [emailToReferringDoctor, setEmailToReferringDoctor] = useState(false);
   const [emailExtras, setEmailExtras] = useState("");
+  // When a ticked recipient was already emailed, the first click on
+  // "Send email" arms this flag (warning + confirm) instead of sending,
+  // so re-sends always need a conscious second click.
+  const [resendArmed, setResendArmed] = useState(false);
   const [discharge, setDischarge] = useState<PhysioDischargeAssessment | null>(null);
   const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
   const [letterSends, setLetterSends] = useState<PhysioDischargeLetterSend[]>([]);
@@ -247,6 +251,29 @@ export default function PhysioDischarge() {
   }, []);
 
   const isLocked = discharge?.dischargeLetterSent === true;
+
+  // Latest successful email date per recipient role, derived from the
+  // send history already loaded into the page. Used to warn physios
+  // before re-emailing someone who has already received the letter.
+  const lastSuccessfulSendByRole = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of letterSends) {
+      if (!s.success) continue;
+      for (const r of s.recipients ?? []) {
+        const existing = map.get(r.role);
+        if (!existing || new Date(s.sentAt).getTime() > new Date(existing).getTime()) {
+          map.set(r.role, s.sentAt);
+        }
+      }
+    }
+    return map;
+  }, [letterSends]);
+
+  const patientLastEmailed = lastSuccessfulSendByRole.get("patient") ?? null;
+  const doctorLastEmailed = lastSuccessfulSendByRole.get("referring_doctor") ?? null;
+  const needsResendConfirm =
+    (emailToPatient && patientLastEmailed !== null) ||
+    (emailToReferringDoctor && doctorLastEmailed !== null);
 
   const refreshLetterSends = useCallback(async (dischargeId: number) => {
     try {
@@ -500,6 +527,7 @@ export default function PhysioDischarge() {
       setEmailToPatient(Boolean(letter.recipients.patient?.email));
       setEmailToReferringDoctor(Boolean(letter.recipients.referringDoctor?.email));
       setEmailExtras("");
+      setResendArmed(false);
       setEmailDialogOpen(true);
     } catch (e) {
       toast({ title: "Could not load letter", description: (e as Error).message, variant: "destructive" });
@@ -518,6 +546,20 @@ export default function PhysioDischarge() {
       toast({
         title: "Pick a recipient",
         description: "Tick the patient, the referring clinician, or add an email.",
+        variant: "destructive",
+      });
+      return;
+    }
+    // If a ticked recipient already received the letter, require a
+    // conscious second click before re-sending.
+    if (needsResendConfirm && !resendArmed) {
+      setResendArmed(true);
+      const already: string[] = [];
+      if (emailToPatient && patientLastEmailed) already.push("the patient");
+      if (emailToReferringDoctor && doctorLastEmailed) already.push("the referring clinician");
+      toast({
+        title: "Already emailed",
+        description: `${already.join(" and ")} already received this letter. Click again to confirm a re-send.`,
         variant: "destructive",
       });
       return;
@@ -1023,7 +1065,10 @@ export default function PhysioDischarge() {
                 className="mt-1"
                 checked={emailToPatient}
                 disabled={!emailRecipients?.patient?.email}
-                onChange={(e) => setEmailToPatient(e.target.checked)}
+                onChange={(e) => {
+                  setEmailToPatient(e.target.checked);
+                  setResendArmed(false);
+                }}
                 data-testid="checkbox-physio-discharge-email-patient"
               />
               <span>
@@ -1041,6 +1086,14 @@ export default function PhysioDischarge() {
                 ) : (
                   <span className="text-muted-foreground"> — no patient linked</span>
                 )}
+                {patientLastEmailed && (
+                  <span
+                    className="block text-xs text-amber-600 mt-0.5"
+                    data-testid="warning-physio-discharge-email-patient-resend"
+                  >
+                    Already emailed on {formatSendDate(patientLastEmailed)}
+                  </span>
+                )}
               </span>
             </label>
             <label className="flex items-start gap-2 text-sm">
@@ -1049,7 +1102,10 @@ export default function PhysioDischarge() {
                 className="mt-1"
                 checked={emailToReferringDoctor}
                 disabled={!emailRecipients?.referringDoctor?.email}
-                onChange={(e) => setEmailToReferringDoctor(e.target.checked)}
+                onChange={(e) => {
+                  setEmailToReferringDoctor(e.target.checked);
+                  setResendArmed(false);
+                }}
                 data-testid="checkbox-physio-discharge-email-doctor"
               />
               <span>
@@ -1066,6 +1122,14 @@ export default function PhysioDischarge() {
                   </>
                 ) : (
                   <span className="text-muted-foreground"> — no referring clinician on file</span>
+                )}
+                {doctorLastEmailed && (
+                  <span
+                    className="block text-xs text-amber-600 mt-0.5"
+                    data-testid="warning-physio-discharge-email-doctor-resend"
+                  >
+                    Already emailed on {formatSendDate(doctorLastEmailed)}
+                  </span>
                 )}
               </span>
             </label>
@@ -1094,9 +1158,14 @@ export default function PhysioDischarge() {
             <Button
               onClick={() => void handleSendEmail()}
               disabled={emailing}
+              variant={needsResendConfirm && resendArmed ? "destructive" : "default"}
               data-testid="button-physio-discharge-email-send"
             >
-              {emailing ? "Sending…" : "Send email"}
+              {emailing
+                ? "Sending…"
+                : needsResendConfirm && resendArmed
+                  ? "Confirm re-send"
+                  : "Send email"}
             </Button>
           </DialogFooter>
         </DialogContent>
