@@ -59,6 +59,7 @@ export function InboxBellMenu({
     recipientType,
   });
 
+  const safeRows = rows ?? [];
   const hasUnread = unreadCount > 0;
   const badgeLabel = unreadCount > 99 ? "99+" : String(unreadCount);
 
@@ -131,7 +132,7 @@ export function InboxBellMenu({
           <div className="p-4 text-sm text-red-600" data-testid={tid("error")}>
             Couldn't load notifications: {error}
           </div>
-        ) : rows.length === 0 ? (
+        ) : safeRows.length === 0 ? (
           <div
             className="p-6 text-sm text-muted-foreground"
             data-testid={tid("empty")}
@@ -143,7 +144,7 @@ export function InboxBellMenu({
             className="divide-y max-h-[28rem] overflow-y-auto"
             data-testid={tid("list")}
           >
-            {rows.map((r) => (
+            {safeRows.map((r) => (
               <PhysioInboxRowItem
                 key={r.id}
                 row={r}
