@@ -995,9 +995,25 @@ async function runReviewDigest(orgId: number): Promise<void> {
 
   let clinicianDigests = 0;
   let clinicianSkippedAlreadySent = 0;
+  let clinicianSkippedMuted = 0;
   for (const [physioId, reviews] of byPhysio) {
     if (await alreadyDigestSentToday(orgId, physioId, "physio_review_digest")) {
       clinicianSkippedAlreadySent += 1;
+      continue;
+    }
+    // Task #1280 — honour the per-physio mute on `physio_review_digest`
+    // from their personal Notification preferences. Skipping before
+    // `recordPhysioEvent` means no audit row is written, matching the
+    // late-arrival / HEP-alert mute semantics. The admin roll-up arm
+    // below is unaffected (it targets org admins, not the physio).
+    if (
+      await isNotificationMuted({
+        orgId,
+        physioId,
+        notificationType: "physio_review_digest",
+      })
+    ) {
+      clinicianSkippedMuted += 1;
       continue;
     }
     const detail = digestSummary(reviews);
@@ -1072,6 +1088,7 @@ async function runReviewDigest(orgId: number): Promise<void> {
     clinicians: byPhysio.size,
     clinicianDigests,
     clinicianSkippedAlreadySent,
+    clinicianSkippedMuted,
     skippedNoPhysio,
     rollupEnabled,
     adminRecipients,

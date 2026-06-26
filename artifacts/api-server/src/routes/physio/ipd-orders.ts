@@ -31,6 +31,7 @@ import { and, asc, desc, eq, or, isNull } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import { isNotificationMuted } from "../../services/physio/snoozes";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -522,7 +523,19 @@ router.post(
         .where(eq(physioIpdSurgeonAlertsTable.id, alertId))
         .returning();
       // Notify the physio who raised the alert so their queue clears.
-      if (row?.raisedBy) {
+      // Task #1280 — honour the per-physio mute on
+      // `physio_ipd_alert_acknowledged` from the raising physio's
+      // personal Notification preferences. Skipping before
+      // `recordPhysioEvent` means no audit row is written, matching the
+      // late-arrival / HEP-alert mute semantics.
+      const ackMuted =
+        row?.raisedBy != null &&
+        (await isNotificationMuted({
+          orgId,
+          physioId: row.raisedBy,
+          notificationType: "physio_ipd_alert_acknowledged",
+        }));
+      if (row?.raisedBy && !ackMuted) {
         try {
           await recordPhysioEvent("physio_ipd_alert_acknowledged", {
             orgId,

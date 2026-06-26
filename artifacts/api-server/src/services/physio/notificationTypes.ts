@@ -250,6 +250,14 @@ export const PHYSIO_DISPATCH_GATED_TYPES: ReadonlyArray<PhysioNotificationType> 
   "physio_late_arrival",
   "physio_hep_alert",
   "physio_ai_soap_ready",
+  // Task #1280 — completed the remaining physio-recipient types so the
+  // personal mute toggle is honoured at every dispatch site. With these
+  // two added, every `recipient: "physio"` entry in the registry now has
+  // an `isNotificationMuted` guard, so the prefs UI's "coming soon"
+  // tooltip branch is currently unreachable (kept in place for the next
+  // physio-recipient type that gets added before its guard is wired).
+  "physio_review_digest",
+  "physio_ipd_alert_acknowledged",
 ];
 
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {
