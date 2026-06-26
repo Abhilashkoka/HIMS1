@@ -15,7 +15,7 @@
  * table available behind a "Show details" disclosure for users who
  * still want the underlying numbers.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import {
   ArrowLeft,
@@ -155,35 +155,69 @@ export default function PhysioReports() {
     "avgScore" | "mcidAchievementRate"
   >("avgScore");
 
+  // Generation counter used to ignore stale responses. Every time the
+  // loader effect tears down (date-range change, refresh, or unmount)
+  // it bumps the ref; any fetch that was started under an older
+  // generation no-ops when it finally resolves so it can't overwrite
+  // fresh state. A single per-section retry reuses the *current*
+  // generation, so a date change mid-retry still invalidates it.
+  const genRef = useRef(0);
+
+  // Fire a single endpoint into its own slot. Reused by both the
+  // fan-out effect (load everything) and the per-section "Try again"
+  // button (re-fire just one card without disturbing the others).
+  const runOne = useCallback(
+    <T,>(
+      setter: React.Dispatch<React.SetStateAction<Loadable<T>>>,
+      fetcher: (p: { from: string; to: string }) => Promise<T>,
+    ) => {
+      const gen = genRef.current;
+      const p = { from: `${period.from}T00:00:00.000Z`, to: `${period.to}T23:59:59.999Z` };
+      setter({ data: null, error: null, loading: true });
+      fetcher(p).then(
+        (d) => { if (genRef.current === gen) setter({ data: d, error: null, loading: false }); },
+        (e) => { if (genRef.current === gen) setter({ data: null, error: (e as Error).message, loading: false }); },
+      );
+    },
+    [period.from, period.to],
+  );
+
+  // Stable per-section reloaders. Each closes over its own setter +
+  // endpoint so a section can re-fire in isolation; the JSX hands the
+  // matching one to `<Section onRetry>`.
+  const reloadSummary = useCallback(() => runOne(setSummary, (p) => physioApi.reportSummary(p)), [runOne]);
+  const reloadOutcomes = useCallback(() => runOne(setOutcomes, (p) => physioApi.reportOutcomes(p)), [runOne]);
+  const reloadAttendance = useCallback(() => runOne(setAttendance, (p) => physioApi.reportAttendance(p)), [runOne]);
+  const reloadHep = useCallback(() => runOne(setHep, (p) => physioApi.reportHepCompliance(p)), [runOne]);
+  const reloadPerf = useCallback(() => runOne(setPerf, (p) => physioApi.reportPhysioPerformance(p)), [runOne]);
+  const reloadIpd = useCallback(() => runOne(setIpd, (p) => physioApi.reportIpdRehab(p)), [runOne]);
+  const reloadWeekly = useCallback(() => runOne(setWeekly, (p) => physioApi.reportAiWeekly(p)), [runOne]);
+
   useEffect(() => {
-    // Effect cleanup: when the user changes the date range or unmounts
-    // mid-fetch, we must NOT let stale responses overwrite fresh state.
-    // The 6 endpoints fan out in parallel; each setter is gated on the
-    // local `cancelled` flag so the dropped run is a no-op.
-    let cancelled = false;
-    const p = { from: `${period.from}T00:00:00.000Z`, to: `${period.to}T23:59:59.999Z` };
-    setSummary({ data: null, error: null, loading: true });
-    setOutcomes({ data: null, error: null, loading: true });
-    setAttendance({ data: null, error: null, loading: true });
-    setHep({ data: null, error: null, loading: true });
-    setPerf({ data: null, error: null, loading: true });
-    setIpd({ data: null, error: null, loading: true });
-    setWeekly({ data: null, error: null, loading: true });
-    const guard = <T,>(setter: React.Dispatch<React.SetStateAction<Loadable<T>>>) => ({
-      ok: (d: T) => { if (!cancelled) setter({ data: d, error: null, loading: false }); },
-      err: (e: unknown) => { if (!cancelled) setter({ data: null, error: (e as Error).message, loading: false }); },
-    });
-    const s = guard(setSummary); physioApi.reportSummary(p).then(s.ok, s.err);
-    const o = guard(setOutcomes); physioApi.reportOutcomes(p).then(o.ok, o.err);
-    const a = guard(setAttendance); physioApi.reportAttendance(p).then(a.ok, a.err);
-    const h = guard(setHep); physioApi.reportHepCompliance(p).then(h.ok, h.err);
-    const pf = guard(setPerf); physioApi.reportPhysioPerformance(p).then(pf.ok, pf.err);
-    const i = guard(setIpd); physioApi.reportIpdRehab(p).then(i.ok, i.err);
-    const w = guard(setWeekly); physioApi.reportAiWeekly(p).then(w.ok, w.err);
+    // Fan all seven endpoints out in parallel through `runOne`. The
+    // cleanup bumps the generation so any response still in flight when
+    // the date range changes (or the component unmounts) is dropped
+    // instead of clobbering the next window's state.
+    reloadSummary();
+    reloadOutcomes();
+    reloadAttendance();
+    reloadHep();
+    reloadPerf();
+    reloadIpd();
+    reloadWeekly();
     return () => {
-      cancelled = true;
+      genRef.current += 1;
     };
-  }, [period.from, period.to, refreshKey]);
+  }, [
+    refreshKey,
+    reloadSummary,
+    reloadOutcomes,
+    reloadAttendance,
+    reloadHep,
+    reloadPerf,
+    reloadIpd,
+    reloadWeekly,
+  ]);
 
   const s = summary.data;
   // Fallback period derived from the picker's current state, in the
@@ -268,6 +302,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(outcomes.data?.period ?? pickerPeriod)}
         loadable={outcomes}
         testid="section-outcomes"
+        errorNoun="outcome scores"
+        onRetry={reloadOutcomes}
         onDownload={
           outcomes.data && outcomes.data.byScore.length > 0
             ? () => {
@@ -373,6 +409,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(attendance.data?.period ?? pickerPeriod)}
         loadable={attendance}
         testid="section-attendance"
+        errorNoun="attendance trend"
+        onRetry={reloadAttendance}
         onDownload={
           attendance.data && attendance.data.byDay.length > 0
             ? () => {
@@ -517,6 +555,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(hep.data?.period ?? pickerPeriod)}
         loadable={hep}
         testid="section-hep"
+        errorNoun="HEP compliance data"
+        onRetry={reloadHep}
         onDownload={
           hep.data && hep.data.distribution.length > 0
             ? () => {
@@ -657,6 +697,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(ipd.data?.period ?? pickerPeriod)}
         loadable={ipd}
         testid="section-ipd-rehab"
+        errorNoun="IPD rehab episodes"
+        onRetry={reloadIpd}
         onDownload={
           ipd.data && ipd.data.byType.length > 0
             ? () => {
@@ -749,6 +791,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(perf.data?.period ?? pickerPeriod)}
         loadable={perf}
         testid="section-physio-performance"
+        errorNoun="per-physio performance data"
+        onRetry={reloadPerf}
         onDownload={
           perf.data && perf.data.byPhysio.length > 0
             ? () => {
@@ -858,6 +902,8 @@ export default function PhysioReports() {
         subtitle={formatPeriodLabel(weekly.data?.period ?? pickerPeriod)}
         loadable={weekly}
         testid="section-ai-weekly"
+        errorNoun="AI weekly recap"
+        onRetry={reloadWeekly}
       >
         {weekly.data ? (
           <div>
@@ -1050,8 +1096,17 @@ function Kpi({ label, value, suffix, testid }: { label: string; value: number | 
 }
 
 function Section<T>({
-  title, subtitle, loadable, children, testid, onDownload,
-}: { title: string; subtitle?: string; loadable: Loadable<T>; children: React.ReactNode; testid: string; onDownload?: () => void }) {
+  title, subtitle, loadable, children, testid, errorNoun, onRetry, onDownload,
+}: {
+  title: string;
+  subtitle?: string;
+  loadable: Loadable<T>;
+  children: React.ReactNode;
+  testid: string;
+  errorNoun: string;
+  onRetry: () => void;
+  onDownload?: () => void;
+}) {
   return (
     <div className="rounded-md border bg-card mb-6" data-testid={testid}>
       <div className="px-4 py-3 border-b flex items-center justify-between gap-3">
@@ -1077,10 +1132,75 @@ function Section<T>({
         {loadable.loading ? (
           <div className="text-sm text-muted-foreground">Loading…</div>
         ) : loadable.error ? (
-          <div className="text-sm text-red-600" data-testid={`${testid}-error`}>{loadable.error}</div>
+          <SectionError
+            testid={testid}
+            noun={errorNoun}
+            period={subtitle}
+            rawError={loadable.error}
+            onRetry={onRetry}
+          />
         ) : (
           children
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Friendly, action-oriented error state for a single report card.
+ *
+ * Non-technical users get a plain-language sentence (which report
+ * failed, and for which window) plus a "Try again" button that
+ * re-fires *only* this endpoint. The raw `Error.message` from the
+ * rejected fetch is kept one click away behind a "Show details"
+ * disclosure so support can still see the developer-speak when a user
+ * escalates — but it never leads with it.
+ */
+function SectionError({
+  testid, noun, period, rawError, onRetry,
+}: {
+  testid: string;
+  noun: string;
+  period?: string;
+  rawError: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="text-sm" data-testid={`${testid}-error`}>
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="h-4 w-4 text-red-600 mt-0.5 shrink-0" />
+        <div className="flex-1 space-y-2">
+          <p className="text-foreground">
+            We couldn&apos;t load the {noun}
+            {period ? (
+              <>
+                {" "}for <span className="font-medium">{period}</span>
+              </>
+            ) : null}
+            . Try again, or refresh the page if the problem continues.
+          </p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex items-center gap-1 rounded-md border bg-card px-2.5 py-1 text-xs hover:bg-accent"
+            data-testid={`${testid}-retry`}
+          >
+            <RefreshCw className="h-3 w-3" /> Try again
+          </button>
+          <details className="group" data-testid={`${testid}-error-details`}>
+            <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+              <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
+              Show details
+            </summary>
+            <pre
+              className="mt-1 overflow-x-auto whitespace-pre-wrap rounded bg-muted px-2 py-1.5 text-xs text-muted-foreground"
+              data-testid={`${testid}-error-raw`}
+            >
+              {rawError}
+            </pre>
+          </details>
+        </div>
       </div>
     </div>
   );

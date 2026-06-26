@@ -529,3 +529,79 @@ describe("Task #1112: <PhysioReports /> — one failing report does not blank th
     expect(screen.getByTestId("section-hep-error")).toBeInTheDocument();
   });
 });
+
+describe("Task #1267: <PhysioReports /> — humanised per-section error states", () => {
+  it("shows a friendly message, the requested window, and the raw error behind a disclosure", async () => {
+    api.reportHepCompliance.mockReset();
+    api.reportHepCompliance.mockRejectedValue(new Error("hep blew up"));
+
+    render(<PhysioReports />);
+
+    // Pin the picker so the friendly message's window is deterministic.
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2026-04-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2026-05-01" },
+    });
+
+    const hepError = await screen.findByTestId("section-hep-error");
+
+    // Friendly, action-oriented copy — names the report, the window,
+    // and tells the user what to do. No raw "hep blew up" up front.
+    expect(hepError).toHaveTextContent(/We couldn.t load the HEP compliance data/);
+    expect(hepError).toHaveTextContent("Apr 1 – May 1, 2026");
+    expect(hepError).toHaveTextContent(/Try again, or refresh the page/);
+
+    // The raw rejection message stays available behind "Show details"
+    // for support escalations — it lives in the disclosure body, not
+    // the headline.
+    const raw = screen.getByTestId("section-hep-error-raw");
+    expect(raw).toHaveTextContent("hep blew up");
+    expect(screen.getByTestId("section-hep-error-details")).toBeInTheDocument();
+  });
+
+  it("re-fires only the failed endpoint when its 'Try again' button is clicked", async () => {
+    api.reportHepCompliance.mockReset();
+    api.reportHepCompliance.mockRejectedValue(new Error("hep blew up"));
+
+    render(<PhysioReports />);
+
+    // Let the initial fan-out settle: the failed card surfaces its
+    // error and every other card resolves its chart.
+    await screen.findByTestId("section-hep-error");
+    await screen.findByTestId("chart-physio-outcomes");
+
+    const before = {
+      summary: api.reportSummary.mock.calls.length,
+      outcomes: api.reportOutcomes.mock.calls.length,
+      attendance: api.reportAttendance.mock.calls.length,
+      hep: api.reportHepCompliance.mock.calls.length,
+      perf: api.reportPhysioPerformance.mock.calls.length,
+      ipd: api.reportIpdRehab.mock.calls.length,
+      weekly: api.reportAiWeekly.mock.calls.length,
+    };
+
+    // The retry now succeeds — prove the card recovers in place.
+    api.reportHepCompliance.mockReset();
+    api.reportHepCompliance.mockResolvedValue(HEP);
+
+    fireEvent.click(screen.getByTestId("section-hep-retry"));
+
+    // Only the HEP endpoint re-fires; the other six stay untouched so
+    // the retry can't stampede a healthy page.
+    await waitFor(() => {
+      expect(screen.getByTestId("chart-physio-hep")).toBeInTheDocument();
+    });
+    expect(api.reportHepCompliance.mock.calls.length).toBe(1);
+    expect(api.reportSummary.mock.calls.length).toBe(before.summary);
+    expect(api.reportOutcomes.mock.calls.length).toBe(before.outcomes);
+    expect(api.reportAttendance.mock.calls.length).toBe(before.attendance);
+    expect(api.reportPhysioPerformance.mock.calls.length).toBe(before.perf);
+    expect(api.reportIpdRehab.mock.calls.length).toBe(before.ipd);
+    expect(api.reportAiWeekly.mock.calls.length).toBe(before.weekly);
+
+    // The error state is gone now that the card recovered.
+    expect(screen.queryByTestId("section-hep-error")).not.toBeInTheDocument();
+  });
+});
