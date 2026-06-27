@@ -1424,12 +1424,18 @@ vi.mock("@/lib/authFetch", () => ({
 // too — its test reuses the existing `mockedRoles` slot below
 // (Task #484) instead of adding a parallel role override here.
 const { authState } = vi.hoisted(() => ({
-  authState: { accessToken: null as string | null },
+  // Task #1316 — `userId` is mutable so the per-admin persistence tests
+  // can simulate a different admin signing in on the same browser
+  // (the purger comparison-window choice is scoped per user.id). It
+  // defaults to 1 to match the long-standing branch-admin fixture, and
+  // is reset to 1 in that suite's afterEach so it never leaks across
+  // tests.
+  authState: { accessToken: null as string | null, userId: 1 as number },
 }));
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     user: {
-      id: 1,
+      id: authState.userId,
       username: "branchadmin",
       fullName: "Branch Admin",
       email: null,
@@ -16886,5 +16892,129 @@ describe("WebhookSubscriptions disable-confirmation gate (Task #1054)", () => {
     expect(JSON.parse((init?.body as string) ?? "{}")).toMatchObject({
       active: false,
     });
+  });
+});
+
+// Task #1316 — Task #1308 added per-admin persistence for the "vs
+// yesterday / vs 7-day avg" comparison-window selector on the org-admin
+// "Last 24h purger activity" card, so an admin who prefers the steadier
+// 7-day baseline no longer has to re-pick it on every reload. There was
+// no automated test pinning that behaviour, so a future refactor of
+// this page could silently bring back the reset-on-reload bug. These
+// two cases lock both halves of the contract:
+//   1) the choice survives a remount for the same admin, and
+//   2) the choice is scoped per user.id — a different admin signing in
+//      on the same browser gets the default, not the first admin's pick.
+describe("Task #1316: remembered purger comparison window persists per admin", () => {
+  // The file-wide afterEach is scoped inside the very first describe, so
+  // this suite needs its own cleanup hooks to keep the DOM, role
+  // override, fixture and (crucially) localStorage from bleeding across
+  // cases or into the rest of the file.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+    // Start every case with a clean store so a previous run's persisted
+    // baseline can't make a "fell back to default" assertion pass for
+    // the wrong reason.
+    window.localStorage.clear();
+    mockedRoles.push("org_admin");
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    purgerDigestActivityOverride = null;
+    // Reset the simulated signed-in admin back to the file-wide default
+    // (id 1) and clear the per-user persistence so neither leaks into
+    // the next test.
+    authState.userId = 1;
+    window.localStorage.clear();
+  });
+
+  // Radix Select uses pointer-capture APIs JSDOM doesn't ship; polyfill
+  // them (idempotently) so userEvent.click on the trigger doesn't throw
+  // "target.hasPointerCapture is not a function". Mirrors the Task #1309
+  // suite above.
+  {
+    const proto = Element.prototype as unknown as Record<string, unknown>;
+    if (typeof proto.scrollIntoView !== "function") {
+      proto.scrollIntoView = () => undefined;
+    }
+    if (typeof proto.hasPointerCapture !== "function") {
+      proto.hasPointerCapture = () => false;
+    }
+    if (typeof proto.releasePointerCapture !== "function") {
+      proto.releasePointerCapture = () => undefined;
+    }
+    if (typeof proto.setPointerCapture !== "function") {
+      proto.setPointerCapture = () => undefined;
+    }
+  }
+
+  // Pick "vs 7-day avg" through the live Radix Select so the test
+  // exercises the real onValueChange → setPurgerActivityBaseline →
+  // writeLS path (not a hand-poked localStorage value), then return the
+  // trigger so the caller can assert its rendered label.
+  async function pickSevenDayAvg(user: ReturnType<typeof userEvent.setup>) {
+    const trigger = await screen.findByTestId("select-purger-digest-baseline");
+    // Defaults to "vs yesterday" before the admin touches it.
+    expect(trigger).toHaveTextContent("vs yesterday");
+    await user.click(trigger);
+    const avg7dOption = await screen.findByTestId(
+      "option-purger-baseline-avg7d",
+    );
+    await user.click(avg7dOption);
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("vs 7-day avg");
+    });
+    return trigger;
+  }
+
+  it("keeps 'vs 7-day avg' selected after the page is remounted (reload) for the same admin", async () => {
+    authState.userId = 1;
+
+    vi.useRealTimers(); // userEvent + radix Select need real timers
+    const user = userEvent.setup();
+
+    const first = renderPage();
+    await pickSevenDayAvg(user);
+
+    // Simulate a reload: tear the page down and mount it fresh. The
+    // selector's lazy initial state must hydrate from the persisted
+    // per-user choice rather than snapping back to the default.
+    first.unmount();
+
+    renderPage();
+    const triggerAfterReload = await screen.findByTestId(
+      "select-purger-digest-baseline",
+    );
+    expect(triggerAfterReload).toHaveTextContent("vs 7-day avg");
+    expect(triggerAfterReload).not.toHaveTextContent("vs yesterday");
+  });
+
+  it("falls back to the default ('vs yesterday') for a different admin on the same browser", async () => {
+    // Admin #1 picks the steadier 7-day baseline; this writes their
+    // per-user key into the shared localStorage.
+    authState.userId = 1;
+
+    vi.useRealTimers(); // userEvent + radix Select need real timers
+    const user = userEvent.setup();
+
+    const first = renderPage();
+    await pickSevenDayAvg(user);
+    first.unmount();
+
+    // A different admin now signs in on the same browser. Because the
+    // persistence is scoped per user.id, admin #2 has no stored choice
+    // and must see the default "vs yesterday" — never admin #1's pick.
+    authState.userId = 2;
+
+    renderPage();
+    const triggerForSecondAdmin = await screen.findByTestId(
+      "select-purger-digest-baseline",
+    );
+    expect(triggerForSecondAdmin).toHaveTextContent("vs yesterday");
+    expect(triggerForSecondAdmin).not.toHaveTextContent("vs 7-day avg");
   });
 });
