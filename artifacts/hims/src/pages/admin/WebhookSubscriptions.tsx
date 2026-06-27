@@ -3985,10 +3985,22 @@ export function PurgeHistoryCsvExportButton(props: {
     props.endpoint === "purge-history.csv"
       ? (["public-api-webhook-purge-history"] as const)
       : (["public-api-shared-view-events-purge-history"] as const);
+  // Mirror the parent poller's fetcher (same key + same limit). This
+  // observer stays `enabled: false` so it never fires a request on its
+  // own — it only reads the cache the parent poller fills. Supplying
+  // the matching queryFn keeps the shared Query object well-formed
+  // regardless of observer ordering, so React Query never warns that
+  // this key has no queryFn (which otherwise floods the test output
+  // whenever an org-admin render brings the parent poller online).
+  const trendFetchUrl =
+    props.endpoint === "purge-history.csv"
+      ? "/public-api/webhooks/purge-history?limit=60"
+      : "/public-api/webhooks/shared-view-events/purge-history?limit=60";
   const trendCacheQuery = useQuery<{
     runs: Array<{ ranAt: string }>;
   }>({
     queryKey: [...trendQueryKey],
+    queryFn: () => jsonFetch(trendFetchUrl),
     enabled: false,
   });
   const latestTickAt = trendCacheQuery.data?.runs?.[0]?.ranAt ?? null;
