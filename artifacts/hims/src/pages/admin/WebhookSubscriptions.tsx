@@ -2009,17 +2009,30 @@ export function DeliveryAlertSnoozeControl({
       : org != null
         ? "org default"
         : "platform default";
-  // Task #1306 — derive the source of the effective consec-failures
-  // threshold so the inline chip can colour itself accordingly. The
+  // Task #1306 / #1321 — derive the source of each effective threshold
+  // so the inline chips can colour themselves accordingly. The
   // resolution order on the server is sub override > org override >
-  // platform default.
-  const consecSource: "sub" | "org" | "platform" =
-    state?.consecFailuresOverride != null
-      ? "sub"
-      : state?.orgConsecFailures != null
-        ? "org"
-        : "platform";
-  const thresholdChip = state ? (
+  // platform default. All three thresholds (consec-failures,
+  // failure-window hours, cooldown hours) get the same treatment so
+  // on-call engineers see a full at-a-glance picture per row.
+  const sourceOf = (
+    sub: number | null,
+    org: number | null,
+  ): "sub" | "org" | "platform" =>
+    sub != null ? "sub" : org != null ? "org" : "platform";
+  const consecSource = sourceOf(
+    state?.consecFailuresOverride ?? null,
+    state?.orgConsecFailures ?? null,
+  );
+  const failureHoursSource = sourceOf(
+    state?.failureHoursOverride ?? null,
+    state?.orgFailureHours ?? null,
+  );
+  const cooldownSource = sourceOf(
+    state?.cooldownHoursOverride ?? null,
+    state?.orgCooldownHours ?? null,
+  );
+  const thresholdChips = state ? (
     (() => {
       const styles = {
         sub: "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950 dark:text-blue-200",
@@ -2030,26 +2043,60 @@ export function DeliveryAlertSnoozeControl({
         sub: "this row's override",
         org: "org default",
         platform: "platform default",
-      }[consecSource];
-      const subVal = state.consecFailuresOverride;
-      const orgVal = state.orgConsecFailures;
-      const envVal = state.envConsecFailures;
+      } as const;
       const fmt = (n: number | null) => (n == null ? "—" : String(n));
+      // The tooltip lists all three thresholds + every source, shared
+      // verbatim across the three chips so hovering any one gives the
+      // complete tuning picture.
       const tooltip =
-        `Pages after ${state.consecFailuresThreshold} consecutive failures (${sourceLabel}).\n`
-        + `• This row: ${fmt(subVal)}\n`
-        + `• Org default: ${fmt(orgVal)}\n`
-        + `• Platform default: ${envVal}`;
+        `Effective alert tuning for this row:\n`
+        + `\n`
+        + `Consecutive failures: ≥${state.consecFailuresThreshold} (${sourceLabel[consecSource]})\n`
+        + `• This row: ${fmt(state.consecFailuresOverride)}\n`
+        + `• Org default: ${fmt(state.orgConsecFailures)}\n`
+        + `• Platform default: ${state.envConsecFailures}\n`
+        + `\n`
+        + `Failure window: ${state.failureHoursThreshold}h (${sourceLabel[failureHoursSource]})\n`
+        + `• This row: ${fmt(state.failureHoursOverride)}\n`
+        + `• Org default: ${fmt(state.orgFailureHours)}\n`
+        + `• Platform default: ${state.envFailureHours}\n`
+        + `\n`
+        + `Cooldown: ${state.cooldownHours}h (${sourceLabel[cooldownSource]})\n`
+        + `• This row: ${fmt(state.cooldownHoursOverride)}\n`
+        + `• Org default: ${fmt(state.orgCooldownHours)}\n`
+        + `• Platform default: ${state.envCooldownHours}`;
+      const chipClass = (source: "sub" | "org" | "platform") =>
+        `inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-mono ${styles[source]}`;
       return (
-        <span
-          className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-mono ${styles[consecSource]}`}
-          data-testid={`chip-delivery-alert-threshold-${subscriptionId}`}
-          data-source={consecSource}
-          data-effective={state.consecFailuresThreshold}
-          title={tooltip}
-        >
-          ≥{state.consecFailuresThreshold} fails
-        </span>
+        <>
+          <span
+            className={chipClass(consecSource)}
+            data-testid={`chip-delivery-alert-threshold-${subscriptionId}`}
+            data-source={consecSource}
+            data-effective={state.consecFailuresThreshold}
+            title={tooltip}
+          >
+            ≥{state.consecFailuresThreshold} fails
+          </span>
+          <span
+            className={chipClass(failureHoursSource)}
+            data-testid={`chip-delivery-alert-failure-hours-${subscriptionId}`}
+            data-source={failureHoursSource}
+            data-effective={state.failureHoursThreshold}
+            title={tooltip}
+          >
+            {state.failureHoursThreshold}h window
+          </span>
+          <span
+            className={chipClass(cooldownSource)}
+            data-testid={`chip-delivery-alert-cooldown-${subscriptionId}`}
+            data-source={cooldownSource}
+            data-effective={state.cooldownHours}
+            title={tooltip}
+          >
+            {state.cooldownHours}h cooldown
+          </span>
+        </>
       );
     })()
   ) : null;
@@ -2070,7 +2117,7 @@ export function DeliveryAlertSnoozeControl({
         className="inline-flex items-center gap-1"
         data-testid={`block-delivery-alert-snooze-${subscriptionId}`}
       >
-        {thresholdChip}
+        {thresholdChips}
         <span
           className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
           data-testid={`text-delivery-alert-snoozed-${subscriptionId}`}
@@ -2098,7 +2145,7 @@ export function DeliveryAlertSnoozeControl({
       className="inline-flex items-center gap-1"
       data-testid={`block-delivery-alert-row-${subscriptionId}`}
     >
-      {thresholdChip}
+      {thresholdChips}
     <Popover>
       <PopoverTrigger asChild>
         <Button
