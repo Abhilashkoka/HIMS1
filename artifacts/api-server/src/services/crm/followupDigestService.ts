@@ -168,6 +168,16 @@ export function ensureNotificationPrefsTable(): Promise<void> {
           ADD COLUMN IF NOT EXISTS updated_by INTEGER
             REFERENCES auth_users(id) ON DELETE SET NULL
       `);
+      // Task #1315: per-admin comparison-window choice for the Webhooks
+      // "Last 24h purger activity" card ("prev24h" / "avg7d"). Mirrors
+      // migration 0035 so deployments whose table was bootstrapped at
+      // runtime (rather than provisioned by `migrate`) also gain the
+      // column without a separate step. NULL = never chosen → the read
+      // endpoint falls back to the default ("prev24h").
+      await db.execute(sql`
+        ALTER TABLE user_notification_prefs
+          ADD COLUMN IF NOT EXISTS purger_activity_baseline VARCHAR(16)
+      `);
     })().catch(err => {
       prefsTableReady = null;
       throw err;

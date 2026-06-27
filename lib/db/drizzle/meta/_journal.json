@@ -260,6 +260,13 @@
       "when": 1782345628000,
       "tag": "0034_patients_registered_at",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1782345629000,
+      "tag": "0035_user_notification_prefs_purger_baseline",
+      "breakpoints": true
     }
   ]
 }

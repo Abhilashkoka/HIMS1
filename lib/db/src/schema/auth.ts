@@ -459,6 +459,15 @@ export const userNotificationPrefsTable = pgTable("user_notification_prefs", {
    * per-org / cross-tenant recipient list.
    */
   alertDigestEmail: boolean("alert_digest_email").notNull().default(true),
+  /**
+   * Per-admin "vs yesterday / vs 7-day avg" comparison-window choice for
+   * the Last-24h purger activity card (Task #1315). Stored here so the
+   * preference follows the admin across browsers/machines, not just the
+   * localStorage same-device fast-path. NULL means "never chosen" and the
+   * read endpoint falls back to the default ("prev24h"). Only "prev24h"
+   * and "avg7d" are written.
+   */
+  purgerActivityBaseline: varchar("purger_activity_baseline", { length: 16 }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   /**
    * Task #713: id of the actor who last wrote this row. Nullable

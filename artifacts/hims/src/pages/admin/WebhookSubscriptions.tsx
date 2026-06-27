@@ -15324,17 +15324,69 @@ export default function WebhookSubscriptions() {
   const [purgerActivityBaseline, setPurgerActivityBaselineState] = useState<
     "prev24h" | "avg7d"
   >(() => readPersistedPurgerBaseline(user?.id));
+  // Task #1315: localStorage is only a same-device fast-path. The
+  // authoritative value lives on the per-user notification-prefs
+  // endpoint so the choice follows the admin across browsers/machines.
+  // `serverSyncedRef` ensures the server value is applied at most once
+  // per signed-in user (so a later background refetch can't clobber a
+  // fresh choice); `touchedRef` records that the admin picked a value
+  // this session so an in-flight server read never overwrites it.
+  const purgerBaselineServerSyncedRef = useRef(false);
+  const purgerBaselineTouchedRef = useRef(false);
   useEffect(() => {
+    // A different admin signed in on the same browser — reset to their
+    // localStorage fast-path value and re-arm the server hydration.
+    purgerBaselineServerSyncedRef.current = false;
+    purgerBaselineTouchedRef.current = false;
     setPurgerActivityBaselineState(readPersistedPurgerBaseline(user?.id));
   }, [user?.id]);
   const setPurgerActivityBaseline = useCallback(
     (value: "prev24h" | "avg7d") => {
+      purgerBaselineTouchedRef.current = true;
       setPurgerActivityBaselineState(value);
       const key = purgerBaselineKeyFor(user?.id);
       if (key) writeLS(key, value);
+      // Persist server-side so the choice follows the admin everywhere.
+      // Best-effort: the localStorage fast-path above keeps the choice
+      // on this device even if the PATCH fails (offline / transient).
+      void authFetch(`${API}/auth/me/notification-prefs`, {
+        method: "PATCH",
+        body: JSON.stringify({ purgerActivityBaseline: value }),
+      })
+        .then(() => {
+          qc.setQueryData<{ purgerActivityBaseline?: "prev24h" | "avg7d" }>(
+            ["auth-me-notification-prefs"],
+            (prev) => ({ ...(prev ?? {}), purgerActivityBaseline: value }),
+          );
+        })
+        .catch(() => {
+          /* keep local fast-path; nothing else to do */
+        });
     },
-    [user?.id],
+    [user?.id, qc],
   );
+  // Hydrate the selector from the server preference once it loads, so an
+  // admin arriving on a fresh browser sees the value they last chose
+  // anywhere — not the localStorage default. Applied only when the admin
+  // hasn't already picked a value this session.
+  const notificationPrefsQuery = useQuery<{
+    purgerActivityBaseline?: "prev24h" | "avg7d";
+  }>({
+    queryKey: ["auth-me-notification-prefs"],
+    queryFn: () => jsonFetch(`/auth/me/notification-prefs`),
+    enabled: user?.id != null,
+    staleTime: 5 * 60_000,
+  });
+  useEffect(() => {
+    const serverValue = notificationPrefsQuery.data?.purgerActivityBaseline;
+    if (serverValue !== "prev24h" && serverValue !== "avg7d") return;
+    if (purgerBaselineServerSyncedRef.current) return;
+    purgerBaselineServerSyncedRef.current = true;
+    if (purgerBaselineTouchedRef.current) return;
+    setPurgerActivityBaselineState(serverValue);
+    const key = purgerBaselineKeyFor(user?.id);
+    if (key) writeLS(key, serverValue);
+  }, [notificationPrefsQuery.data, user?.id]);
   const purgerDigestActivityQuery = useQuery<{
     windowFrom: string;
     windowTo: string;

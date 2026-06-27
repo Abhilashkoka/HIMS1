@@ -329,6 +329,7 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
              p.health_drop_threshold,
              p.override_digest_email,
              p.alert_digest_email,
+             p.purger_activity_baseline,
              p.updated_at,
              p.updated_by,
              u.username  AS updated_by_username,
@@ -344,6 +345,7 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       health_drop_threshold?: number | null;
       override_digest_email?: boolean;
       alert_digest_email?: boolean;
+      purger_activity_baseline?: string | null;
       updated_at?: string | Date | null;
       updated_by?: number | null;
       updated_by_username?: string | null;
@@ -360,6 +362,8 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
       overrideDigestEmail: row ? row.override_digest_email !== false : true,
       alertDigestEmail: row ? row.alert_digest_email !== false : true,
+      purgerActivityBaseline:
+        row?.purger_activity_baseline === "avg7d" ? "avg7d" : "prev24h",
       updatedAt:
         rawUpdatedAt == null
           ? null
@@ -394,6 +398,9 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       .optional(),
     overrideDigestEmail: z.boolean().optional(),
     alertDigestEmail: z.boolean().optional(),
+    // Per-admin comparison-window choice for the purger activity card
+    // (Task #1315). Only the two known selector values are accepted.
+    purgerActivityBaseline: z.enum(["prev24h", "avg7d"]).optional(),
   }).safeParse(req.body);
   if (
     !body.success ||
@@ -401,7 +408,8 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       body.data.healthDropDigestEmail === undefined &&
       body.data.healthDropThreshold === undefined &&
       body.data.overrideDigestEmail === undefined &&
-      body.data.alertDigestEmail === undefined)
+      body.data.alertDigestEmail === undefined &&
+      body.data.purgerActivityBaseline === undefined)
   ) {
     res.status(400).json({ error: "No supported preference fields supplied" });
     return;
@@ -421,7 +429,8 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
              health_drop_digest_email,
              health_drop_threshold,
              override_digest_email,
-             alert_digest_email
+             alert_digest_email,
+             purger_activity_baseline
         FROM user_notification_prefs
        WHERE user_id = ${req.user.userId}
        LIMIT 1
@@ -432,6 +441,7 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       health_drop_threshold?: number | null;
       override_digest_email?: boolean;
       alert_digest_email?: boolean;
+      purger_activity_baseline?: string | null;
     } | undefined;
 
     const followupEnabled =
@@ -464,21 +474,29 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
         : cur
           ? cur.alert_digest_email !== false
           : true;
+    const purgerActivityBaseline: "prev24h" | "avg7d" =
+      body.data.purgerActivityBaseline !== undefined
+        ? body.data.purgerActivityBaseline
+        : cur && cur.purger_activity_baseline === "avg7d"
+          ? "avg7d"
+          : "prev24h";
 
     const upserted = await db.execute(sql`
       INSERT INTO user_notification_prefs
         (user_id, followup_digest_email, health_drop_digest_email,
          health_drop_threshold, override_digest_email, alert_digest_email,
-         updated_at, updated_by)
+         purger_activity_baseline, updated_at, updated_by)
       VALUES (${req.user.userId}, ${followupEnabled}, ${healthDropEnabled},
               ${healthDropThreshold}, ${overrideDigestEnabled},
-              ${alertDigestEnabled}, NOW(), ${req.user.userId})
+              ${alertDigestEnabled}, ${purgerActivityBaseline}, NOW(),
+              ${req.user.userId})
       ON CONFLICT (user_id) DO UPDATE
          SET followup_digest_email = EXCLUDED.followup_digest_email,
              health_drop_digest_email = EXCLUDED.health_drop_digest_email,
              health_drop_threshold = EXCLUDED.health_drop_threshold,
              override_digest_email = EXCLUDED.override_digest_email,
              alert_digest_email = EXCLUDED.alert_digest_email,
+             purger_activity_baseline = EXCLUDED.purger_activity_baseline,
              updated_at = NOW(),
              updated_by = EXCLUDED.updated_by
       RETURNING updated_at
@@ -494,6 +512,7 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
       healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
       overrideDigestEmail: overrideDigestEnabled,
       alertDigestEmail: alertDigestEnabled,
+      purgerActivityBaseline,
       updatedAt:
         rawUpdatedAt == null
           ? null
