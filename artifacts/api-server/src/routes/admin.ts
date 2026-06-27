@@ -34,7 +34,12 @@ import {
   runPurgerDigest,
   listPurgerDigestLog,
   collectPurgerActivity,
+  getPurgerDigestRecipients,
 } from "../services/webhook-purger-digest";
+import {
+  getDigestOverdueAlertState,
+  getDigestOverdueRepeatHours,
+} from "../services/webhook-purger-digest-overdue-alert";
 import {
   getPurgerAlertSettings,
   updatePurgerAlertSettings,
@@ -1564,6 +1569,32 @@ router.get("/admin/webhook-purger-digest-log", ...adminOnly, async (req, res) =>
     res.json({ smtpConfigured: isEmailConfigured(), entries });
   } catch (err) { dbError(res, err); }
 });
+
+// Task #1409 — read-only snapshot of the passive "digest overdue"
+// email alerter's singleton state row so the Webhooks page can show
+// admins whether (and when) the overdue alert email last went out,
+// without making them dig through their inbox. The recipient count
+// reflects the current digest recipient list (the same audience the
+// alert email targets) and the repeat window mirrors the throttle the
+// alerter applies between reminder emails.
+router.get(
+  "/admin/webhook-purger-digest-overdue-alert-state",
+  ...adminOnly,
+  async (_req, res) => {
+    try {
+      const state = await getDigestOverdueAlertState();
+      const settings = await getPurgerDigestSettings();
+      const recipients = await getPurgerDigestRecipients(
+        settings.extraRecipients,
+      );
+      res.json({
+        ...state,
+        repeatHours: getDigestOverdueRepeatHours(),
+        recipientCount: recipients.length,
+      });
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 // ── Webhook Filter Dead-End Digest Settings (Task #599) ──
 // Replaces the env-var-only configuration of the weekly filter dead-end

@@ -140,6 +140,16 @@ function readRepeatHours(): number {
     : DEFAULT_REPEAT_HOURS;
 }
 
+/**
+ * Public accessor for the rate-limit (repeat) window in hours so the
+ * Webhooks admin page can surface "reminders throttled to once every
+ * Nh" in the overdue-alert tooltip without duplicating the env-var
+ * parsing rules.
+ */
+export function getDigestOverdueRepeatHours(): number {
+  return readRepeatHours();
+}
+
 export interface DigestOverdueEvaluationInput {
   /** Sent-at timestamp of the most recent digest log row, or null
    *  when no digest has ever been logged (fresh install / table just

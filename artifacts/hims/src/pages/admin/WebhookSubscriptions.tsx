@@ -15554,6 +15554,29 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #1409 — passive "digest overdue" email alerter state. Shows
+  // admins whether (and when) the overdue alert email last fired, plus
+  // the recipient count and reminder throttle window in the tooltip,
+  // so they don't have to dig through their inbox to confirm the
+  // passive alert went out. Read-only snapshot of the singleton state
+  // row; polled alongside the digest log.
+  const purgerDigestOverdueAlertStateQuery = useQuery<{
+    state: "healthy" | "alerting";
+    stateSince: string;
+    lastOverdueHours: number;
+    lastAlertSentAt: string | null;
+    lastRecoverySentAt: string | null;
+    updatedAt: string;
+    repeatHours: number;
+    recipientCount: number;
+  }>({
+    queryKey: ["admin-webhook-purger-digest-overdue-alert-state"],
+    queryFn: () =>
+      jsonFetch("/admin/webhook-purger-digest-overdue-alert-state"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
   // Task #516 — digest schedule (hour/minute/timezone) for the hover
   // tooltip on the "Last digest sent" line. Reuses the existing settings
   // endpoint so the card and the admin schedule editor cannot disagree.
@@ -15598,6 +15621,27 @@ export default function WebhookSubscriptions() {
     const mo = Math.floor(d / 30);
     return `${mo} month${mo === 1 ? "" : "s"} ago`;
   };
+
+  // Task #1409 — derive the "Overdue alert last emailed" line + tooltip
+  // from the passive alerter's singleton state row. We surface the
+  // last_alert_sent_at timestamp (the most recent overdue email send),
+  // with a tooltip carrying the absolute timestamp, the recipient count
+  // and the reminder throttle window so admins can confirm the passive
+  // alert fired and to whom without opening their inbox.
+  const purgerDigestOverdueEmailedInfo = useMemo(() => {
+    const s = purgerDigestOverdueAlertStateQuery.data;
+    if (!s || !s.lastAlertSentAt) return null;
+    const recipientLabel =
+      s.recipientCount === 1 ? "1 recipient" : `${s.recipientCount} recipients`;
+    const tooltip =
+      `Overdue alert last emailed at ${s.lastAlertSentAt}` +
+      ` • Sent to ${recipientLabel}` +
+      ` • Reminders throttled to once every ${s.repeatHours}h while overdue`;
+    return {
+      relative: formatDigestRelative(s.lastAlertSentAt),
+      tooltip,
+    };
+  }, [purgerDigestOverdueAlertStateQuery.data]);
 
   // Human label for each status — keeps the tooltip and the badge text
   // in sync with the server-side `PurgerDigestStatus` union.
@@ -16022,6 +16066,32 @@ export default function WebhookSubscriptions() {
                   >
                     <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                     Digest overdue
+                  </span>
+                ) : null}
+                {/*
+                  Task #1409 — "Overdue alert last emailed: <relative>"
+                  beside the chip so admins can confirm the passive
+                  overdue-digest email actually went out (and to whom)
+                  without opening their inbox. Sourced from the
+                  read-only singleton state snapshot. Gated on the
+                  overdue chip so it only surfaces while the digest is
+                  actually overdue (per spec: "beside the chip"), not
+                  as stale history once the digest has recovered.
+                */}
+                {purgerDigestOverdueInfo && purgerDigestOverdueEmailedInfo ? (
+                  <span
+                    className="ml-2 text-[11px] text-muted-foreground"
+                    data-testid="text-purger-digest-overdue-emailed"
+                    title={purgerDigestOverdueEmailedInfo.tooltip}
+                    aria-label={purgerDigestOverdueEmailedInfo.tooltip}
+                  >
+                    Overdue alert last emailed:{" "}
+                    <span
+                      className="font-medium text-foreground"
+                      data-testid="text-purger-digest-overdue-emailed-when"
+                    >
+                      {purgerDigestOverdueEmailedInfo.relative}
+                    </span>
                   </span>
                 ) : null}
               </p>
