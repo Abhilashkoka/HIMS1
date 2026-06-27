@@ -1740,9 +1740,27 @@ export interface PhysioLateCheckinDayRow {
   lateCount: number;
   totalMinutes: number;
 }
+/**
+ * Task #1272 — per-therapist day bucket. Same shape as
+ * `PhysioLateCheckinDayRow` but carries the `physioId` (null =
+ * unassigned) so the dashboard sparkline can switch to a single
+ * therapist's series when a rollup row is selected, without
+ * re-aggregating client-side.
+ */
+export interface PhysioLateCheckinTherapistDayRow {
+  physioId: number | null;
+  date: string;
+  lateCount: number;
+  totalMinutes: number;
+}
 export interface PhysioLateCheckinSummary {
   range: { from: string; to: string };
-  trend: { from: string; to: string; byDay: PhysioLateCheckinDayRow[] };
+  trend: {
+    from: string;
+    to: string;
+    byDay: PhysioLateCheckinDayRow[];
+    byTherapistDay: PhysioLateCheckinTherapistDayRow[];
+  };
   byTherapist: PhysioLateCheckinTherapistRow[];
 }
 

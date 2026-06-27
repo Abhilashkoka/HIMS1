@@ -435,7 +435,12 @@ export default function PhysioDashboard() {
               the rollup has its own range toggle (Today / Last 7 days)
               so the lead can pivot between "what happened today" and
               "who's been late repeatedly". */}
-          <LateTrendSparkline summary={lateSummary} status={lateSummaryStatus} />
+          <LateTrendSparkline
+            summary={lateSummary}
+            status={lateSummaryStatus}
+            selectedKey={selectedTherapistKey}
+            selectedLabel={selectedTherapistLabel}
+          />
           <LateByTherapistSection
             summary={lateSummary}
             status={lateSummaryStatus}
@@ -2063,13 +2068,35 @@ function DashKpi({ label, value, testid }: { label: string; value: number | stri
 function LateTrendSparkline({
   summary,
   status,
+  selectedKey,
+  selectedLabel,
 }: {
   summary: PhysioLateCheckinSummary | null;
   status: "loading" | "ready" | "error";
+  // Task #1272 — when a therapist row is selected in the rollup the
+  // trend follows that therapist (null = all-therapists trend).
+  selectedKey: string | null;
+  selectedLabel: string | null;
 }) {
   const days = useMemo(() => {
     if (!summary) return [] as { date: string; lateCount: number; totalMinutes: number }[];
-    const byDate = new Map(summary.trend.byDay.map((r) => [r.date, r]));
+    // Task #1272 — when a therapist is selected, build the per-day
+    // series from the per-therapist buckets so the sparkline tracks
+    // that therapist only; otherwise fall back to the all-therapists
+    // `byDay` series. Keys match the rollup: "unassigned" for a NULL
+    // physio_id, String(physioId) otherwise.
+    const byDate = new Map<string, { lateCount: number; totalMinutes: number }>();
+    if (selectedKey != null) {
+      for (const r of summary.trend.byTherapistDay ?? []) {
+        const key = r.physioId == null ? "unassigned" : String(r.physioId);
+        if (key !== selectedKey) continue;
+        byDate.set(r.date, { lateCount: r.lateCount, totalMinutes: r.totalMinutes });
+      }
+    } else {
+      for (const r of summary.trend.byDay) {
+        byDate.set(r.date, { lateCount: r.lateCount, totalMinutes: r.totalMinutes });
+      }
+    }
     const out: { date: string; lateCount: number; totalMinutes: number }[] = [];
     const start = new Date(`${summary.trend.from}T00:00:00Z`);
     const end = new Date(`${summary.trend.to}T00:00:00Z`);
@@ -2084,7 +2111,7 @@ function LateTrendSparkline({
       });
     }
     return out;
-  }, [summary]);
+  }, [summary, selectedKey]);
 
   if (!summary || days.length === 0) {
     return (
@@ -2110,20 +2137,35 @@ function LateTrendSparkline({
     .join(" ");
   const totalLate = days.reduce((acc, d) => acc + d.lateCount, 0);
 
+  const scopeLabel =
+    selectedKey != null && selectedLabel ? selectedLabel : "all therapists";
+
   return (
     <div
       className="px-4 py-3 border-b flex items-center gap-3"
       data-testid="panel-physio-dashboard-late-trend"
+      data-trend-scope={selectedKey ?? "all"}
     >
       <span className="text-xs uppercase tracking-wide text-muted-foreground">
         Last {days.length} days
       </span>
+      {/* Task #1272 — make the active scope explicit so a lead always
+          knows whether the trend follows the selected therapist or
+          the all-therapists series. */}
+      {selectedKey != null && (
+        <span
+          className="text-xs rounded-full bg-amber-100 text-amber-800 px-2 py-0.5"
+          data-testid="chip-physio-dashboard-late-trend-scope"
+        >
+          {scopeLabel}
+        </span>
+      )}
       <svg
         width={W}
         height={H}
         viewBox={`0 0 ${W} ${H}`}
         role="img"
-        aria-label={`Late check-ins per day for the last ${days.length} days`}
+        aria-label={`Late check-ins per day for the last ${days.length} days (${scopeLabel})`}
         data-testid="svg-physio-dashboard-late-trend"
         className="overflow-visible"
       >

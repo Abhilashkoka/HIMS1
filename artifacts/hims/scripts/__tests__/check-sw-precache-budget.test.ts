@@ -14,6 +14,11 @@ import { spawnSync } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_SRC = resolve(__dirname, "..", "check-sw-precache-budget.mjs");
+// The script imports its glob patterns from the sibling
+// `sw-precache-globs.mjs`, so the fixture must copy that dependency
+// next to the script copy or the spawned process throws
+// ERR_MODULE_NOT_FOUND.
+const GLOBS_SRC = resolve(__dirname, "..", "sw-precache-globs.mjs");
 
 // Files that, taken together, satisfy every entry in
 // SW_PRECACHE_GLOBS in check-sw-precache-budget.mjs. Keep this in
@@ -53,6 +58,9 @@ function makeFixture(): Fixture {
   // Copy the script into the fixture so its `__dirname`-relative
   // `dist/public` resolves to the fixture's tree, not the real build.
   copyFileSync(SCRIPT_SRC, scriptCopy);
+  // Copy the sibling glob source the script imports, otherwise the
+  // spawned process fails to resolve `./sw-precache-globs.mjs`.
+  copyFileSync(GLOBS_SRC, join(scriptsDir, "sw-precache-globs.mjs"));
   return { root, scriptCopy, distDir };
 }
 

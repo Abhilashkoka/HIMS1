@@ -183,6 +183,9 @@ describe("check-route-closure-budget.mjs", () => {
       "/admin",
       "/opd",
       "/dashboard",
+      "/ipd",
+      "/pharmacy",
+      "/billing",
     ]);
 
     const login = report.routes.find(

@@ -40,3 +40,4 @@
 - [DrizzleQueryError wraps pg code on .cause](drizzle-error-code-wrapping.md) — route checks `e.code === "23505"` miss unique violations (code is on `e.cause`); fall through to 500 not 409. Walk the cause chain.
 - [Physio e2e RBAC user_roles seeding](physio-e2e-rbac-user-roles-seeding.md) — non-admin must seed user_roles (org_id=1, branch_ids=[branch]); requireRbac hardcodes org1; branch_admin→hospital_admin to get physio_assessments view.
 - [tenant-leak guard CI test pre-existing fail](tenant-leak-guard-ci-test.md) — the routes scan in tenant-leak-guard.test.ts fails on clean checkout (~71 `?? 1` clinical-route backlog) and is NOT in CI; unit-test describes in the same file do pass.
+- [physio_appointments + auth_users org_id ambiguity](physio-reports-orgid-join-ambiguity.md) — auth_users also has org_id; unqualified `WHERE org_id` in physio reports JOIN queries is 42702-ambiguous. Always qualify `physio_appointments.org_id`.

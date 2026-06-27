@@ -230,11 +230,13 @@ describe("Task #1194 — /physio/reports/late-checkins branch isolation", () => 
     expect(therapistIds).toEqual([PHYSIO_A1, PHYSIO_A2].sort());
     expect(byTherapist).toContainEqual({
       physioId: PHYSIO_A1,
+      physioName: null,
       lateCount: 3,
       totalMinutes: 45,
     });
     expect(byTherapist).toContainEqual({
       physioId: PHYSIO_A2,
+      physioName: null,
       lateCount: 1,
       totalMinutes: 5,
     });
@@ -252,6 +254,27 @@ describe("Task #1194 — /physio/reports/late-checkins branch isolation", () => 
     const dayMinutesSum = byDay.reduce((s, d) => s + d.totalMinutes, 0);
     expect(dayLateSum).toBe(4);
     expect(dayMinutesSum).toBe(50);
+
+    // Task #1272 — trend.byTherapistDay powers the dashboard sparkline
+    // following the active therapist filter. It must be branch-scoped
+    // too: only branch A's two therapists may appear (A1 on 3 distinct
+    // days, A2 on 1), never branch B's PHYSIO_B1.
+    const byTherapistDay = res.body.trend.byTherapistDay as Array<{
+      physioId: number | null;
+      date: string;
+      lateCount: number;
+      totalMinutes: number;
+    }>;
+    expect(Array.isArray(byTherapistDay)).toBe(true);
+    const tdPhysioIds = [...new Set(byTherapistDay.map((r) => r.physioId))].sort();
+    expect(tdPhysioIds).toEqual([PHYSIO_A1, PHYSIO_A2].sort());
+    const a1Days = byTherapistDay.filter((r) => r.physioId === PHYSIO_A1);
+    const a2Days = byTherapistDay.filter((r) => r.physioId === PHYSIO_A2);
+    expect(a1Days).toHaveLength(3);
+    expect(a1Days.reduce((s, d) => s + d.lateCount, 0)).toBe(3);
+    expect(a1Days.reduce((s, d) => s + d.totalMinutes, 0)).toBe(45);
+    expect(a2Days).toHaveLength(1);
+    expect(a2Days[0]).toMatchObject({ lateCount: 1, totalMinutes: 5 });
   });
 
   it("org_admin sees both branches merged in byTherapist and trend.byDay", async () => {
@@ -274,6 +297,7 @@ describe("Task #1194 — /physio/reports/late-checkins branch isolation", () => 
     expect(therapistIds).toEqual([PHYSIO_A1, PHYSIO_A2, PHYSIO_B1].sort());
     expect(byTherapist).toContainEqual({
       physioId: PHYSIO_B1,
+      physioName: null,
       lateCount: 5,
       totalMinutes: 150,
     });
@@ -290,5 +314,22 @@ describe("Task #1194 — /physio/reports/late-checkins branch isolation", () => 
     const dayMinutesSum = byDay.reduce((s, d) => s + d.totalMinutes, 0);
     expect(dayLateSum).toBe(9);
     expect(dayMinutesSum).toBe(200);
+
+    // Task #1272 — trend.byTherapistDay merges both branches for an
+    // org admin: A1 (3 days) + A2 (1 day) + B1 (5 days) = 9 rows, and
+    // the per-therapist totals must equal each therapist's seed.
+    const byTherapistDay = res.body.trend.byTherapistDay as Array<{
+      physioId: number | null;
+      date: string;
+      lateCount: number;
+      totalMinutes: number;
+    }>;
+    expect(byTherapistDay).toHaveLength(9);
+    const tdPhysioIds = [...new Set(byTherapistDay.map((r) => r.physioId))].sort();
+    expect(tdPhysioIds).toEqual([PHYSIO_A1, PHYSIO_A2, PHYSIO_B1].sort());
+    const b1Days = byTherapistDay.filter((r) => r.physioId === PHYSIO_B1);
+    expect(b1Days).toHaveLength(5);
+    expect(b1Days.reduce((s, d) => s + d.lateCount, 0)).toBe(5);
+    expect(b1Days.reduce((s, d) => s + d.totalMinutes, 0)).toBe(150);
   });
 });

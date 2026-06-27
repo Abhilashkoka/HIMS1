@@ -595,7 +595,7 @@ router.get(
 
       const branchClause = branchAnd(req, "physio_appointments.branch_id");
 
-      const [byTherapistRes, byDayRes] = await Promise.all([
+      const [byTherapistRes, byDayRes, byTherapistDayRes] = await Promise.all([
         db.execute(sql`
           SELECT
             physio_appointments.physio_id              AS physio_id,
@@ -606,7 +606,7 @@ router.get(
           FROM physio_appointments
           LEFT JOIN auth_users
             ON auth_users.id = physio_appointments.physio_id
-          WHERE org_id = ${org}
+          WHERE physio_appointments.org_id = ${org}
             AND late_by_minutes IS NOT NULL
             AND late_by_minutes > 0
             AND appointment_date BETWEEN ${from}::date AND ${to}::date${branchClause}
@@ -625,6 +625,26 @@ router.get(
             AND late_by_minutes > 0
             AND appointment_date BETWEEN ${trendFrom}::date AND ${to}::date${branchClause}
           GROUP BY appointment_date
+          ORDER BY appointment_date ASC
+        `),
+        // Task #1272 — per-therapist day buckets across the same trend
+        // window so the dashboard sparkline can follow the active
+        // therapist filter (set by clicking a by-therapist rollup row)
+        // without re-aggregating client-side. `physio_id` is grouped
+        // raw (NULL = unassigned) so the frontend can key it the same
+        // way as the rollup ("unassigned" vs String(physioId)).
+        db.execute(sql`
+          SELECT
+            physio_appointments.physio_id AS physio_id,
+            appointment_date              AS date,
+            COUNT(*)::int                 AS late_count,
+            SUM(late_by_minutes)::int     AS total_minutes
+          FROM physio_appointments
+          WHERE org_id = ${org}
+            AND late_by_minutes IS NOT NULL
+            AND late_by_minutes > 0
+            AND appointment_date BETWEEN ${trendFrom}::date AND ${to}::date${branchClause}
+          GROUP BY physio_appointments.physio_id, appointment_date
           ORDER BY appointment_date ASC
         `),
       ]);
@@ -646,10 +666,19 @@ router.get(
         lateCount: Number(r.late_count ?? 0),
         totalMinutes: Number(r.total_minutes ?? 0),
       }));
+      const byTherapistDay = rows<any>(byTherapistDayRes).map((r) => ({
+        physioId: r.physio_id == null ? null : Number(r.physio_id),
+        date:
+          r.date instanceof Date
+            ? r.date.toISOString().slice(0, 10)
+            : String(r.date).slice(0, 10),
+        lateCount: Number(r.late_count ?? 0),
+        totalMinutes: Number(r.total_minutes ?? 0),
+      }));
 
       res.json({
         range: { from, to },
-        trend: { from: trendFrom, to, byDay },
+        trend: { from: trendFrom, to, byDay, byTherapistDay },
         byTherapist,
       });
     } catch (err) {
