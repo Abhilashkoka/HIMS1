@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 
 // Task #1384 — In-flight coverage for the Download CSV handler on
 // the PurgerAlertHistoryPanel in
@@ -8,21 +9,21 @@ import { login } from "./_helpers/auth";
 // (~line 2321).
 //
 // Task #1371 pinned the 500 and network-abort branches of the
-// handler's catch block, but the in-flight state (handler stuck on
-// `await authFetch(...)` for a long time) is still uncovered. If a
-// future change forgets to set a timeout, drops the `finally` that
-// clears `downloadingCsv`, or wires an abort signal wrong, admins
-// could be left staring at a permanently-spinning "Downloading…"
-// button with no way to retry. These specs lock in that:
+// handler's catch block. Task #1396 then added a real bail-out for a
+// stuck download: an AbortController wired into `authFetch`, a visible
+// "Cancel" button while in flight, and a 30s client-side timeout
+// backstop. These specs lock in that:
 //
 //   1. While the CSV fetch is in flight (response delayed but
 //      eventually arriving), the button visibly switches to
 //      "Downloading…" and stays disabled, then re-enables and
 //      restores its label once the response lands.
-//   2. When the response never arrives, the button stays in the
-//      disabled "Downloading…" state for as long as the request is
-//      pending — i.e. there is no silent recovery that would mask a
-//      real hung-server condition from the admin.
+//   2. When the response hangs, the admin can click the Cancel button
+//      to abort the download — the handler aborts the fetch, surfaces a
+//      destructive "Download cancelled" toast, and re-enables the
+//      Download button so they can retry. This is the recovery
+//      contract that replaces the old "stays disabled forever"
+//      behaviour.
 //
 // We don't seed alert-history rows: the handler's in-flight state
 // is independent of body contents, and the panel renders the
@@ -194,19 +195,20 @@ test("Download CSV button shows Downloading… while slow response is in flight,
   await expect(downloadBtn).toHaveText(/Download CSV/);
 });
 
-test("Download CSV button stays disabled while response never arrives (hung server)", async ({
+test("admin can cancel a hung Download CSV and retry (toast + re-enabled button)", async ({
   page,
 }) => {
   const downloadBtn = await openPanelAndGetDownloadButton(page);
 
   // Stall the response indefinitely. The route handler simply
   // never calls `route.fulfill` / `route.abort` / `route.continue`,
-  // so the in-browser fetch stays pending until the page is closed
-  // at the end of the test. This is the closest reproduction of a
-  // hung upstream server we can stage in Playwright.
+  // so the in-browser fetch stays pending until the admin cancels.
+  // This is the closest reproduction of a hung upstream server we
+  // can stage in Playwright.
   //
-  // We intentionally do NOT resolve this promise — Playwright will
-  // tear the route down when the test ends.
+  // We intentionally do NOT resolve this promise — the Cancel button
+  // aborts the in-flight fetch, and Playwright tears the route down
+  // when the test ends.
   await page.route(
     "**/public-api/webhooks/purger-alert-history.csv*",
     async () => {
@@ -228,18 +230,28 @@ test("Download CSV button stays disabled while response never arrives (hung serv
   await expect(downloadBtn).toHaveText(/Downloading…/, { timeout: 2_000 });
   await expect(downloadBtn).toBeDisabled();
 
-  // Sample the button several times across a multi-second window.
-  // The handler today has no timeout/abort — that's exactly the
-  // shape this spec pins: the button stays disabled and shows
-  // "Downloading…" the entire time the request is hung. This locks
-  // in the contract that the UI does not silently recover and
-  // mislead the admin into thinking the export succeeded. If/when
-  // a client-side timeout or user-initiated cancel is introduced,
-  // this spec should be updated to assert the toast + re-enabled
-  // button that recovery surfaces instead.
-  for (const waitMs of [1_500, 1_500, 1_500]) {
-    await page.waitForTimeout(waitMs);
-    await expect(downloadBtn).toHaveText(/Downloading…/);
-    await expect(downloadBtn).toBeDisabled();
-  }
+  // The Cancel affordance appears alongside the spinning button so
+  // the admin has a visible way to bail out of the stuck download.
+  const cancelBtn = page.getByTestId("btn-purger-alert-history-cancel-csv");
+  await expect(cancelBtn).toBeVisible({ timeout: 5_000 });
+  await expect(cancelBtn).toBeEnabled();
+
+  // Hold the in-flight state for a beat to prove the button doesn't
+  // silently recover on its own before the admin acts.
+  await page.waitForTimeout(1_500);
+  await expect(downloadBtn).toHaveText(/Downloading…/);
+  await expect(downloadBtn).toBeDisabled();
+
+  // Clicking Cancel aborts the in-flight fetch. The handler's catch
+  // block recognises the abort (signal.reason "cancel") and surfaces
+  // a destructive "Download cancelled" toast.
+  await cancelBtn.click();
+  await expectToast(page, /Download cancelled/);
+
+  // The `finally` block clears `downloadingCsv`, so the Download
+  // button re-enables with its original label and the Cancel button
+  // disappears — the admin can retry immediately.
+  await expect(downloadBtn).toBeEnabled({ timeout: 5_000 });
+  await expect(downloadBtn).toHaveText(/Download CSV/);
+  await expect(cancelBtn).toBeHidden();
 });

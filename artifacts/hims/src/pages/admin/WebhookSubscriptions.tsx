@@ -2659,6 +2659,13 @@ export function PurgerAlertHistoryPanel() {
   // Task #1292 — disables the Download CSV button while the request
   // is in flight so a double-click can't kick off two downloads.
   const [downloadingCsv, setDownloadingCsv] = useState(false);
+  // Task #1396 — let admins bail out of a stuck CSV download instead
+  // of being stranded on a permanently-spinning "Downloading…" button.
+  // We hold the in-flight request's AbortController so the visible
+  // Cancel button (and the 30s client-side timeout backstop) can abort
+  // the fetch and re-enable the button. The ref is cleared in the
+  // handler's `finally`.
+  const csvAbortRef = useRef<AbortController | null>(null);
   // Task #1335 — quick "Preview" affordance opens the same filtered
   // rows the CSV would contain in a modal table, so on-call leads can
   // peek before downloading and opening Excel during a live incident.
@@ -2891,6 +2898,16 @@ export function PurgerAlertHistoryPanel() {
               // request the inline error already explains.
               disabled={downloadingCsv || range.error !== null}
               onClick={async () => {
+                // Task #1396 — wire an AbortController so the Cancel
+                // button and the 30s timeout backstop can bail out of a
+                // hung download. signal.reason distinguishes a
+                // user-initiated cancel from the timeout so the catch
+                // block can surface the right destructive toast.
+                const controller = new AbortController();
+                csvAbortRef.current = controller;
+                const timeoutId = window.setTimeout(() => {
+                  controller.abort("timeout");
+                }, 30_000);
                 setDownloadingCsv(true);
                 try {
                   const params = new URLSearchParams();
@@ -2902,6 +2919,7 @@ export function PurgerAlertHistoryPanel() {
                   if (range.toIso) params.set("to", range.toIso);
                   const r = await authFetch(
                     `${API}/public-api/webhooks/purger-alert-history.csv?${params.toString()}`,
+                    { signal: controller.signal },
                   );
                   if (!r.ok) {
                     let msg: string;
@@ -2948,12 +2966,39 @@ export function PurgerAlertHistoryPanel() {
                     });
                   }
                 } catch (e) {
-                  toast({
-                    title: "Could not download CSV",
-                    description: e instanceof Error ? e.message : String(e),
-                    variant: "destructive",
-                  });
+                  // Task #1396 — an aborted fetch (Cancel button or the
+                  // 30s timeout) rejects with a DOMException whose name
+                  // is "AbortError". Surface a dedicated destructive
+                  // toast for each so the admin knows the download
+                  // didn't silently succeed and can retry.
+                  const aborted =
+                    controller.signal.aborted ||
+                    (e instanceof DOMException && e.name === "AbortError");
+                  if (aborted) {
+                    const timedOut = controller.signal.reason === "timeout";
+                    toast({
+                      title: timedOut
+                        ? "Download timed out"
+                        : "Download cancelled",
+                      description: timedOut
+                        ? "The CSV download took too long (over 30s) and was" +
+                          " stopped. Try a narrower filter or time range, then" +
+                          " download again."
+                        : "The CSV download was cancelled. You can start it" +
+                          " again whenever you're ready.",
+                      variant: "destructive",
+                    });
+                  } else {
+                    toast({
+                      title: "Could not download CSV",
+                      description:
+                        e instanceof Error ? e.message : String(e),
+                      variant: "destructive",
+                    });
+                  }
                 } finally {
+                  window.clearTimeout(timeoutId);
+                  csvAbortRef.current = null;
                   setDownloadingCsv(false);
                 }
               }}
@@ -2962,6 +3007,26 @@ export function PurgerAlertHistoryPanel() {
               <Download className="h-3.5 w-3.5 mr-1" />
               {downloadingCsv ? "Downloading…" : "Download CSV"}
             </Button>
+            {/* Task #1396 — visible bail-out while a download is in
+                flight. Aborts the in-flight fetch (signal.reason
+                "cancel") so the handler's catch surfaces the
+                "Download cancelled" toast and the `finally` re-enables
+                the Download button. */}
+            {downloadingCsv ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="h-7"
+                onClick={() => {
+                  csvAbortRef.current?.abort("cancel");
+                }}
+                data-testid="btn-purger-alert-history-cancel-csv"
+              >
+                <X className="h-3.5 w-3.5 mr-1" />
+                Cancel
+              </Button>
+            ) : null}
           </div>
           {historyQuery.isLoading ? (
             <p
