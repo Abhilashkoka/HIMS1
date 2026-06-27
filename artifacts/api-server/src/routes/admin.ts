@@ -1905,6 +1905,12 @@ const purgerAlertUpdateSchema = z.object({
   // delivery log. Bounded so a typo can't either disable retention
   // (0) or keep rows forever.
   deliveryRetentionDays: z.number().int().min(1).max(365).optional(),
+  // Task #1317 — admin-configurable retention window (days) and absolute
+  // row cap for the append-only `webhook_purger_alert_history` table.
+  // Bounds mirror the service-layer clamps; retention tops out at 10
+  // years for compliance-heavy installs.
+  historyRetentionDays: z.number().int().min(1).max(3650).optional(),
+  historyMaxRows: z.number().int().min(100).max(1_000_000).optional(),
 }).strict();
 
 router.patch("/admin/webhook-purger-alert-settings", ...adminOnly, async (req, res) => {

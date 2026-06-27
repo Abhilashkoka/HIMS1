@@ -1051,6 +1051,102 @@ describe("pruneOldAlertHistory (Task #1311)", () => {
       delete process.env.WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS;
     }
   });
+
+  // Task #1317 — admins can pick the retention window / row cap in-app.
+  it("round-trips the in-app history retention + max-row overrides", async () => {
+    try {
+      const s = await updatePurgerAlertSettings({
+        historyRetentionDays: 30,
+        historyMaxRows: 250,
+      });
+      expect(s.historyRetentionDays).toBe(30);
+      expect(s.historyMaxRows).toBe(250);
+      const reread = await getPurgerAlertSettings();
+      expect(reread.historyRetentionDays).toBe(30);
+      expect(reread.historyMaxRows).toBe(250);
+    } finally {
+      await db.execute(sql`
+        UPDATE webhook_purger_digest_settings
+           SET alert_history_retention_days = NULL,
+               alert_history_max_rows = NULL
+         WHERE id = 1
+      `);
+    }
+  });
+
+  it("prunes using the in-app retention override, ignoring the env default", async () => {
+    try {
+      // Settings override of 30 days takes precedence even though the
+      // env/hardcoded default is 365.
+      await updatePurgerAlertSettings({ historyRetentionDays: 30 });
+      const now = new Date();
+      const old = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+      const recent = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+      for (const ts of [old, old, recent]) {
+        await db.execute(sql`
+          INSERT INTO webhook_purger_alert_history
+            (purger_type, kind, message, recipients_count, sent_at)
+          VALUES ('delivery_body', 'stall', 'x', 1, ${ts.toISOString()}::timestamptz)
+        `);
+      }
+      const stats = await pruneOldAlertHistory(now);
+      expect(stats.expiredRemoved).toBe(2);
+      const page = await listPurgerAlertHistory({ limit: 100 });
+      expect(page.rows.length).toBe(1);
+    } finally {
+      await db.execute(sql`
+        UPDATE webhook_purger_digest_settings
+           SET alert_history_retention_days = NULL,
+               alert_history_max_rows = NULL
+         WHERE id = 1
+      `);
+    }
+  });
+
+  it("prunes using the in-app max-row override", async () => {
+    try {
+      await updatePurgerAlertSettings({ historyMaxRows: 100 });
+      const s = await getPurgerAlertSettings();
+      expect(s.historyMaxRows).toBe(100);
+      const now = new Date();
+      // Insert 102 fresh rows; the in-app cap of 100 should trim the 2
+      // oldest, leaving exactly 100.
+      for (let i = 0; i < 102; i++) {
+        const ts = new Date(now.getTime() - i * 60_000);
+        await db.execute(sql`
+          INSERT INTO webhook_purger_alert_history
+            (purger_type, kind, message, recipients_count, sent_at)
+          VALUES ('delivery_body', 'stall', ${`o${i}`}, 1, ${ts.toISOString()}::timestamptz)
+        `);
+      }
+      const stats = await pruneOldAlertHistory(now);
+      expect(stats.overflowRemoved).toBe(2);
+      const page = await listPurgerAlertHistory({ limit: 200 });
+      expect(page.rows.length).toBe(100);
+    } finally {
+      await db.execute(sql`
+        UPDATE webhook_purger_digest_settings
+           SET alert_history_retention_days = NULL,
+               alert_history_max_rows = NULL
+         WHERE id = 1
+      `);
+    }
+  });
+
+  it("rejects out-of-range history knobs", async () => {
+    await expect(
+      updatePurgerAlertSettings({ historyRetentionDays: 0 }),
+    ).rejects.toThrow(/historyRetentionDays/);
+    await expect(
+      updatePurgerAlertSettings({ historyRetentionDays: 4000 }),
+    ).rejects.toThrow(/historyRetentionDays/);
+    await expect(
+      updatePurgerAlertSettings({ historyMaxRows: 10 }),
+    ).rejects.toThrow(/historyMaxRows/);
+    await expect(
+      updatePurgerAlertSettings({ historyMaxRows: 2_000_000 }),
+    ).rejects.toThrow(/historyMaxRows/);
+  });
 });
 
 describe("pruneOldWebhookDeliveries (Task #1303)", () => {

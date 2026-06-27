@@ -162,6 +162,20 @@ async function recordAlertHistory(
 export const DEFAULT_ALERT_HISTORY_RETENTION_DAYS = 365;
 export const DEFAULT_ALERT_HISTORY_MAX_ROWS = 5000;
 
+/**
+ * Task #1317 — in-app bounds for the admin-configurable alert-history
+ * retention knobs. The settings row stores NULL when an install has
+ * never picked a value (so `pruneOldAlertHistory` falls back to the env
+ * defaults); once an admin saves a value it is clamped into these
+ * ranges. Retention tops out at 10 years so compliance-heavy installs
+ * can keep a long trail; the row cap allows a wide range so chatty and
+ * quiet installs alike stay bounded.
+ */
+const MIN_ALERT_HISTORY_RETENTION_DAYS = 1;
+const MAX_ALERT_HISTORY_RETENTION_DAYS = 3650;
+const MIN_ALERT_HISTORY_MAX_ROWS = 100;
+const MAX_ALERT_HISTORY_MAX_ROWS = 1_000_000;
+
 function readPositiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return fallback;
@@ -206,7 +220,11 @@ export async function pruneOldAlertHistory(
   };
   try {
     await ensureAlertHistoryTable();
-    const days = readAlertHistoryRetentionDays();
+    // Task #1317 — prefer the admin-configured knobs on the settings
+    // row; `getPurgerAlertSettings` resolves NULL columns to the env
+    // defaults so unconfigured installs keep the historical behaviour.
+    const settings = await getPurgerAlertSettings();
+    const days = settings.historyRetentionDays;
     const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
     const expired = await db.execute(sql`
       DELETE FROM webhook_purger_alert_history
@@ -216,7 +234,7 @@ export async function pruneOldAlertHistory(
       (expired as unknown as { rowCount?: number | null }).rowCount ?? 0,
     );
 
-    const maxRows = readAlertHistoryMaxRows();
+    const maxRows = settings.historyMaxRows;
     const overflow = await db.execute(sql`
       DELETE FROM webhook_purger_alert_history
        WHERE id IN (
@@ -572,6 +590,20 @@ function ensureAlertColumns(): Promise<void> {
           ADD COLUMN IF NOT EXISTS alert_delivery_retention_days INTEGER NOT NULL
             DEFAULT ${sql.raw(String(DEFAULT_ALERT_DELIVERY_RETENTION_DAYS))}
       `);
+      // Task #1317 — admin-configurable retention window (days) and
+      // absolute row cap for the append-only `webhook_purger_alert_history`
+      // table. Both are NULLABLE: NULL means "no in-app override, use the
+      // env defaults" so `pruneOldAlertHistory` preserves the historical
+      // behaviour for installs that have never touched these knobs. Once an
+      // admin saves a value it is clamped into the in-app bounds.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_history_retention_days INTEGER
+      `);
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_history_max_rows INTEGER
+      `);
       // Task #512 — outbound webhook destinations (Slack incoming webhooks,
       // PagerDuty/Opsgenie generic events, MS Teams connectors, etc.) so
       // alert/recovery transitions page on-call instantly. Stored alongside
@@ -688,6 +720,20 @@ export interface PurgerAlertSettings {
    * periods.
    */
   deliveryRetentionDays: number;
+  /**
+   * Task #1317 — effective retention window (days) for the append-only
+   * `webhook_purger_alert_history` table. Resolves the settings-row
+   * override, falling back to the env default
+   * (`WEBHOOK_PURGER_ALERT_HISTORY_RETENTION_DAYS`) when no in-app value
+   * has been saved.
+   */
+  historyRetentionDays: number;
+  /**
+   * Task #1317 — effective absolute row cap for the alert-history table.
+   * Resolves the settings-row override, falling back to the env default
+   * (`WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS`).
+   */
+  historyMaxRows: number;
 }
 
 interface AlertSettingsRow {
@@ -698,6 +744,8 @@ interface AlertSettingsRow {
   alert_webhook_urls: string[] | null;
   alert_signing_secret: string | null;
   alert_delivery_retention_days: number | string | null;
+  alert_history_retention_days: number | string | null;
+  alert_history_max_rows: number | string | null;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -756,7 +804,8 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
   const r = await db.execute(sql`
     SELECT alert_enabled, alert_stall_minutes, alert_consecutive_failures,
            alert_extra_recipients, alert_webhook_urls, alert_signing_secret,
-           alert_delivery_retention_days
+           alert_delivery_retention_days, alert_history_retention_days,
+           alert_history_max_rows
       FROM webhook_purger_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as AlertSettingsRow | undefined;
@@ -769,6 +818,8 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       webhookUrls: [],
       signingSecret: "",
       deliveryRetentionDays: DEFAULT_ALERT_DELIVERY_RETENTION_DAYS,
+      historyRetentionDays: readAlertHistoryRetentionDays(),
+      historyMaxRows: readAlertHistoryMaxRows(),
     };
   }
   // The webhook URL list was already validated on write, so we don't
@@ -812,6 +863,12 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
     deliveryRetentionDays: clampDeliveryRetentionDays(
       Number(row.alert_delivery_retention_days),
     ),
+    // Task #1317 — NULL means "no in-app override"; resolve to the env
+    // default in that case, otherwise clamp the saved value.
+    historyRetentionDays: resolveHistoryRetentionDays(
+      row.alert_history_retention_days,
+    ),
+    historyMaxRows: resolveHistoryMaxRows(row.alert_history_max_rows),
   };
 }
 
@@ -823,6 +880,44 @@ function clampDeliveryRetentionDays(raw: number): number {
   if (n < MIN_ALERT_DELIVERY_RETENTION_DAYS) return MIN_ALERT_DELIVERY_RETENTION_DAYS;
   if (n > MAX_ALERT_DELIVERY_RETENTION_DAYS) return MAX_ALERT_DELIVERY_RETENTION_DAYS;
   return n;
+}
+
+function clampHistoryRetentionDays(raw: number): number {
+  const n = Math.floor(raw);
+  if (n < MIN_ALERT_HISTORY_RETENTION_DAYS) return MIN_ALERT_HISTORY_RETENTION_DAYS;
+  if (n > MAX_ALERT_HISTORY_RETENTION_DAYS) return MAX_ALERT_HISTORY_RETENTION_DAYS;
+  return n;
+}
+
+function clampHistoryMaxRows(raw: number): number {
+  const n = Math.floor(raw);
+  if (n < MIN_ALERT_HISTORY_MAX_ROWS) return MIN_ALERT_HISTORY_MAX_ROWS;
+  if (n > MAX_ALERT_HISTORY_MAX_ROWS) return MAX_ALERT_HISTORY_MAX_ROWS;
+  return n;
+}
+
+/**
+ * Resolve the effective alert-history retention (days). A NULL/blank/
+ * non-positive settings column means "no in-app override" → use the env
+ * default; a stored value is clamped into the in-app bounds.
+ */
+function resolveHistoryRetentionDays(raw: number | string | null): number {
+  if (raw === null || raw === undefined || raw === "") {
+    return readAlertHistoryRetentionDays();
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return readAlertHistoryRetentionDays();
+  return clampHistoryRetentionDays(n);
+}
+
+/** Resolve the effective alert-history row cap (see above). */
+function resolveHistoryMaxRows(raw: number | string | null): number {
+  if (raw === null || raw === undefined || raw === "") {
+    return readAlertHistoryMaxRows();
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return readAlertHistoryMaxRows();
+  return clampHistoryMaxRows(n);
 }
 
 /**
@@ -850,6 +945,10 @@ export interface PurgerAlertSettingsUpdate {
   webhookUrls?: string[];
   /** Task #1303 — retention window (days) for the per-URL delivery log. */
   deliveryRetentionDays?: number;
+  /** Task #1317 — retention window (days) for the alert-history table. */
+  historyRetentionDays?: number;
+  /** Task #1317 — absolute row cap for the alert-history table. */
+  historyMaxRows?: number;
 }
 
 export async function updatePurgerAlertSettings(
@@ -879,6 +978,18 @@ export async function updatePurgerAlertSettings(
       patch.deliveryRetentionDays !== undefined
         ? Number(patch.deliveryRetentionDays)
         : cur.deliveryRetentionDays,
+    // Task #1317 — carried for type completeness; the history knobs are
+    // persisted via dedicated conditional UPDATEs below (NULLABLE columns)
+    // rather than the main UPDATE so unconfigured installs keep falling
+    // back to the env defaults.
+    historyRetentionDays:
+      patch.historyRetentionDays !== undefined
+        ? clampHistoryRetentionDays(Number(patch.historyRetentionDays))
+        : cur.historyRetentionDays,
+    historyMaxRows:
+      patch.historyMaxRows !== undefined
+        ? clampHistoryMaxRows(Number(patch.historyMaxRows))
+        : cur.historyMaxRows,
   };
 
   if (next.webhookUrls.length > 50) {
@@ -909,6 +1020,34 @@ export async function updatePurgerAlertSettings(
     throw new Error("consecutiveFailures must be an integer between 1 and 100");
   }
 
+  // Task #1317 — validate the alert-history knobs up front (only when the
+  // caller actually supplied them) so a bad value rejects the whole save
+  // before we touch the row.
+  if (patch.historyRetentionDays !== undefined) {
+    const n = Number(patch.historyRetentionDays);
+    if (
+      !Number.isInteger(n) ||
+      n < MIN_ALERT_HISTORY_RETENTION_DAYS ||
+      n > MAX_ALERT_HISTORY_RETENTION_DAYS
+    ) {
+      throw new Error(
+        `historyRetentionDays must be an integer between ${MIN_ALERT_HISTORY_RETENTION_DAYS} and ${MAX_ALERT_HISTORY_RETENTION_DAYS}`,
+      );
+    }
+  }
+  if (patch.historyMaxRows !== undefined) {
+    const n = Number(patch.historyMaxRows);
+    if (
+      !Number.isInteger(n) ||
+      n < MIN_ALERT_HISTORY_MAX_ROWS ||
+      n > MAX_ALERT_HISTORY_MAX_ROWS
+    ) {
+      throw new Error(
+        `historyMaxRows must be an integer between ${MIN_ALERT_HISTORY_MAX_ROWS} and ${MAX_ALERT_HISTORY_MAX_ROWS}`,
+      );
+    }
+  }
+
   await pool.query(
     `UPDATE webhook_purger_digest_settings
         SET alert_enabled = $1,
@@ -928,6 +1067,27 @@ export async function updatePurgerAlertSettings(
       next.deliveryRetentionDays,
     ],
   );
+
+  // Task #1317 — the history knobs live in NULLABLE columns where NULL
+  // means "fall back to the env defaults", so we only overwrite them when
+  // the caller explicitly provided a value. This keeps unconfigured
+  // installs on the env-driven behaviour even when other settings change.
+  if (patch.historyRetentionDays !== undefined) {
+    await pool.query(
+      `UPDATE webhook_purger_digest_settings
+          SET alert_history_retention_days = $1, updated_at = NOW()
+        WHERE id = 1`,
+      [clampHistoryRetentionDays(Number(patch.historyRetentionDays))],
+    );
+  }
+  if (patch.historyMaxRows !== undefined) {
+    await pool.query(
+      `UPDATE webhook_purger_digest_settings
+          SET alert_history_max_rows = $1, updated_at = NOW()
+        WHERE id = 1`,
+      [clampHistoryMaxRows(Number(patch.historyMaxRows))],
+    );
+  }
   return await getPurgerAlertSettings();
 }
 

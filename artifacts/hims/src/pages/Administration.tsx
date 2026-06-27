@@ -2872,6 +2872,10 @@ interface PurgerAlertSettingsResponse {
   signingSecret: string;
   /** Task #1303 — retention window (days) for the per-URL delivery log. */
   deliveryRetentionDays: number;
+  /** Task #1317 — retention window (days) for the alert-history table. */
+  historyRetentionDays: number;
+  /** Task #1317 — absolute row cap for the alert-history table. */
+  historyMaxRows: number;
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
   /** Task #1286 — last-success / last-error per configured webhook URL. */
@@ -4324,6 +4328,34 @@ export function PurgerAlertTab() {
               How long per-URL webhook POST attempts are kept before automatic
               cleanup. The latest success and latest error per URL are always
               preserved so this panel still works after long quiet periods.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label>Alert history retention (days)</Label>
+            <Input
+              type="number" min={1} max={3650}
+              value={merged.historyRetentionDays ?? 365}
+              onChange={(e) => setForm((p) => ({ ...p, historyRetentionDays: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-alert-history-retention-days"
+            />
+            <p className="text-xs text-muted-foreground">
+              How long the alert/recovery history shown below is kept before
+              automatic pruning. Older incidents are removed once they fall
+              outside this window (1–3650 days).
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label>Alert history max rows</Label>
+            <Input
+              type="number" min={100} max={1000000} step={100}
+              value={merged.historyMaxRows ?? 5000}
+              onChange={(e) => setForm((p) => ({ ...p, historyMaxRows: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-alert-history-max-rows"
+            />
+            <p className="text-xs text-muted-foreground">
+              Hard cap on the number of history rows kept regardless of age, so
+              a very chatty install stays bounded. The newest rows are always
+              preserved (100–1,000,000 rows).
             </p>
           </div>
         </div>
