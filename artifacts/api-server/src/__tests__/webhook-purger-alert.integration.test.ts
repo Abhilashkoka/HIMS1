@@ -17,11 +17,13 @@ import {
   listPurgerAlertHistory,
   listPurgerAlertState,
   listWebhookDeliverySummaries,
+  postPurgerAlertWebhook,
   pruneOldAlertHistory,
   pruneOldWebhookDeliveries,
   runPurgerAlertTest,
   tickPurgerAlerts,
   updatePurgerAlertSettings,
+  type PurgerAlertWebhookPayload,
 } from "../services/webhook-purger-alert";
 import {
   runPurgerSchedulerTick,
@@ -1456,5 +1458,84 @@ describe("runPurgerSchedulerTick", () => {
     expect(codes).toContain(502);
     expect(codes).toContain(202);
     expect(codes.length).toBe(3);
+  });
+});
+
+describe("postPurgerAlertWebhook — timeout handling (Task #1398)", () => {
+  // Task #1364 added a human-readable "Timed out after Ns" string when a
+  // webhook POST is aborted on the WEBHOOK_TIMEOUT_MS deadline, instead of
+  // the opaque "The operation was aborted" string AbortController hands
+  // back. These tests pin that distinction so a future refactor of
+  // postPurgerAlertWebhook cannot silently regress it.
+  const payload: PurgerAlertWebhookPayload = {
+    purger: "delivery_body",
+    purgerLabel: "Delivery-body purger",
+    kind: "stall",
+    status: "alerting",
+    message: `${TAG} stalled`,
+    since: new Date().toISOString(),
+    dashboardUrl: "https://dash.example.com/webhooks",
+  };
+
+  it("returns 'Timed out after Ns' when the endpoint never responds before the deadline", async () => {
+    const url = `https://slow.example.com/${TAG}/timeout`;
+    // A fetch that never resolves on its own — it only rejects when our
+    // AbortController deadline fires, mirroring how the real fetch
+    // surfaces an aborted request.
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        (
+          _input: Parameters<typeof fetch>[0],
+          init?: Parameters<typeof fetch>[1],
+        ) =>
+          new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal) {
+              signal.addEventListener("abort", () => {
+                const err = new Error("The operation was aborted");
+                err.name = "AbortError";
+                reject(err);
+              });
+            }
+          }),
+      );
+    // Fake only setTimeout/clearTimeout so we can fast-forward past the
+    // 5s deadline without a real wall-clock wait (and without faking the
+    // app's setInterval-driven schedulers).
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resultPromise = postPurgerAlertWebhook(url, payload);
+      // Advance past WEBHOOK_TIMEOUT_MS (5s) so the deadline timer fires,
+      // aborts the fetch, and the catch block synthesizes the timeout
+      // string. advanceTimersByTimeAsync flushes the abort microtask.
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await resultPromise;
+      expect(result.ok).toBe(false);
+      expect(result.statusCode).toBeNull();
+      expect(result.error).toMatch(/^Timed out after \ds$/);
+    } finally {
+      vi.useRealTimers();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("preserves a generic network error verbatim instead of mislabelling it as a timeout", async () => {
+    const url = `https://broken.example.com/${TAG}/dnsfail`;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => {
+        throw new Error("getaddrinfo ENOTFOUND broken.example.com");
+      });
+    try {
+      const result = await postPurgerAlertWebhook(url, payload);
+      expect(result.ok).toBe(false);
+      expect(result.statusCode).toBeNull();
+      expect(result.error).toBe("getaddrinfo ENOTFOUND broken.example.com");
+      // The generic network failure must NOT be dressed up as a timeout.
+      expect(result.error).not.toMatch(/^Timed out after/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
