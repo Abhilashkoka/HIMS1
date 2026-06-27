@@ -2497,6 +2497,8 @@ interface PurgerDigestSettings {
   lastPeriodId: string | null;
   updatedAt: string | null;
   extraRecipients: string[];
+  overdueGraceHours: number;
+  overdueRepeatHours: number;
   smtpConfigured?: boolean;
 }
 
@@ -2705,6 +2707,37 @@ function PurgerDigestTab() {
                 {TIMEZONES.map((tz) => <SelectItem key={tz} value={tz}>{tz}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+        </div>
+
+        <div className="space-y-3 rounded-md border bg-muted/30 px-3 py-3" data-testid="section-purger-digest-overdue-alert">
+          <div>
+            <p className="font-medium text-sm">Overdue-alert tuning</p>
+            <p className="text-xs text-muted-foreground">
+              When a scheduled digest doesn't arrive within the 24h cadence plus the grace window below, admins get an "overdue" email. Relax the grace window during planned maintenance, or quieten the reminder cadence.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label>Grace window (hours, 0–168)</Label>
+              <Input
+                type="number" min={0} max={168}
+                value={merged.overdueGraceHours}
+                onChange={(e) => setForm((p) => ({ ...p, overdueGraceHours: parseInt(e.target.value || "0", 10) }))}
+                data-testid="input-purger-digest-overdue-grace"
+              />
+              <p className="text-xs text-muted-foreground">Extra hours past the 24h cadence before the digest is flagged overdue.</p>
+            </div>
+            <div className="space-y-2">
+              <Label>Reminder cadence (hours, 1–168)</Label>
+              <Input
+                type="number" min={1} max={168}
+                value={merged.overdueRepeatHours}
+                onChange={(e) => setForm((p) => ({ ...p, overdueRepeatHours: parseInt(e.target.value || "1", 10) }))}
+                data-testid="input-purger-digest-overdue-repeat"
+              />
+              <p className="text-xs text-muted-foreground">Minimum hours between repeat reminder emails while the digest stays overdue.</p>
+            </div>
           </div>
         </div>
 

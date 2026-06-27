@@ -267,6 +267,13 @@
       "when": 1782345629000,
       "tag": "0035_user_notification_prefs_purger_baseline",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1782345630000,
+      "tag": "0036_webhook_purger_digest_overdue_tunables",
+      "breakpoints": true
     }
   ]
 }

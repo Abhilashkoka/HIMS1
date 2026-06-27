@@ -38,7 +38,6 @@ import {
 } from "../services/webhook-purger-digest";
 import {
   getDigestOverdueAlertState,
-  getDigestOverdueRepeatHours,
 } from "../services/webhook-purger-digest-overdue-alert";
 import {
   getPurgerAlertSettings,
@@ -1476,6 +1475,10 @@ const purgerDigestUpdateSchema = z.object({
   // as a distribution list — for large groups, route through a mailing list
   // alias.
   extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+  // Task #1408 — overdue-alert grace window + reminder cadence tunables.
+  // Bounds mirror OVERDUE_*_HOURS_{MIN,MAX} in webhook-purger-digest.ts.
+  overdueGraceHours: z.number().int().min(0).max(168).optional(),
+  overdueRepeatHours: z.number().int().min(1).max(168).optional(),
 }).strict();
 
 router.patch("/admin/webhook-purger-digest-settings", ...adminOnly, async (req, res) => {
@@ -1589,7 +1592,7 @@ router.get(
       );
       res.json({
         ...state,
-        repeatHours: getDigestOverdueRepeatHours(),
+        repeatHours: settings.overdueRepeatHours,
         recipientCount: recipients.length,
       });
     } catch (err) { dbError(res, err); }

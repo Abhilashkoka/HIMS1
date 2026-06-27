@@ -44,3 +44,4 @@
 - [OPD e2e real-booking pitfalls](opd-e2e-booking-pitfalls.md) — appointment_number varchar(30) caps branch_code ≤13 (keep TAG short); confirm buttons match by lowercase aria-label, use `/…/i`.
 - [physio_appointments + auth_users org_id ambiguity](physio-reports-orgid-join-ambiguity.md) — auth_users also has org_id; unqualified `WHERE org_id` in physio reports JOIN queries is 42702-ambiguous. Always qualify `physio_appointments.org_id`.
 - [WebhookSubscriptions.test runtime/reporter quirks](webhook-subscriptions-test-runtime.md) — heavy file > 120s bash budget; junit never flushes (lingering handle), default reporter buffer is lost; verify via live stderr grep + `--reporter=dot` F-markers.
+- [Purger digest overdue tunables location](purger-digest-overdue-tunables.md) — editable Purger Digest settings form is Administration.tsx PurgerDigestTab, NOT WebhookSubscriptions.tsx; settings resolve persisted→env→default.

@@ -69,11 +69,68 @@ export interface PurgerDigestSettings extends DigestSettingsLike {
   /** Operator-configured email addresses that always receive the digest
    *  in addition to role-derived recipients. */
   extraRecipients: string[];
+  /** Task #1408 — grace window (hours) the digest-overdue email alerter
+   *  waits past the 24h cadence before flagging the digest as overdue.
+   *  Resolved value: persisted setting first, env override second,
+   *  hardcoded default (2) last. Always a concrete number here. */
+  overdueGraceHours: number;
+  /** Task #1408 — minimum hours between repeat overdue reminder emails
+   *  while the digest stays overdue. Resolved: setting → env → default (24). */
+  overdueRepeatHours: number;
 }
 
 function defaultHourFromEnv(): number {
   const n = Number(process.env["WEBHOOK_PURGER_DIGEST_HOUR_UTC"]);
   return Number.isFinite(n) && n >= 0 && n <= 23 ? Math.floor(n) : 7;
+}
+
+/** Task #1408 — bounds shared by the API validation and the resolver below. */
+export const OVERDUE_GRACE_HOURS_MIN = 0;
+export const OVERDUE_GRACE_HOURS_MAX = 168;
+export const OVERDUE_REPEAT_HOURS_MIN = 1;
+export const OVERDUE_REPEAT_HOURS_MAX = 168;
+const DEFAULT_OVERDUE_GRACE_HOURS = 2;
+const DEFAULT_OVERDUE_REPEAT_HOURS = 24;
+
+/** Env-derived fallback for the overdue grace window (used when the settings
+ *  column is NULL). Mirrors the bounds the UI/API enforce. */
+export function envOverdueGraceHours(): number {
+  const n = Number(process.env["WEBHOOK_PURGER_DIGEST_OVERDUE_GRACE_HOURS"]);
+  return Number.isFinite(n) &&
+    n >= OVERDUE_GRACE_HOURS_MIN &&
+    n <= OVERDUE_GRACE_HOURS_MAX
+    ? Math.floor(n)
+    : DEFAULT_OVERDUE_GRACE_HOURS;
+}
+
+/** Env-derived fallback for the overdue reminder cadence (settings NULL). */
+export function envOverdueRepeatHours(): number {
+  const n = Number(process.env["WEBHOOK_PURGER_DIGEST_OVERDUE_REPEAT_HOURS"]);
+  return Number.isFinite(n) &&
+    n >= OVERDUE_REPEAT_HOURS_MIN &&
+    n <= OVERDUE_REPEAT_HOURS_MAX
+    ? Math.floor(n)
+    : DEFAULT_OVERDUE_REPEAT_HOURS;
+}
+
+function resolveOverdueGraceHours(raw: number | string | null): number {
+  if (raw === null || raw === undefined) return envOverdueGraceHours();
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return envOverdueGraceHours();
+  return Math.max(
+    OVERDUE_GRACE_HOURS_MIN,
+    Math.min(OVERDUE_GRACE_HOURS_MAX, Math.floor(n)),
+  );
+}
+
+function resolveOverdueRepeatHours(raw: number | string | null): number {
+  if (raw === null || raw === undefined) return envOverdueRepeatHours();
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return envOverdueRepeatHours();
+  return Math.max(
+    OVERDUE_REPEAT_HOURS_MIN,
+    Math.min(OVERDUE_REPEAT_HOURS_MAX, Math.floor(n)),
+  );
 }
 
 function ensureSettingsTable(): Promise<void> {
@@ -89,9 +146,23 @@ function ensureSettingsTable(): Promise<void> {
           last_sent_at    TIMESTAMPTZ,
           last_period_id  TEXT,
           extra_recipients TEXT[] NOT NULL DEFAULT '{}',
+          overdue_grace_hours  INTEGER,
+          overdue_repeat_hours INTEGER,
           updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           CONSTRAINT webhook_purger_digest_settings_singleton CHECK (id = 1)
         )
+      `);
+      // Task #1408 — overdue-alert grace + reminder cadence tunables. Added
+      // as a runtime ALTER too (not just CREATE) so DBs whose settings table
+      // was bootstrapped before these columns existed pick them up. NULL means
+      // "fall back to env override, then hardcoded default".
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS overdue_grace_hours INTEGER
+      `);
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS overdue_repeat_hours INTEGER
       `);
       const seedHour = defaultHourFromEnv();
       await db.execute(sql`
@@ -144,6 +215,8 @@ interface SettingsRow {
   last_sent_at: string | Date | null;
   last_period_id: string | null;
   extra_recipients: string[] | null;
+  overdue_grace_hours: number | string | null;
+  overdue_repeat_hours: number | string | null;
   updated_at: string | Date | null;
 }
 
@@ -173,6 +246,8 @@ function rowToSettings(row: SettingsRow): PurgerDigestSettings {
       : null,
     lastPeriodId: row.last_period_id,
     extraRecipients: normalizeRecipients(row.extra_recipients),
+    overdueGraceHours: resolveOverdueGraceHours(row.overdue_grace_hours),
+    overdueRepeatHours: resolveOverdueRepeatHours(row.overdue_repeat_hours),
     updatedAt: row.updated_at
       ? new Date(row.updated_at as string).toISOString()
       : null,
@@ -183,7 +258,8 @@ export async function getPurgerDigestSettings(): Promise<PurgerDigestSettings> {
   await ensureSettingsTable();
   const r = await db.execute(sql`
     SELECT enabled, hour_of_day, minute_of_hour, timezone,
-           last_sent_at, last_period_id, extra_recipients, updated_at
+           last_sent_at, last_period_id, extra_recipients,
+           overdue_grace_hours, overdue_repeat_hours, updated_at
       FROM webhook_purger_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
@@ -198,6 +274,8 @@ export async function getPurgerDigestSettings(): Promise<PurgerDigestSettings> {
       lastSentAt: null,
       lastPeriodId: null,
       extraRecipients: [],
+      overdueGraceHours: envOverdueGraceHours(),
+      overdueRepeatHours: envOverdueRepeatHours(),
       updatedAt: null,
     };
   }
@@ -210,6 +288,8 @@ export interface PurgerDigestSettingsUpdate {
   minuteOfHour?: number;
   timezone?: string;
   extraRecipients?: string[];
+  overdueGraceHours?: number;
+  overdueRepeatHours?: number;
 }
 
 export async function updatePurgerDigestSettings(
@@ -227,6 +307,12 @@ export async function updatePurgerDigestSettings(
     ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
     ...(patch.extraRecipients !== undefined
       ? { extraRecipients: normalizeRecipients(patch.extraRecipients) }
+      : {}),
+    ...(patch.overdueGraceHours !== undefined
+      ? { overdueGraceHours: patch.overdueGraceHours }
+      : {}),
+    ...(patch.overdueRepeatHours !== undefined
+      ? { overdueRepeatHours: patch.overdueRepeatHours }
       : {}),
   };
 
@@ -247,6 +333,24 @@ export async function updatePurgerDigestSettings(
   if (!isValidTimezone(next.timezone)) {
     throw new Error(`Unknown timezone: ${next.timezone}`);
   }
+  if (
+    !Number.isInteger(next.overdueGraceHours) ||
+    next.overdueGraceHours < OVERDUE_GRACE_HOURS_MIN ||
+    next.overdueGraceHours > OVERDUE_GRACE_HOURS_MAX
+  ) {
+    throw new Error(
+      `overdueGraceHours must be an integer between ${OVERDUE_GRACE_HOURS_MIN} and ${OVERDUE_GRACE_HOURS_MAX}`,
+    );
+  }
+  if (
+    !Number.isInteger(next.overdueRepeatHours) ||
+    next.overdueRepeatHours < OVERDUE_REPEAT_HOURS_MIN ||
+    next.overdueRepeatHours > OVERDUE_REPEAT_HOURS_MAX
+  ) {
+    throw new Error(
+      `overdueRepeatHours must be an integer between ${OVERDUE_REPEAT_HOURS_MIN} and ${OVERDUE_REPEAT_HOURS_MAX}`,
+    );
+  }
 
   await pool.query(
     `UPDATE webhook_purger_digest_settings
@@ -255,6 +359,8 @@ export async function updatePurgerDigestSettings(
             minute_of_hour = $3,
             timezone = $4,
             extra_recipients = $5::text[],
+            overdue_grace_hours = $6,
+            overdue_repeat_hours = $7,
             updated_at = NOW()
       WHERE id = 1`,
     [
@@ -263,6 +369,8 @@ export async function updatePurgerDigestSettings(
       next.minuteOfHour,
       next.timezone,
       next.extraRecipients,
+      next.overdueGraceHours,
+      next.overdueRepeatHours,
     ],
   );
   return await getPurgerDigestSettings();

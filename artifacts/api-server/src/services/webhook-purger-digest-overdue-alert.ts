@@ -21,9 +21,12 @@ import { resolveAdminAlert, upsertAdminAlert } from "./admin-alerts";
  * digest is noticed even when nobody is looking at the Webhooks
  * page.
  *
- * Cadence + grace match the chip: 24h cadence + 2h grace, so this
- * fires when the most recent successful (or even skipped) digest log
- * row is older than ~26 hours.
+ * Cadence + grace match the chip: 24h cadence + 2h grace by default,
+ * so this fires when the most recent successful (or even skipped)
+ * digest log row is older than ~26 hours. As of Task #1408 the grace
+ * window and reminder cadence are admin-tunable from the Purger Digest
+ * settings panel (persisted setting first, env override second,
+ * hardcoded default last).
  *
  * Rate limiting: we keep a singleton state row that records the last
  * alert email's timestamp. While the digest stays overdue we re-send
@@ -36,8 +39,6 @@ import { resolveAdminAlert, upsertAdminAlert } from "./admin-alerts";
 const ADMIN_ALERT_CODE = "webhook.purger_digest.overdue";
 
 const CADENCE_HOURS = 24;
-const DEFAULT_GRACE_HOURS = 2;
-const DEFAULT_REPEAT_HOURS = 24;
 
 let stateTableReady: Promise<void> | null = null;
 
@@ -124,30 +125,6 @@ export async function getDigestOverdueAlertState(): Promise<DigestOverdueAlertSt
     };
   }
   return rowToState(row);
-}
-
-function readGraceHours(): number {
-  const n = Number(process.env["WEBHOOK_PURGER_DIGEST_OVERDUE_GRACE_HOURS"]);
-  return Number.isFinite(n) && n >= 0 && n <= 168
-    ? Math.floor(n)
-    : DEFAULT_GRACE_HOURS;
-}
-
-function readRepeatHours(): number {
-  const n = Number(process.env["WEBHOOK_PURGER_DIGEST_OVERDUE_REPEAT_HOURS"]);
-  return Number.isFinite(n) && n >= 1 && n <= 7 * 24
-    ? Math.floor(n)
-    : DEFAULT_REPEAT_HOURS;
-}
-
-/**
- * Public accessor for the rate-limit (repeat) window in hours so the
- * Webhooks admin page can surface "reminders throttled to once every
- * Nh" in the overdue-alert tooltip without duplicating the env-var
- * parsing rules.
- */
-export function getDigestOverdueRepeatHours(): number {
-  return readRepeatHours();
 }
 
 export interface DigestOverdueEvaluationInput {
@@ -438,7 +415,11 @@ export async function tickDigestOverdueAlert(
   }
 
   const lastSentAt = await readLatestDigestSentAt();
-  const graceHours = readGraceHours();
+  // Task #1408 — grace + reminder cadence are now admin-tunable from the
+  // Purger Digest settings panel. getPurgerDigestSettings() resolves the
+  // effective value (persisted setting first, env override second, hardcoded
+  // default last), so this reads settings directly rather than env.
+  const graceHours = digestSettings.overdueGraceHours;
   const evaluation = evaluateDigestOverdue({
     lastSentAt,
     cadenceHours: CADENCE_HOURS,
@@ -549,7 +530,7 @@ export async function tickDigestOverdueAlert(
   });
 
   // Rate-limit repeat emails while the digest stays overdue.
-  const repeatHours = readRepeatHours();
+  const repeatHours = digestSettings.overdueRepeatHours;
   const lastAlertMs = cur.lastAlertSentAt
     ? new Date(cur.lastAlertSentAt).getTime()
     : 0;
