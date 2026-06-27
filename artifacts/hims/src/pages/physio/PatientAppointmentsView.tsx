@@ -105,6 +105,15 @@ export default function PatientAppointmentsView() {
   // name the date/time of each lost action (Task #1183) even when
   // the list is later refreshed in place.
   const [rejected, setRejected] = useState<RejectedAppointmentAction[] | null>(null);
+  // Task #1283 — flips true the first time `cacheAppointments` reports
+  // its localStorage write was refused (typically QuotaExceededError
+  // on a shared/older Android phone). The page renders fine *now* from
+  // the in-memory response, but the next offline open will have no
+  // cache to fall back to. We surface a one-time, dismissible warning
+  // so the patient can act before they're stranded without signal. The
+  // ref guards against re-firing on every refetch.
+  const [cacheWriteFailedNotice, setCacheWriteFailedNotice] = useState<boolean>(false);
+  const cacheWriteFailedShownRef = useRef(false);
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     token ? loadAppointmentQueue(token).length : 0,
   );
@@ -124,6 +133,20 @@ export default function PatientAppointmentsView() {
     setOldestQueuedAt(getOldestAppointmentQueuedAt(token));
     return n;
   }, [token]);
+
+  /**
+   * Task #1283 — surface a one-time warning when `cacheAppointments`
+   * reports its storage write was refused. We gate on a ref so the
+   * banner doesn't keep popping back into existence after the patient
+   * dismisses it (every successful refetch re-attempts the cache
+   * write, and on a full-disk phone every attempt will keep failing).
+   */
+  const noteCacheWriteFailure = useCallback((cacheWriteFailed: boolean) => {
+    if (!cacheWriteFailed) return;
+    if (cacheWriteFailedShownRef.current) return;
+    cacheWriteFailedShownRef.current = true;
+    setCacheWriteFailedNotice(true);
+  }, []);
 
   const apply = useCallback((updated: PhysioPortalMyAppointment) => {
     setData((prev) => {
@@ -213,7 +236,8 @@ export default function PatientAppointmentsView() {
         const d = await physioPortalGet<PhysioPortalMyAppointmentsResponse>(
           `api/physio/public/my-appointments/${token}`,
         );
-        cacheAppointments(token, d);
+        const { cacheWriteFailed } = cacheAppointments(token, d);
+        noteCacheWriteFailure(cacheWriteFailed);
         setData(d);
         setSource("network");
         if (!opts.showLoading) setErr(null);
@@ -243,7 +267,7 @@ export default function PatientAppointmentsView() {
         if (opts.showLoading) setLoading(false);
       }
     },
-    [token],
+    [token, noteCacheWriteFailure],
   );
 
   useEffect(() => {
@@ -513,6 +537,27 @@ export default function PatientAppointmentsView() {
               {manualFlushing ? "Trying…" : "Try now"}
             </Button>
           )}
+        </div>
+      )}
+
+      {cacheWriteFailedNotice && (
+        <div
+          className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
+          data-testid="appts-cache-write-failed-notice"
+          role="status"
+        >
+          <CloudOff className="h-3.5 w-3.5 text-amber-700 mt-0.5" />
+          <span className="flex-1">
+            We couldn't save your appointments for offline use — try freeing some space on your phone or open this link on a different device. Otherwise they may not load next time you're without signal.
+          </span>
+          <button
+            type="button"
+            className="text-amber-900 underline"
+            onClick={() => setCacheWriteFailedNotice(false)}
+            data-testid="button-appts-dismiss-cache-write-failed"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

@@ -242,3 +242,82 @@ describe("Task #1284: PatientAppointmentsView STORAGE_FULL notice", () => {
     }
   });
 });
+
+/**
+ * Task #1283 — when the patient's phone is full, the appointments
+ * cache write is silently refused. The page in front of them right
+ * now still renders fine from the in-memory response, but the next
+ * time they open the link without signal they'll see the generic
+ * "this link doesn't seem to work" error instead of their cached
+ * list. The portal must warn them up-front using the same dismissible
+ * amber notice surface the HEP portal got in Task #1217.
+ */
+describe("Task #1283: PatientAppointmentsView cache-write-failed warning", () => {
+  it("renders a dismissible warning when the appointments cache write is refused, even though the page still loads", async () => {
+    portalGet.mockResolvedValueOnce(makeResponse());
+
+    const realSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === `hims-portal-appts-cache:${TOKEN}`) {
+          throw new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+        }
+        return realSetItem.call(this, key, value);
+      });
+
+    try {
+      renderPortal();
+
+      // The page renders fine — the response is in memory, the patient
+      // can still see and act on their appointments today.
+      expect(await screen.findByTestId("appts-title")).toBeInTheDocument();
+
+      // The warning surfaces with patient-language guidance about
+      // *both* fixes they can take (clear space or different device)
+      // and the consequence (won't load offline).
+      const notice = await screen.findByTestId(
+        "appts-cache-write-failed-notice",
+      );
+      expect(notice.textContent ?? "").toMatch(/couldn't save your appointments/i);
+      expect(notice.textContent ?? "").toMatch(/freeing some space/i);
+      expect(notice.textContent ?? "").toMatch(/different device/i);
+      expect(notice.textContent ?? "").toMatch(/without signal/i);
+
+      // Tapping Dismiss removes the warning, same affordance the
+      // rejected-notice (Task #1216) uses.
+      const user = userEvent.setup();
+      await user.click(
+        screen.getByTestId("button-appts-dismiss-cache-write-failed"),
+      );
+      expect(
+        screen.queryByTestId("appts-cache-write-failed-notice"),
+      ).toBeNull();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it("does NOT show the warning when the cache write succeeds (no false positives)", async () => {
+    portalGet.mockResolvedValueOnce(makeResponse());
+
+    renderPortal();
+
+    // Wait for the page to settle so the cache write has happened
+    // before we assert the negative.
+    await screen.findByTestId("appts-title");
+    await waitFor(() => {
+      // Sanity: the cache really did land in storage.
+      expect(
+        window.localStorage.getItem(`hims-portal-appts-cache:${TOKEN}`),
+      ).not.toBeNull();
+    });
+
+    expect(
+      screen.queryByTestId("appts-cache-write-failed-notice"),
+    ).toBeNull();
+  });
+});

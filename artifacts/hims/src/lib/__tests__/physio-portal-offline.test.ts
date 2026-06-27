@@ -765,6 +765,55 @@ describe("appointments cache", () => {
     clearCachedAppointments(TOKEN);
     expect(loadCachedAppointments(TOKEN)).toBeNull();
   });
+
+  /**
+   * Task #1283 — when the patient's phone is full, the
+   * `localStorage.setItem` for the appointments cache envelope throws
+   * (almost always `QuotaExceededError`). Before this task we silently
+   * swallowed it and the page rendered fine — but the *next* time the
+   * patient opened the portal without signal they'd see the generic
+   * "this link doesn't seem to work" error instead of their cached
+   * list. `cacheAppointments` now flags the failure on the result so
+   * the portal can warn them up-front (mirrors `cacheHepResponse`,
+   * Task #1217).
+   */
+  describe("cache write quota failures (Task #1283)", () => {
+    function stubQuotaFailureOnCacheWrites(): void {
+      // Only fail the appointments cache key — leave queue writes etc.
+      // alone so this test exercises the cache-write path in isolation.
+      const real = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === `hims-portal-appts-cache:${TOKEN}`) {
+          throw new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+        }
+        return real.call(this, key, value);
+      });
+    }
+
+    it("flags cacheWriteFailed: true when localStorage.setItem throws on the cache key", () => {
+      stubQuotaFailureOnCacheWrites();
+
+      const result = cacheAppointments(TOKEN, makeAppts());
+
+      expect(result.cacheWriteFailed).toBe(true);
+      // Nothing was actually persisted, so a follow-up read returns
+      // null — the patient genuinely has no offline copy.
+      expect(loadCachedAppointments(TOKEN)).toBeNull();
+    });
+
+    it("flags cacheWriteFailed: false on a successful cache write so callers don't false-positive", () => {
+      const result = cacheAppointments(TOKEN, makeAppts());
+      expect(result.cacheWriteFailed).toBe(false);
+      expect(loadCachedAppointments(TOKEN)).not.toBeNull();
+    });
+  });
 });
 
 describe("appointment action queue", () => {

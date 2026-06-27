@@ -637,19 +637,52 @@ function apptsQueueKey(token: string): string {
   return `${APPTS_QUEUE_PREFIX}${token}`;
 }
 
+/**
+ * Outcome of a `cacheAppointments` call.
+ *
+ * `cacheWriteFailed` is `true` when the underlying
+ * `localStorage.setItem` for the appointments cache envelope threw —
+ * almost always a `QuotaExceededError` on a shared/older Android
+ * phone. The page in front of the patient renders fine right now (the
+ * response is in memory), but the next time they open the portal with
+ * no signal they'll see the generic "this link doesn't seem to work"
+ * error instead of their cached appointment list. The portal surfaces
+ * a one-time warning so they can act before they're stranded without
+ * signal — mirrors the HEP cache's Task #1217 contract.
+ */
+export interface CacheAppointmentsResult {
+  cacheWriteFailed: boolean;
+}
+
+/**
+ * Persist the most recent successful appointments GET so a later
+ * offline mount can render the list from disk. Always overwrites
+ * (last-write-wins) — appointments have no version the way HEPs do.
+ *
+ * Returns `{ cacheWriteFailed }`: `true` when the storage write was
+ * refused (typically `QuotaExceededError`). The live page still
+ * renders from the in-memory response, but the next offline open will
+ * have no cache to fall back to, so the caller surfaces a one-time
+ * warning to the patient (mirrors `cacheHepResponse`, Task #1217).
+ */
 export function cacheAppointments(
   token: string,
   response: PhysioPortalMyAppointmentsResponse,
   now: number = Date.now(),
-): void {
+): CacheAppointmentsResult {
   const store = safeStorage();
-  if (!store) return;
+  if (!store) return { cacheWriteFailed: false };
   const envelope: CachedAppointments = { schema: 1, savedAt: now, response };
   try {
     store.setItem(apptsCacheKey(token), JSON.stringify(envelope));
   } catch {
-    /* quota / serialization — best-effort */
+    // Quota or serialization failure — the live page still renders
+    // from the in-memory response, but the next offline open will
+    // have no cache to fall back to. Flag it so the caller can warn
+    // the patient (mirrors cacheHepResponse, Task #1217).
+    return { cacheWriteFailed: true };
   }
+  return { cacheWriteFailed: false };
 }
 
 export function loadCachedAppointments(
