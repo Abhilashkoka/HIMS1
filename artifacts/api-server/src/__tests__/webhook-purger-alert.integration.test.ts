@@ -859,6 +859,51 @@ describe("listWebhookDeliverySummaries — signatureRejected (Task #1374)", () =
     await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
   });
 
+  it("clears the flag once a single 2xx delivery lands inside the same rolling window", async () => {
+    const url = `https://example.com/__patest__/sigrej-recover-${process.pid}`;
+    await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}
+    `);
+    const t = (mins: number) => new Date(Date.now() - mins * 60_000);
+    // Three consecutive 401/403 failures with non-empty snippets → flagged.
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'stall', false, 401,
+         'HTTP 401: invalid signature',
+         '{"error":"invalid_signature"}',
+         ${t(3).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 401,
+         'HTTP 401: invalid signature',
+         '{"error":"invalid_signature"}',
+         ${t(2).toISOString()}::timestamptz),
+        (${url}, 'delivery_body', 'stall', false, 403,
+         'HTTP 403: forbidden',
+         'denied by policy',
+         ${t(1).toISOString()}::timestamptz)
+    `);
+    let [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(true);
+    expect(s.signatureRejectionStatusCodes).toEqual([401, 403]);
+
+    // A single successful (200) delivery lands more recently. The trailing
+    // window now becomes [200, 403, 401] and the success short-circuits the
+    // flag, so signatureRejected flips back to false and the banner clears.
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, response_snippet, sent_at)
+      VALUES
+        (${url}, 'delivery_body', 'recovery', true, 200, NULL, NULL,
+         ${t(0).toISOString()}::timestamptz)
+    `);
+    [s] = await listWebhookDeliverySummaries([url]);
+    expect(s.signatureRejected).toBe(false);
+    expect(s.signatureRejectionStatusCodes).toEqual([]);
+
+    await db.execute(sql`DELETE FROM webhook_purger_alert_delivery WHERE url = ${url}`);
+  });
+
   it("does NOT flag a URL when the trailing window includes a non-401/403 row, a success, or empty snippets", async () => {
     const url = `https://example.com/__patest__/sigrej-mixed-${process.pid}`;
     const t = (mins: number) => new Date(Date.now() - mins * 60_000);
