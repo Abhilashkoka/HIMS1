@@ -3925,44 +3925,67 @@ export function PurgerAlertTab() {
   // Task #1302 - selected URL drives the per-URL trailing delivery
   // history dialog. Null when the dialog is closed.
   const [historyUrl, setHistoryUrl] = useState<string | null>(null);
+  const { user: currentUser } = useAuth();
   // Task #1340 — "Failures only" toggle inside the history dialog.
-  // Task #1361 — persisted per-browser via localStorage so admins
-  // triaging a flaky webhook don't have to re-enable it every time
-  // they reopen the dialog. Survives reloads and switching between
-  // URLs. Clearing the localStorage key (or flipping the toggle off)
-  // resets the preference.
-  const [historyFailuresOnly, setHistoryFailuresOnly] = useState<boolean>(
+  // Task #1361 — originally persisted per-browser via localStorage.
+  // Task #1399 — now persisted per-admin (keyed by user id) so each
+  // admin keeps their own preference, mirroring the Window persistence
+  // below. Admins triaging a flaky webhook don't have to re-enable it
+  // every time they reopen the dialog; it survives reloads and re-mounts
+  // of the Administration page. Signed-out / unknown users fall back to a
+  // non-persisted in-memory default. Default for new admins stays
+  // unchecked.
+  const historyFailuresOnlyStorageKey =
+    currentUser?.id != null
+      ? `hims:purger-alert:history-failures-only:${currentUser.id}`
+      : null;
+  const [historyFailuresOnly, setHistoryFailuresOnlyState] = useState<boolean>(
     () => {
-      if (typeof window === "undefined") return false;
+      if (typeof window === "undefined" || !historyFailuresOnlyStorageKey) {
+        return false;
+      }
       try {
         return (
-          window.localStorage.getItem(
-            "hims:purger-alert:history-failures-only",
-          ) === "1"
+          window.localStorage.getItem(historyFailuresOnlyStorageKey) === "1"
         );
       } catch {
         return false;
       }
     },
   );
+  // If the signed-in admin changes while this tab is mounted (e.g. after
+  // a re-login), re-read their stored preference so we don't keep showing
+  // the previous user's value. We always reset to either the new admin's
+  // stored value or the unchecked default — never leave the previous
+  // admin's selection in place.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !historyFailuresOnlyStorageKey) {
+      setHistoryFailuresOnlyState(false);
+      return;
+    }
+    let next = false;
     try {
-      if (historyFailuresOnly) {
-        window.localStorage.setItem(
-          "hims:purger-alert:history-failures-only",
-          "1",
-        );
+      next =
+        window.localStorage.getItem(historyFailuresOnlyStorageKey) === "1";
+    } catch {
+      // Storage unavailable — fall back to the unchecked default.
+    }
+    setHistoryFailuresOnlyState(next);
+  }, [historyFailuresOnlyStorageKey]);
+  const setHistoryFailuresOnly = (value: boolean) => {
+    setHistoryFailuresOnlyState(value);
+    if (typeof window === "undefined" || !historyFailuresOnlyStorageKey) return;
+    try {
+      if (value) {
+        window.localStorage.setItem(historyFailuresOnlyStorageKey, "1");
       } else {
-        window.localStorage.removeItem(
-          "hims:purger-alert:history-failures-only",
-        );
+        window.localStorage.removeItem(historyFailuresOnlyStorageKey);
       }
     } catch {
-      // Ignore storage failures (private mode, quota, etc.) — the
-      // toggle still works for the current session.
+      // Ignore storage failures (private mode, quota, etc.) — the toggle
+      // still works for the current session.
     }
-  }, [historyFailuresOnly]);
+  };
   // Task #1367 — admin-selectable trailing window size for the per-URL
   // delivery history dialog. Defaults to 20 to preserve prior behaviour.
   // Task #1382 — persisted per-admin in localStorage (keyed by user id)
@@ -3970,10 +3993,7 @@ export function PurgerAlertTab() {
   // Administration page. Each admin gets their own remembered value
   // because the storage key embeds their user id; signed-out / unknown
   // users fall back to a non-persisted in-memory default. The
-  // "Failures only" toggle above is persisted per-browser via
-  // localStorage too (Task #1361, shared across admins on the same
-  // browser); see its definition for the storage key.
-  const { user: currentUser } = useAuth();
+  // "Failures only" toggle above is persisted the same way (Task #1399).
   const historyLimitStorageKey =
     currentUser?.id != null
       ? `hims:purger-alert:history-limit:${currentUser.id}`

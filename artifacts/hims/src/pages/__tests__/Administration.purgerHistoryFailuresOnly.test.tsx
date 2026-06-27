@@ -66,7 +66,7 @@ const FAILURE_ROW = {
 beforeEach(() => {
   authFetchMock.mockReset();
   try {
-    window.localStorage.removeItem("hims:purger-alert:history-failures-only");
+    window.localStorage.removeItem("hims:purger-alert:history-failures-only:1");
   } catch {
     // ignore
   }
@@ -75,7 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   try {
-    window.localStorage.removeItem("hims:purger-alert:history-failures-only");
+    window.localStorage.removeItem("hims:purger-alert:history-failures-only:1");
   } catch {
     // ignore
   }
@@ -270,7 +270,7 @@ describe("PurgerAlertTab — Failures-only preference persists across opens (Tas
     );
     await waitFor(() => {
       expect(
-        window.localStorage.getItem("hims:purger-alert:history-failures-only"),
+        window.localStorage.getItem("hims:purger-alert:history-failures-only:1"),
       ).toBe("1");
     });
 
@@ -306,7 +306,7 @@ describe("PurgerAlertTab — Failures-only preference persists across opens (Tas
 
   it("rehydrates the toggle from localStorage on a fresh mount (survives reloads)", async () => {
     window.localStorage.setItem(
-      "hims:purger-alert:history-failures-only",
+      "hims:purger-alert:history-failures-only:1",
       "1",
     );
 
@@ -338,7 +338,7 @@ describe("PurgerAlertTab — Failures-only preference persists across opens (Tas
 
   it("flipping the toggle off clears the persisted preference", async () => {
     window.localStorage.setItem(
-      "hims:purger-alert:history-failures-only",
+      "hims:purger-alert:history-failures-only:1",
       "1",
     );
 
@@ -360,7 +360,7 @@ describe("PurgerAlertTab — Failures-only preference persists across opens (Tas
     );
     await waitFor(() => {
       expect(
-        window.localStorage.getItem("hims:purger-alert:history-failures-only"),
+        window.localStorage.getItem("hims:purger-alert:history-failures-only:1"),
       ).toBeNull();
     });
   });
