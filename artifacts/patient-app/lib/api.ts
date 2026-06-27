@@ -209,3 +209,14 @@ export async function bookVcAppointment(
     subscriptionCovered: boolean;
   }>("/patient/vc/appointments", { method: "POST", body: JSON.stringify(body) }, token);
 }
+
+export async function fetchPaymentIntentStatus(token: string, intentId: number) {
+  return apiFetchJSON<{
+    id: number;
+    status: string;
+    gateway: string;
+    amount: number;
+    currency: string;
+    capturedAt: string | null;
+  }>(`/patient/payment-intents/${intentId}`, {}, token);
+}

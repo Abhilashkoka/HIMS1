@@ -27,12 +27,22 @@ export default function SlotsScreen() {
     departmentId: string;
   }>();
   const { auth } = usePatientAuth();
-  const orgId = auth.orgId ?? 1;
   const [selectedDate, setSelectedDate] = useState(getToday());
 
+  if (!auth.orgId) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.background }]}>
+        <Text style={[styles.errorTitle, { color: colors.destructive }]}>Organization not set</Text>
+        <Text style={[styles.errorSubtitle, { color: colors.mutedForeground }]}>
+          Please log out and sign in again.
+        </Text>
+      </View>
+    );
+  }
+
   const { data, isLoading } = useQuery({
-    queryKey: ["slots", orgId, doctorId, selectedDate],
-    queryFn: () => fetchSlots(orgId, Number(doctorId), selectedDate),
+    queryKey: ["slots", auth.orgId, doctorId, selectedDate],
+    queryFn: () => fetchSlots(auth.orgId!, Number(doctorId), selectedDate),
   });
 
   const dates = Array.from({ length: 7 }, (_, i) => addDays(getToday(), i));
@@ -142,6 +152,21 @@ const styles = StyleSheet.create({
   dateChipText: {
     fontSize: 14,
     fontWeight: "600",
+  },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+    gap: 8,
+  },
+  errorTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  errorSubtitle: {
+    fontSize: 14,
+    textAlign: "center",
   },
   card: {
     padding: 16,

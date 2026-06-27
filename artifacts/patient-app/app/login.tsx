@@ -39,7 +39,7 @@ export default function LoginScreen() {
     }
     setLoading(true);
     try {
-      const res = await sendOtp(trimmed, Number(orgId) || 1);
+      const res = await sendOtp(trimmed, Number(orgId) || NaN);
       if (res.devCode) setDevCode(res.devCode);
       setStep("otp");
     } catch (e: any) {
@@ -57,9 +57,10 @@ export default function LoginScreen() {
     }
     setLoading(true);
     try {
-      const res = await verifyOtp(phone.trim(), Number(orgId) || 1, code);
+      const parsedOrgId = Number(orgId) || NaN;
+      const res = await verifyOtp(phone.trim(), parsedOrgId, code);
       if (res.token && res.expiresAt) {
-        await login(res.token, res.expiresAt, res.patientId, res.orgId ?? 1);
+        await login(res.token, res.expiresAt, res.patientId, res.orgId ?? parsedOrgId);
         router.replace("/");
       } else {
         setError("Invalid verification response");

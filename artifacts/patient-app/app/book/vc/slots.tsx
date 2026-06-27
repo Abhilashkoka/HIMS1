@@ -26,12 +26,15 @@ function formatTime(iso: string): string {
 export default function VcSlotsScreen() {
   const colors = useColors();
   const router = useRouter();
-  const { doctorId, doctorName } = useLocalSearchParams<{
+  const { doctorId, doctorName, mode } = useLocalSearchParams<{
     doctorId: string;
     doctorName: string;
+    mode?: string;
   }>();
   const { auth } = usePatientAuth();
   const [selectedDate, setSelectedDate] = useState(getToday());
+
+  const isImmediate = mode === "immediate";
 
   const { data, isLoading } = useQuery({
     queryKey: ["vc-slots", doctorId, selectedDate],
@@ -39,7 +42,104 @@ export default function VcSlotsScreen() {
     enabled: !!auth.token,
   });
 
+  // For immediate mode, find the first available slot across all dates
+  const [immediateSlot, setImmediateSlot] = useState<any>(null);
+  const [immediateDate, setImmediateDate] = useState<string | null>(null);
+
+  useQuery({
+    queryKey: ["vc-immediate", doctorId],
+    queryFn: async () => {
+      const dates = Array.from({ length: 7 }, (_, i) => addDays(getToday(), i));
+      for (const date of dates) {
+        const result = await fetchVcSlots(auth.token!, Number(doctorId), date);
+        if (result.slots.length > 0) {
+          setImmediateSlot(result.slots[0]);
+          setImmediateDate(date);
+          return result;
+        }
+      }
+      return { slots: [] };
+    },
+    enabled: isImmediate && !!auth.token,
+  });
+
   const dates = Array.from({ length: 7 }, (_, i) => addDays(getToday(), i));
+
+  if (isImmediate && immediateSlot) {
+    return (
+      <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
+        <Text style={[styles.heading, { color: colors.foreground }]}>
+          Immediate Consultation
+        </Text>
+        <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
+          Earliest available slot with {doctorName}
+        </Text>
+
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.time, { color: colors.foreground }]}>
+            {formatTime(immediateSlot.startAt)} — {formatTime(immediateSlot.endAt)}
+          </Text>
+          <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+            {immediateDate} · {immediateSlot.durationMins} min
+          </Text>
+          <Text style={[styles.fee, { color: colors.primary }]}>
+            {immediateSlot.feeAmount ? `₹${Number(immediateSlot.feeAmount).toFixed(2)}` : "Free"}
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={() =>
+            router.push({
+              pathname: "/book/vc/confirm",
+              params: {
+                doctorId,
+                doctorName,
+                slotId: String(immediateSlot.id),
+                slotDate: immediateDate || getToday(),
+                startAt: immediateSlot.startAt,
+                endAt: immediateSlot.endAt,
+                feeAmount: immediateSlot.feeAmount ?? "0",
+                currency: immediateSlot.currency,
+                isImmediate: "true",
+              },
+            })
+          }
+          style={({ pressed }) => [
+            styles.button,
+            { backgroundColor: colors.primary, opacity: pressed ? 0.9 : 1 },
+          ]}
+        >
+          <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
+            Confirm Immediate
+          </Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
+
+  if (isImmediate && !isLoading && !immediateSlot) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.background }]}>
+        <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+          No Immediate Slots
+        </Text>
+        <Text style={[styles.emptySubtitle, { color: colors.mutedForeground }]}>
+          {doctorName} has no available slots in the next 7 days.
+        </Text>
+        <Pressable
+          onPress={() => router.back()}
+          style={({ pressed }) => [
+            styles.button,
+            { backgroundColor: colors.primary, opacity: pressed ? 0.9 : 1, marginTop: 16 },
+          ]}
+        >
+          <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
+            Go Back
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
@@ -127,7 +227,14 @@ export default function VcSlotsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 20 },
-  heading: { fontSize: 22, fontWeight: "700", marginBottom: 16 },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  heading: { fontSize: 22, fontWeight: "700", marginBottom: 8 },
+  subtitle: { fontSize: 14, marginBottom: 16 },
   dateStrip: { flexDirection: "row", marginBottom: 16 },
   dateChip: {
     paddingHorizontal: 14,
@@ -140,6 +247,8 @@ const styles = StyleSheet.create({
   },
   loader: { marginTop: 40 },
   empty: { textAlign: "center", marginTop: 40, fontSize: 14 },
+  emptyTitle: { fontSize: 20, fontWeight: "700", marginBottom: 8 },
+  emptySubtitle: { fontSize: 14, textAlign: "center" },
   card: {
     padding: 16,
     borderRadius: 12,
@@ -149,4 +258,12 @@ const styles = StyleSheet.create({
   time: { fontSize: 17, fontWeight: "600" },
   fee: { fontSize: 16, fontWeight: "700", marginTop: 4 },
   duration: { fontSize: 13, marginTop: 2 },
+  meta: { fontSize: 14, marginTop: 4 },
+  button: {
+    paddingVertical: 16,
+    borderRadius: 8,
+    alignItems: "center",
+    marginTop: 8,
+  },
+  buttonText: { fontSize: 16, fontWeight: "600" },
 });

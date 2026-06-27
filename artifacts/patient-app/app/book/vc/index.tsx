@@ -10,11 +10,20 @@ export default function VcDoctorScreen() {
   const colors = useColors();
   const router = useRouter();
   const { auth } = usePatientAuth();
-  const orgId = auth.orgId ?? 1;
+
+  if (!auth.orgId) {
+    return (
+      <View style={styles.loader}>
+        <Text style={[styles.subtitle, { color: colors.destructive }]}>
+          Organization not set. Please log in again.
+        </Text>
+      </View>
+    );
+  }
 
   const { data, isLoading } = useQuery({
-    queryKey: ["vc-doctors", orgId],
-    queryFn: () => fetchDoctors(orgId),
+    queryKey: ["vc-doctors", auth.orgId],
+    queryFn: () => fetchDoctors(auth.orgId!),
   });
 
   return (
@@ -29,26 +38,7 @@ export default function VcDoctorScreen() {
       {isLoading && <ActivityIndicator color={colors.primary} style={styles.loader} />}
 
       {data?.rows.map((doctor: any) => (
-        <Pressable
-          key={doctor.id}
-          onPress={() =>
-            router.push({
-              pathname: "/book/vc/slots",
-              params: {
-                doctorId: String(doctor.id),
-                doctorName: `${doctor.firstName || ""} ${doctor.lastName || ""}`.trim() || "Doctor",
-              },
-            })
-          }
-          style={({ pressed }) => [
-            styles.card,
-            {
-              backgroundColor: colors.card,
-              borderColor: colors.border,
-              opacity: pressed ? 0.9 : 1,
-            },
-          ]}
-        >
+        <View key={doctor.id} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.name, { color: colors.foreground }]}>
             {doctor.firstName || ""} {doctor.lastName || ""}
           </Text>
@@ -62,7 +52,57 @@ export default function VcDoctorScreen() {
               {doctor.departmentName}
             </Text>
           )}
-        </Pressable>
+
+          {/* Immediate option — closest available slot */}
+          <Pressable
+            onPress={() =>
+              router.push({
+                pathname: "/book/vc/slots",
+                params: {
+                  doctorId: String(doctor.id),
+                  doctorName: `${doctor.firstName || ""} ${doctor.lastName || ""}`.trim() || "Doctor",
+                  mode: "immediate",
+                },
+              })
+            }
+            style={({ pressed }) => [
+              styles.actionButton,
+              { backgroundColor: colors.primary, opacity: pressed ? 0.9 : 1 },
+            ]}
+          >
+            <Text style={[styles.actionText, { color: colors.primaryForeground }]}>
+              Book Immediate
+            </Text>
+          </Pressable>
+
+          {/* Scheduled option — choose date & time */}
+          <Pressable
+            onPress={() =>
+              router.push({
+                pathname: "/book/vc/slots",
+                params: {
+                  doctorId: String(doctor.id),
+                  doctorName: `${doctor.firstName || ""} ${doctor.lastName || ""}`.trim() || "Doctor",
+                  mode: "scheduled",
+                },
+              })
+            }
+            style={({ pressed }) => [
+              styles.actionButton,
+              {
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.border,
+                opacity: pressed ? 0.9 : 1,
+                marginTop: 8,
+              },
+            ]}
+          >
+            <Text style={[styles.actionText, { color: colors.foreground }]}>
+              Schedule Later
+            </Text>
+          </Pressable>
+        </View>
       ))}
     </ScrollView>
   );
@@ -77,8 +117,15 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 12,
     borderWidth: 1,
-    marginBottom: 12,
+    marginBottom: 16,
   },
   name: { fontSize: 17, fontWeight: "600" },
   meta: { fontSize: 14, marginTop: 2 },
+  actionButton: {
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: "center",
+    marginTop: 12,
+  },
+  actionText: { fontSize: 15, fontWeight: "600" },
 });

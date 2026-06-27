@@ -11,11 +11,21 @@ export default function DoctorScreen() {
   const router = useRouter();
   const { departmentId, departmentName } = useLocalSearchParams<{ departmentId: string; departmentName: string }>();
   const { auth } = usePatientAuth();
-  const orgId = auth.orgId ?? 1;
+
+  if (!auth.orgId) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.background }]}>
+        <Text style={[styles.errorTitle, { color: colors.destructive }]}>Organization not set</Text>
+        <Text style={[styles.errorSubtitle, { color: colors.mutedForeground }]}>
+          Please log out and sign in again.
+        </Text>
+      </View>
+    );
+  }
 
   const { data, isLoading } = useQuery({
-    queryKey: ["doctors", orgId, departmentId],
-    queryFn: () => fetchDoctors(orgId, Number(departmentId)),
+    queryKey: ["doctors", auth.orgId, departmentId],
+    queryFn: () => fetchDoctors(auth.orgId!, Number(departmentId)),
   });
 
   return (
@@ -72,10 +82,25 @@ const styles = StyleSheet.create({
     padding: 20,
     gap: 12,
   },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+    gap: 8,
+  },
   heading: {
     fontSize: 20,
     fontWeight: "700",
     marginBottom: 8,
+  },
+  errorTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  errorSubtitle: {
+    fontSize: 14,
+    textAlign: "center",
   },
   card: {
     padding: 16,

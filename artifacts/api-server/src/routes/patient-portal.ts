@@ -15,6 +15,7 @@ import {
   doctorsTable,
   patientsTable,
   vcAppointmentsTable,
+  paymentIntentsTable,
   pool,
 } from "@workspace/db";
 import { requireStaffOrPatientPortal } from "../middleware/patient-portal-auth";
@@ -338,31 +339,33 @@ router.get("/patient/slots", async (req, res): Promise<void> => {
 
   const dayOfWeek = new Date(date).getDay();
 
-  // Get doctor's schedule for that day
+  // Get doctor's schedule for that day (org-scoped)
   const sched = await pool.query(
     `SELECT slot_start, slot_end, max_patients_per_slot 
      FROM doctor_opd_schedules 
      WHERE doctor_id = $1 AND day_of_week = $2 AND is_active = true
+     AND org_id = $3
      ORDER BY slot_start`,
-    [doctorId, dayOfWeek],
+    [doctorId, dayOfWeek, orgId],
   );
 
-  // Get leave blocks
+  // Get leave blocks (org-scoped)
   const leaves = await pool.query(
     `SELECT block_start, block_end, is_full_day 
      FROM doctor_leaves_blocks 
-     WHERE doctor_id = $1 AND block_date = $2 AND status = 'approved'`,
-    [doctorId, date],
+     WHERE doctor_id = $1 AND block_date = $2 AND status = 'approved'
+     AND org_id = $3`,
+    [doctorId, date, orgId],
   );
 
-  // Get booked counts per slot
+  // Get booked counts per slot (org-scoped)
   const booked = await pool.query(
     `SELECT slot_start, COUNT(*) as cnt 
      FROM opd_appointments 
-     WHERE doctor_id = $1 AND appointment_date = $2 
+     WHERE doctor_id = $1 AND appointment_date = $2 AND org_id = $3
      AND status NOT IN ('cancelled','rescheduled','no_show')
      GROUP BY slot_start`,
-    [doctorId, date],
+    [doctorId, date, orgId],
   );
   const bookedMap = new Map(booked.rows.map((r) => [r.slot_start, parseInt(r.cnt)]));
 
@@ -451,6 +454,51 @@ router.post(
       req.log?.error?.({ err: e }, "patient createIntent failed");
       res.status(502).json({ error: `Gateway error: ${msg}` });
     }
+  },
+);
+
+// ───────────────────────────────────────────────────────────────────────────
+// 5b. Check payment intent status (patient-facing)
+// ───────────────────────────────────────────────────────────────────────────
+
+router.get(
+  "/patient/payment-intents/:id",
+  requireStaffOrPatientPortal,
+  async (req, res): Promise<void> => {
+    const patientId = getCallerPatientId(req);
+    if (!patientId) {
+      res.status(403).json({ code: "PATIENT_ID_NOT_BOUND" });
+      return;
+    }
+    const orgId = getOrgId(req);
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid intent id" });
+      return;
+    }
+    const [row] = await db
+      .select({
+        id: paymentIntentsTable.id,
+        status: paymentIntentsTable.status,
+        gateway: paymentIntentsTable.gateway,
+        amount: paymentIntentsTable.amount,
+        currency: paymentIntentsTable.currency,
+        capturedAt: paymentIntentsTable.capturedAt,
+      })
+      .from(paymentIntentsTable)
+      .where(
+        and(
+          eq(paymentIntentsTable.id, id),
+          eq(paymentIntentsTable.orgId, orgId),
+          eq(paymentIntentsTable.patientId, patientId),
+        ),
+      )
+      .limit(1);
+    if (!row) {
+      res.status(404).json({ error: "Intent not found" });
+      return;
+    }
+    res.json(row);
   },
 );
 
