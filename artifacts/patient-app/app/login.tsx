@@ -59,7 +59,7 @@ export default function LoginScreen() {
     try {
       const res = await verifyOtp(phone.trim(), Number(orgId) || 1, code);
       if (res.token && res.expiresAt) {
-        await login(res.token, res.expiresAt, res.patientId);
+        await login(res.token, res.expiresAt, res.patientId, res.orgId ?? 1);
         router.replace("/");
       } else {
         setError("Invalid verification response");

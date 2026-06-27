@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { useColors } from "@/hooks/useColors";
+import { usePatientAuth } from "@/contexts/PatientAuthContext";
 import { fetchSlots } from "@/lib/api";
 
 function getToday(): string {
@@ -25,7 +26,8 @@ export default function SlotsScreen() {
     doctorName: string;
     departmentId: string;
   }>();
-  const orgId = 1;
+  const { auth } = usePatientAuth();
+  const orgId = auth.orgId ?? 1;
   const [selectedDate, setSelectedDate] = useState(getToday());
 
   const { data, isLoading } = useQuery({

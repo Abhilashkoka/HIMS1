@@ -66,7 +66,7 @@ export async function verifyOtp(
   phone: string,
   orgId: number,
   code: string,
-): Promise<{ ok: boolean; token: string; expiresAt: string; patientId: number }> {
+): Promise<{ ok: boolean; token: string; expiresAt: string; patientId: number; orgId?: number; branchId?: number }> {
   return apiFetchJSON("/public/vc/portal/login/verify", {
     method: "POST",
     body: JSON.stringify({ phone, orgId, code }),
@@ -107,6 +107,17 @@ export interface Slot {
 export interface UpcomingAppointments {
   opd: Array<any>;
   vc: Array<any>;
+}
+
+export interface VcSlot {
+  id: number;
+  slotDate: string;
+  startAt: string;
+  endAt: string;
+  durationMins: number;
+  feeAmount: string | null;
+  currency: string;
+  doctorId: number;
 }
 
 export async function fetchDepartments(orgId: number) {
@@ -178,4 +189,23 @@ export async function subscribeVc(
 
 export async function fetchMyVcSubscription(token: string) {
   return apiFetchJSON<any>("/vc/subscriptions/me", {}, token);
+}
+
+export async function fetchVcSlots(token: string, doctorId: number, date: string) {
+  return apiFetchJSON<{ slots: VcSlot[] }>(`/patient/vc/slots?doctorId=${doctorId}&date=${date}`, {}, token);
+}
+
+export async function bookVcAppointment(
+  token: string,
+  body: { slotId: number; reasonText?: string },
+) {
+  return apiFetchJSON<{
+    appointmentId: number;
+    joinToken: string;
+    joinTokenExpiresAt: string;
+    scheduledAt: string;
+    paymentStatus: string;
+    feeChargedAmount: string | null;
+    subscriptionCovered: boolean;
+  }>("/patient/vc/appointments", { method: "POST", body: JSON.stringify(body) }, token);
 }

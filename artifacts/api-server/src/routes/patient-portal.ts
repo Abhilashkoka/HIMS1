@@ -19,6 +19,8 @@ import {
 } from "@workspace/db";
 import { requireStaffOrPatientPortal } from "../middleware/patient-portal-auth";
 import { createIntent, PaymentsNotConfiguredError } from "../services/payments/service";
+import { listSlots } from "../services/vc/slots";
+import { bookSlot, sendBookingConfirmedNotifications } from "../services/vc/appointments";
 
 const router: IRouter = Router();
 
@@ -162,22 +164,22 @@ router.post(
     const branchId = getBranchId(req);
     const { doctorId, departmentId, appointmentDate, slotStart, notes, priority } = parsed.data;
 
-    // Lookup patient
+    // Lookup patient (org-scoped)
     const [patient] = await db
       .select({ id: patientsTable.id, firstName: patientsTable.firstName, lastName: patientsTable.lastName })
       .from(patientsTable)
-      .where(and(eq(patientsTable.id, patientId), eq(patientsTable.status, "active")))
+      .where(and(eq(patientsTable.id, patientId), eq(patientsTable.status, "active"), eq(patientsTable.orgId, orgId)))
       .limit(1);
     if (!patient) {
       res.status(404).json({ error: "Patient not found" });
       return;
     }
 
-    // Lookup doctor
+    // Lookup doctor (org-scoped)
     const [doctor] = await db
       .select({ id: doctorsTable.id, firstName: doctorsTable.firstName, lastName: doctorsTable.lastName })
       .from(doctorsTable)
-      .where(and(eq(doctorsTable.id, doctorId), eq(doctorsTable.isAvailable, true)))
+      .where(and(eq(doctorsTable.id, doctorId), eq(doctorsTable.isAvailable, true), eq(doctorsTable.orgId, orgId)))
       .limit(1);
     if (!doctor) {
       res.status(404).json({ error: "Doctor not found or unavailable" });
@@ -194,67 +196,71 @@ router.post(
       slotEnd = `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
     }
 
-    // Check doctor schedule
+    // Check doctor schedule (org/branch scoped)
     const dayOfWeek = new Date(appointmentDate).getDay();
     const schedCheck = await pool.query(
       `SELECT max_patients_per_slot FROM doctor_opd_schedules 
        WHERE doctor_id = $1 AND day_of_week = $2 
        AND slot_start <= $3::time AND slot_end >= $4::time AND is_active = true
+       AND org_id = $5 AND (branch_id IS NULL OR branch_id = $6)
        LIMIT 1`,
-      [doctorId, dayOfWeek, slotStart, slotEnd],
+      [doctorId, dayOfWeek, slotStart, slotEnd, orgId, branchId],
     );
     const maxPerSlot = schedCheck.rows[0]?.max_patients_per_slot || 1;
 
-    // Check leave
+    // Check leave (org-scoped)
     const leaveCheck = await pool.query(
       `SELECT id FROM doctor_leaves_blocks 
        WHERE doctor_id = $1 AND block_date = $2 AND status = 'approved'
-       AND (is_full_day = true OR ($3::time >= block_start AND $3::time < block_end))`,
-      [doctorId, appointmentDate, slotStart],
+       AND (is_full_day = true OR ($3::time >= block_start AND $3::time < block_end))
+       AND org_id = $4`,
+      [doctorId, appointmentDate, slotStart, orgId],
     );
     if (leaveCheck.rows.length > 0) {
       res.status(409).json({ error: "Doctor is on leave/blocked for this time slot" });
       return;
     }
 
-    // Check existing active appointment with same doctor on same date
+    // Check existing active appointment with same doctor on same date (org-scoped)
     const existingApt = await pool.query(
       `SELECT id FROM opd_appointments 
        WHERE patient_id = $1 AND doctor_id = $2 AND appointment_date = $3 
+       AND org_id = $4
        AND status NOT IN ('cancelled','rescheduled','no_show','completed')`,
-      [patientId, doctorId, appointmentDate],
+      [patientId, doctorId, appointmentDate, orgId],
     );
     if (existingApt.rows.length > 0) {
       res.status(409).json({ error: "Patient already has an active appointment with this doctor on this date" });
       return;
     }
 
-    // Check slot capacity
+    // Check slot capacity (org-scoped)
     const bookedCount = await pool.query(
       `SELECT COUNT(*) as cnt FROM opd_appointments 
        WHERE doctor_id = $1 AND appointment_date = $2 AND slot_start = $3 
+       AND org_id = $4
        AND status NOT IN ('cancelled','rescheduled','no_show')`,
-      [doctorId, appointmentDate, slotStart],
+      [doctorId, appointmentDate, slotStart, orgId],
     );
     if (parseInt(bookedCount.rows[0].cnt) >= maxPerSlot) {
       res.status(409).json({ error: "Slot is fully booked" });
       return;
     }
 
-    // Generate token + appointment number
+    // Generate token + appointment number (org-scoped)
     const tokenRes = await pool.query(
       `SELECT COALESCE(MAX(token_number), 0) + 1 as next_token 
        FROM opd_appointments 
-       WHERE doctor_id = $1 AND appointment_date = $2`,
-      [doctorId, appointmentDate],
+       WHERE doctor_id = $1 AND appointment_date = $2 AND org_id = $3`,
+      [doctorId, appointmentDate, orgId],
     );
     const tokenNumber = tokenRes.rows[0].next_token;
 
     const aptNumberRes = await pool.query(
       `SELECT COALESCE(MAX(appointment_number), 0) + 1 as next_num 
        FROM opd_appointments 
-       WHERE appointment_date = $1`,
-      [appointmentDate],
+       WHERE appointment_date = $1 AND org_id = $2`,
+      [appointmentDate, orgId],
     );
     const aptNumber = aptNumberRes.rows[0].next_num;
 
@@ -445,6 +451,117 @@ router.post(
       req.log?.error?.({ err: e }, "patient createIntent failed");
       res.status(502).json({ error: `Gateway error: ${msg}` });
     }
+  },
+);
+
+// ───────────────────────────────────────────────────────────────────────────
+// 6. VC appointment slots (patient-facing)
+// ───────────────────────────────────────────────────────────────────────────
+
+const listVcSlotsQuery = z.object({
+  doctorId: z.coerce.number().int().positive(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
+router.get(
+  "/patient/vc/slots",
+  requireStaffOrPatientPortal,
+  async (req, res): Promise<void> => {
+    const parsed = listVcSlotsQuery.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ code: "INVALID_QUERY", details: parsed.error.format() });
+      return;
+    }
+    const patientId = getCallerPatientId(req);
+    if (!patientId) {
+      res.status(403).json({ code: "PATIENT_ID_NOT_BOUND" });
+      return;
+    }
+    const orgId = getOrgId(req);
+    const rows = await listSlots({
+      orgId,
+      branchScope: null,
+      doctorId: parsed.data.doctorId,
+      fromDate: parsed.data.date,
+      toDate: parsed.data.date,
+      status: "open",
+    });
+    const slots = rows.map((s) => ({
+      id: s.id,
+      slotDate: s.slotDate,
+      startAt: s.startAt.toISOString(),
+      endAt: s.endAt.toISOString(),
+      durationMins: s.durationMins,
+      feeAmount: s.feeAmount,
+      currency: s.currency,
+      doctorId: s.doctorId,
+    }));
+    res.json({ slots });
+  },
+);
+
+// ───────────────────────────────────────────────────────────────────────────
+// 7. Book VC appointment (patient-facing)
+// ───────────────────────────────────────────────────────────────────────────
+
+const bookVcBody = z.object({
+  slotId: z.coerce.number().int().positive(),
+  reasonText: z.string().max(2000).optional(),
+});
+
+router.post(
+  "/patient/vc/appointments",
+  requireStaffOrPatientPortal,
+  async (req, res): Promise<void> => {
+    const parsed = bookVcBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+      return;
+    }
+    const patientId = getCallerPatientId(req);
+    if (!patientId) {
+      res.status(403).json({ code: "PATIENT_ID_NOT_BOUND" });
+      return;
+    }
+    const orgId = getOrgId(req);
+    const branchId = getBranchId(req);
+    const result = await bookSlot({
+      orgId,
+      branchId,
+      slotId: parsed.data.slotId,
+      patientId,
+      reasonText: parsed.data.reasonText ?? null,
+      bookedByUserId: req.user?.userId ?? null,
+      branchScope: null,
+    });
+    if (!result.success) {
+      const map: Record<typeof result.reason, number> = {
+        SLOT_NOT_FOUND: 404,
+        PATIENT_NOT_FOUND: 404,
+        SLOT_TAKEN: 409,
+      };
+      res.status(map[result.reason]).json({ code: result.reason });
+      return;
+    }
+    // Fire-and-forget notifications
+    void sendBookingConfirmedNotifications(
+      orgId,
+      result.appointmentId,
+      patientId,
+      branchId,
+      result.scheduledAt,
+    ).catch(() => {
+      // silently fail — the booking row is the source of truth
+    });
+    res.status(201).json({
+      appointmentId: result.appointmentId,
+      joinToken: result.joinToken,
+      joinTokenExpiresAt: result.joinTokenExpiresAt.toISOString(),
+      scheduledAt: result.scheduledAt.toISOString(),
+      paymentStatus: result.paymentStatus,
+      feeChargedAmount: result.feeChargedAmount,
+      subscriptionCovered: result.subscriptionCovered,
+    });
   },
 );
 

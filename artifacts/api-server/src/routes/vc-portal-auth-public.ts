@@ -151,6 +151,8 @@ router.post(
       token,
       expiresAt: expiresAt.toISOString(),
       patientId: patient.id,
+      orgId: patient.orgId,
+      branchId: patient.branchId,
     });
   },
 );

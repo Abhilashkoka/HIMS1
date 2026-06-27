@@ -3,13 +3,15 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 
 import { useColors } from "@/hooks/useColors";
+import { usePatientAuth } from "@/contexts/PatientAuthContext";
 import { fetchDoctors } from "@/lib/api";
 
 export default function DoctorScreen() {
   const colors = useColors();
   const router = useRouter();
   const { departmentId, departmentName } = useLocalSearchParams<{ departmentId: string; departmentName: string }>();
-  const orgId = 1;
+  const { auth } = usePatientAuth();
+  const orgId = auth.orgId ?? 1;
 
   const { data, isLoading } = useQuery({
     queryKey: ["doctors", orgId, departmentId],
