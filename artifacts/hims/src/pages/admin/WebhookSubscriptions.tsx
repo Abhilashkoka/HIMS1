@@ -1922,7 +1922,7 @@ function ThresholdAuditHistory({
 // All three open the same Popover with the canned 1h/4h/24h/7d
 // presets used by the purger snooze control above so admins don't
 // have to relearn the gesture.
-function DeliveryAlertSnoozeControl({
+export function DeliveryAlertSnoozeControl({
   subscriptionId,
   state,
   onSnooze,
