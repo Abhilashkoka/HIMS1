@@ -838,6 +838,28 @@ export function formatHiddenAgo(iso: string | null | undefined): string {
   return `Hidden ${years} years ago`;
 }
 
+// Task #1407 — compact "<n> <unit> ago" relative formatter used by the
+// purger acknowledgement chip ("Acknowledged by <name> · 4 minutes ago")
+// and the history panel. Future timestamps (clock skew) collapse to
+// "just now" rather than rendering a negative duration.
+export function formatRelativeAgo(iso: string | null | undefined): string {
+  if (!iso) return "just now";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "just now";
+  const diffMs = Date.now() - t;
+  if (diffMs < 45_000) return "just now";
+  const min = Math.floor(diffMs / 60_000);
+  if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+  const d = Math.floor(hr / 24);
+  if (d < 30) return `${d} day${d === 1 ? "" : "s"} ago`;
+  const mo = Math.floor(d / 30);
+  if (mo < 12) return `${mo} month${mo === 1 ? "" : "s"} ago`;
+  const yr = Math.floor(d / 365);
+  return `${yr} year${yr === 1 ? "" : "s"} ago`;
+}
+
 // Per-event default payloads for the "Send test" dialog. Shapes mirror
 // the samples in artifacts/api-server/docs/webhook-events.md. Unknown
 // event names fall back to {hello:"world"}.
@@ -1699,6 +1721,9 @@ type PurgerAlertStateDTO = {
   openIncidentAt: string | null;
   acknowledgedAt: string | null;
   acknowledgedByUserId: number | null;
+  // Task #1407 — resolved display name for the acknowledging admin so
+  // the snooze chip can read "Acknowledged by <name>" to other admins.
+  acknowledgedByName: string | null;
   consecFailuresThreshold: number;
   failureHoursThreshold: number;
   cooldownHours: number;
@@ -2385,9 +2410,24 @@ function PurgerAlertSnoozeControl({
           <span
             className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200"
             data-testid={`text-purger-alert-acknowledged-${state.purgerKey}`}
-            title={`Incident acknowledged at ${new Date(state.acknowledgedAt!).toLocaleString()} — escalation re-pages suppressed until recovery.`}
+            title={
+              `Incident acknowledged${
+                state.acknowledgedByName
+                  ? ` by ${state.acknowledgedByName}`
+                  : state.acknowledgedByUserId != null
+                  ? ` by user #${state.acknowledgedByUserId}`
+                  : ""
+              } at ${new Date(state.acknowledgedAt!).toLocaleString()} — `
+              + "escalation re-pages suppressed until recovery."
+            }
           >
-            Acknowledged {new Date(state.acknowledgedAt!).toLocaleString()}
+            {state.acknowledgedByName
+              ? `Acknowledged by ${state.acknowledgedByName}`
+              : state.acknowledgedByUserId != null
+              ? `Acknowledged by user #${state.acknowledgedByUserId}`
+              : "Acknowledged"}
+            {" · "}
+            {formatRelativeAgo(state.acknowledgedAt)}
           </span>
         ) : hasOpenIncident && !isSnoozed ? (
           <Button
@@ -2508,6 +2548,9 @@ type PurgerAlertHistoryEntry = {
   // entry; renders as a sky-tinted neutral row in the timeline.
   eventType: "alerted" | "recovered" | "acknowledged";
   acknowledgedByUserId?: number | null;
+  // Task #1407 — resolved display name for the acknowledging admin,
+  // rendered on the "Acknowledged" history row.
+  acknowledgedByName?: string | null;
   severity: "warning" | "critical" | null;
   streakCount: number;
   streakStartedAt: string | null;
@@ -3148,6 +3191,24 @@ export function PurgerAlertHistoryPanel() {
                             {ev.emailRecipientCount === 1 ? "" : "s"})
                           </span>
                         ) : null}
+                      </div>
+                    ) : null}
+                    {/* Task #1407 — attribute the admin who acknowledged
+                        the incident, resolving the user id to a display
+                        name server-side (falls back to "user #id"). */}
+                    {isAck ? (
+                      <div
+                        className="mt-1 text-xs text-muted-foreground"
+                        data-testid={`text-purger-alert-history-ack-by-${ev.id}`}
+                      >
+                        Acknowledged by{" "}
+                        <span className="font-medium text-foreground">
+                          {ev.acknowledgedByName
+                            ? ev.acknowledgedByName
+                            : ev.acknowledgedByUserId != null
+                            ? `user #${ev.acknowledgedByUserId}`
+                            : "an admin"}
+                        </span>
                       </div>
                     ) : null}
                   </li>

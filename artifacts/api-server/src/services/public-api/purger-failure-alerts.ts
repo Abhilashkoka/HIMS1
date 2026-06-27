@@ -369,6 +369,10 @@ export interface PurgerAlertHistoryEntry {
   // signalled "I'm working on it" without scraping the snooze trail.
   eventType: "alerted" | "recovered" | "acknowledged";
   acknowledgedByUserId?: number | null;
+  // Task #1407 — display name (full_name, falling back to username) for
+  // the admin who acknowledged the incident, resolved via auth_users so
+  // the history panel can attribute the row without a second lookup.
+  acknowledgedByName?: string | null;
   severity: "warning" | "critical" | null;
   streakCount: number;
   streakStartedAt: string | null;
@@ -407,6 +411,7 @@ interface HistoryDbRow {
   webhook_sent: boolean | null;
   escalated: boolean | null;
   acknowledged_by_user_id?: number | string | null;
+  acknowledged_by_name?: string | null;
   occurred_at: string | Date;
 }
 
@@ -453,6 +458,7 @@ function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
       row.acknowledged_by_user_id == null
         ? null
         : Number(row.acknowledged_by_user_id),
+    acknowledgedByName: row.acknowledged_by_name?.trim() || null,
     occurredAt: toIso(row.occurred_at),
   };
 }
@@ -551,56 +557,68 @@ export async function listPurgerAlertHistory(opts?: {
   const r = opts?.purgerKey
     ? toIso
       ? await db.execute(sql`
-          SELECT id, purger_key, event_type, severity, streak_count,
-                 streak_started_at, failure_hours_elapsed, latest_error,
-                 email_attempted, email_sent, email_recipient_count,
-                 slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated,
-                 acknowledged_by_user_id, occurred_at
-            FROM purger_failure_alert_history
-           WHERE purger_key = ${opts.purgerKey}
-             AND occurred_at >= ${effectiveFromIso}::timestamptz
-             AND occurred_at <= ${toIso}::timestamptz
-           ORDER BY id DESC
+          SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
+                 h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
+                 h.email_attempted, h.email_sent, h.email_recipient_count,
+                 h.slack_attempted, h.slack_sent,
+                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.acknowledged_by_user_id,
+                 COALESCE(u.full_name, u.username) AS acknowledged_by_name,
+                 h.occurred_at
+            FROM purger_failure_alert_history h
+            LEFT JOIN auth_users u ON u.id = h.acknowledged_by_user_id
+           WHERE h.purger_key = ${opts.purgerKey}
+             AND h.occurred_at >= ${effectiveFromIso}::timestamptz
+             AND h.occurred_at <= ${toIso}::timestamptz
+           ORDER BY h.id DESC
            LIMIT ${limit}
         `)
       : await db.execute(sql`
-          SELECT id, purger_key, event_type, severity, streak_count,
-                 streak_started_at, failure_hours_elapsed, latest_error,
-                 email_attempted, email_sent, email_recipient_count,
-                 slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated,
-                 acknowledged_by_user_id, occurred_at
-            FROM purger_failure_alert_history
-           WHERE purger_key = ${opts.purgerKey}
-             AND occurred_at >= ${effectiveFromIso}::timestamptz
-           ORDER BY id DESC
+          SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
+                 h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
+                 h.email_attempted, h.email_sent, h.email_recipient_count,
+                 h.slack_attempted, h.slack_sent,
+                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.acknowledged_by_user_id,
+                 COALESCE(u.full_name, u.username) AS acknowledged_by_name,
+                 h.occurred_at
+            FROM purger_failure_alert_history h
+            LEFT JOIN auth_users u ON u.id = h.acknowledged_by_user_id
+           WHERE h.purger_key = ${opts.purgerKey}
+             AND h.occurred_at >= ${effectiveFromIso}::timestamptz
+           ORDER BY h.id DESC
            LIMIT ${limit}
         `)
     : toIso
       ? await db.execute(sql`
-          SELECT id, purger_key, event_type, severity, streak_count,
-                 streak_started_at, failure_hours_elapsed, latest_error,
-                 email_attempted, email_sent, email_recipient_count,
-                 slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated,
-                 acknowledged_by_user_id, occurred_at
-            FROM purger_failure_alert_history
-           WHERE occurred_at >= ${effectiveFromIso}::timestamptz
-             AND occurred_at <= ${toIso}::timestamptz
-           ORDER BY id DESC
+          SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
+                 h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
+                 h.email_attempted, h.email_sent, h.email_recipient_count,
+                 h.slack_attempted, h.slack_sent,
+                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.acknowledged_by_user_id,
+                 COALESCE(u.full_name, u.username) AS acknowledged_by_name,
+                 h.occurred_at
+            FROM purger_failure_alert_history h
+            LEFT JOIN auth_users u ON u.id = h.acknowledged_by_user_id
+           WHERE h.occurred_at >= ${effectiveFromIso}::timestamptz
+             AND h.occurred_at <= ${toIso}::timestamptz
+           ORDER BY h.id DESC
            LIMIT ${limit}
         `)
       : await db.execute(sql`
-          SELECT id, purger_key, event_type, severity, streak_count,
-                 streak_started_at, failure_hours_elapsed, latest_error,
-                 email_attempted, email_sent, email_recipient_count,
-                 slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated,
-                 acknowledged_by_user_id, occurred_at
-            FROM purger_failure_alert_history
-           WHERE occurred_at >= ${effectiveFromIso}::timestamptz
-           ORDER BY id DESC
+          SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
+                 h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
+                 h.email_attempted, h.email_sent, h.email_recipient_count,
+                 h.slack_attempted, h.slack_sent,
+                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.acknowledged_by_user_id,
+                 COALESCE(u.full_name, u.username) AS acknowledged_by_name,
+                 h.occurred_at
+            FROM purger_failure_alert_history h
+            LEFT JOIN auth_users u ON u.id = h.acknowledged_by_user_id
+           WHERE h.occurred_at >= ${effectiveFromIso}::timestamptz
+           ORDER BY h.id DESC
            LIMIT ${limit}
         `);
   const rows = (r as unknown as { rows: HistoryDbRow[] }).rows;
@@ -943,6 +961,11 @@ export interface PurgerAlertState {
   openIncidentAt: string | null;
   acknowledgedAt: string | null;
   acknowledgedByUserId: number | null;
+  // Task #1407 — resolved display name (full_name, falling back to
+  // username) for the acknowledging admin so the snooze panel can show
+  // "Acknowledged by <name>" to other admins. Null when not acknowledged
+  // or when the user row can't be resolved.
+  acknowledgedByName: string | null;
 }
 
 interface StateRow {
@@ -955,6 +978,7 @@ interface StateRow {
   open_incident_at?: string | Date | null;
   acknowledged_at?: string | Date | null;
   acknowledged_by_user_id?: number | string | null;
+  acknowledged_by_name?: string | null;
 }
 
 interface ChannelConfigSnapshot {
@@ -1020,6 +1044,7 @@ function rowToState(
       row?.acknowledged_by_user_id == null
         ? null
         : Number(row.acknowledged_by_user_id),
+    acknowledgedByName: row?.acknowledged_by_name?.trim() || null,
   };
 }
 
@@ -1027,11 +1052,13 @@ export async function getPurgerAlertState(key: PurgerKey): Promise<PurgerAlertSt
   await ensureStateTable();
   const [r, channels] = await Promise.all([
     db.execute(sql`
-      SELECT purger_key, last_alert_at, last_alert_streak,
-             snoozed_until, snoozed_by_user_id, snoozed_at,
-             open_incident_at, acknowledged_at, acknowledged_by_user_id
-        FROM purger_failure_alert_state
-       WHERE purger_key = ${key}
+      SELECT s.purger_key, s.last_alert_at, s.last_alert_streak,
+             s.snoozed_until, s.snoozed_by_user_id, s.snoozed_at,
+             s.open_incident_at, s.acknowledged_at, s.acknowledged_by_user_id,
+             COALESCE(u.full_name, u.username) AS acknowledged_by_name
+        FROM purger_failure_alert_state s
+        LEFT JOIN auth_users u ON u.id = s.acknowledged_by_user_id
+       WHERE s.purger_key = ${key}
     `),
     snapshotChannelConfig(),
   ]);
@@ -1043,10 +1070,12 @@ export async function listPurgerAlertStates(): Promise<PurgerAlertState[]> {
   await ensureStateTable();
   const [r, channels] = await Promise.all([
     db.execute(sql`
-      SELECT purger_key, last_alert_at, last_alert_streak,
-             snoozed_until, snoozed_by_user_id, snoozed_at,
-             open_incident_at, acknowledged_at, acknowledged_by_user_id
-        FROM purger_failure_alert_state
+      SELECT s.purger_key, s.last_alert_at, s.last_alert_streak,
+             s.snoozed_until, s.snoozed_by_user_id, s.snoozed_at,
+             s.open_incident_at, s.acknowledged_at, s.acknowledged_by_user_id,
+             COALESCE(u.full_name, u.username) AS acknowledged_by_name
+        FROM purger_failure_alert_state s
+        LEFT JOIN auth_users u ON u.id = s.acknowledged_by_user_id
     `),
     snapshotChannelConfig(),
   ]);
