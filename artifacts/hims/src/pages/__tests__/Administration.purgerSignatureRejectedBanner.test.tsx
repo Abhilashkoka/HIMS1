@@ -7,8 +7,10 @@ vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(),
 }));
 
+const toastMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@/hooks/use-toast", () => ({
-  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
+  useToast: () => ({ toast: toastMock, dismiss: vi.fn(), toasts: [] }),
 }));
 
 // PurgerAlertTab reads the signed-in admin from AuthContext to key its
@@ -46,6 +48,7 @@ function renderTab() {
 
 beforeEach(() => {
   authFetchMock.mockReset();
+  toastMock.mockReset();
 });
 
 afterEach(() => {
@@ -175,5 +178,197 @@ describe("PurgerAlertTab — signature-rejected banner (Task #1387)", () => {
       u.includes(encodeURIComponent(TARGET_URL)),
     );
     expect(historyCall).toBeTruthy();
+  });
+
+  // Build the settings response. `signatureRejected` toggles the banner:
+  // the trailing window dominated by 401/403 shows it; a clean window
+  // (e.g. after a successful re-test rotates the secret) hides it.
+  function settingsBody(opts: { signatureRejected: boolean }) {
+    const now = Date.now();
+    return {
+      alertEnabled: true,
+      stallMinutes: 60,
+      consecutiveFailures: 3,
+      extraRecipients: [],
+      webhookUrls: [TARGET_URL],
+      signingSecret: "x".repeat(32),
+      smtpConfigured: true,
+      state: [],
+      webhookDeliveries: [
+        {
+          url: TARGET_URL,
+          lastSuccessAt: opts.signatureRejected
+            ? null
+            : new Date(now - 1_000).toISOString(),
+          lastSuccessStatusCode: opts.signatureRejected ? null : 200,
+          lastErrorAt: opts.signatureRejected
+            ? new Date(now - 60_000).toISOString()
+            : null,
+          lastErrorStatusCode: opts.signatureRejected ? 401 : null,
+          lastErrorMessage: opts.signatureRejected
+            ? "HTTP 401: invalid signature header"
+            : null,
+          lastAttemptAt: new Date(
+            now - (opts.signatureRejected ? 60_000 : 1_000),
+          ).toISOString(),
+          signatureRejected: opts.signatureRejected,
+          signatureRejectionWindowSize: opts.signatureRejected ? 3 : 0,
+          signatureRejectionStatusCodes: opts.signatureRejected
+            ? [401, 403]
+            : [],
+        },
+      ],
+      stallCountAlert: {
+        alertEnabled: false,
+        threshold: 5,
+        windowHours: 24,
+        state: {
+          state: "healthy",
+          stateSince: new Date().toISOString(),
+          lastCount: 0,
+          lastThreshold: 5,
+          lastWindowHours: 24,
+          lastAlertSentAt: null,
+          lastRecoverySentAt: null,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
+
+  it("re-test button fires a signed POST to that URL only and clears the banner once the window recovers", async () => {
+    // The settings query is fetched twice: the first load reports the URL
+    // as signature-rejected; after the successful re-test invalidates and
+    // refetches, the trailing window is clean so the banner should vanish.
+    let settingsFetchCount = 0;
+    const sendTestCalls: Array<{
+      url: string;
+      method?: string;
+      body: unknown;
+    }> = [];
+
+    authFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      if (input.includes("/admin/webhook-purger-alert-settings/send-test-url")) {
+        sendTestCalls.push({
+          url: input,
+          method: init?.method,
+          body: JSON.parse(String(init?.body ?? "{}")),
+        });
+        return jsonResponse({
+          status: "sent",
+          url: TARGET_URL,
+          webhookResult: {
+            url: TARGET_URL,
+            ok: true,
+            statusCode: 200,
+            error: null,
+          },
+        });
+      }
+      if (input.includes("/admin/webhook-purger-alert-deliveries?url=")) {
+        return jsonResponse({ url: TARGET_URL, rows: [], limit: 20 });
+      }
+      if (input.includes("/admin/webhook-purger-alert-settings")) {
+        settingsFetchCount += 1;
+        // First fetch → rejected; every later (post-invalidation) fetch → clean.
+        return jsonResponse(
+          settingsBody({ signatureRejected: settingsFetchCount === 1 }),
+        );
+      }
+      if (input.includes("/admin/webhook-purger-alert-history")) {
+        return jsonResponse({ rows: [], hasMore: false, limit: 50, offset: 0 });
+      }
+      return jsonResponse({ rows: [], hasMore: false, limit: 50, offset: 0 });
+    });
+
+    const user = userEvent.setup();
+    renderTab();
+
+    const retestBtn = await screen.findByTestId(
+      "button-purger-alert-signature-rejected-retest-" + TARGET_URL,
+    );
+    expect(retestBtn.textContent).toContain("I've fixed it — re-test now");
+
+    await user.click(retestBtn);
+
+    // Exactly one signed test POST went out, scoped to TARGET_URL only.
+    await waitFor(() => expect(sendTestCalls.length).toBe(1));
+    expect(sendTestCalls[0].url).toContain(
+      "/admin/webhook-purger-alert-settings/send-test-url",
+    );
+    expect(sendTestCalls[0].method).toBe("POST");
+    expect(sendTestCalls[0].body).toEqual({
+      url: TARGET_URL,
+      purgerType: "delivery_body",
+    });
+
+    // The success path refetched the per-URL settings summary…
+    await waitFor(() => expect(settingsFetchCount).toBeGreaterThanOrEqual(2));
+
+    // …and the now-clean trailing window drops the banner entirely.
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId(
+          "warning-purger-alert-signature-rejected-" + TARGET_URL,
+        ),
+      ).toBeNull();
+    });
+
+    // A success toast confirms the rotation worked.
+    await waitFor(() => {
+      expect(
+        toastMock.mock.calls.some(
+          ([arg]) => arg?.title === "Retry succeeded",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("keeps the banner and surfaces a destructive toast when the re-test POST is rejected (401)", async () => {
+    authFetchMock.mockImplementation(async (input: string) => {
+      if (input.includes("/admin/webhook-purger-alert-settings/send-test-url")) {
+        // Receiver still rejects the signed test POST.
+        return jsonResponse(
+          { error: "HTTP 401: invalid signature header" },
+          { ok: false, status: 401 },
+        );
+      }
+      if (input.includes("/admin/webhook-purger-alert-deliveries?url=")) {
+        return jsonResponse({ url: TARGET_URL, rows: [], limit: 20 });
+      }
+      if (input.includes("/admin/webhook-purger-alert-settings")) {
+        // Window stays dominated by 401/403 even if it refetches.
+        return jsonResponse(settingsBody({ signatureRejected: true }));
+      }
+      if (input.includes("/admin/webhook-purger-alert-history")) {
+        return jsonResponse({ rows: [], hasMore: false, limit: 50, offset: 0 });
+      }
+      return jsonResponse({ rows: [], hasMore: false, limit: 50, offset: 0 });
+    });
+
+    const user = userEvent.setup();
+    renderTab();
+
+    const retestBtn = await screen.findByTestId(
+      "button-purger-alert-signature-rejected-retest-" + TARGET_URL,
+    );
+    await user.click(retestBtn);
+
+    // The destructive "Retry failed" toast surfaces the receiver's reason.
+    await waitFor(() => {
+      expect(
+        toastMock.mock.calls.some(
+          ([arg]) =>
+            arg?.title === "Retry failed" && arg?.variant === "destructive",
+        ),
+      ).toBe(true);
+    });
+
+    // The banner is still present — nothing recovered.
+    expect(
+      screen.getByTestId(
+        "warning-purger-alert-signature-rejected-" + TARGET_URL,
+      ),
+    ).toBeTruthy();
   });
 });
