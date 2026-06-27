@@ -46,6 +46,7 @@ import {
   listWebhookAlertDeliveries,
   countWebhookAlertDeliveries,
   listPurgerAlertHistory,
+  getAlertHistoryPruneStatus,
   resendWebhookDelivery,
 } from "../services/webhook-purger-alert";
 import { isFilterRescuePurgerDisarmed } from "../services/public-api/webhooks";
@@ -2063,14 +2064,20 @@ router.get(
         typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
       const to =
         typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
-      const page = await listPurgerAlertHistory({
-        limit,
-        offset,
-        purgerType,
-        from,
-        to,
-      });
-      res.json(page);
+      const [page, pruneStatus] = await Promise.all([
+        listPurgerAlertHistory({
+          limit,
+          offset,
+          purgerType,
+          from,
+          to,
+        }),
+        // Task #1318 — surface when the append-only history was last
+        // trimmed (and the active retention window) so admins can tell
+        // intentional house-keeping from a bug when the list stops short.
+        getAlertHistoryPruneStatus(),
+      ]);
+      res.json({ ...page, pruneStatus });
     } catch (err) { dbError(res, err); }
   },
 );

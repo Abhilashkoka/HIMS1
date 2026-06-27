@@ -3028,11 +3028,23 @@ interface PurgerAlertHistoryRow {
   sentAt: string;
 }
 
+interface PurgerAlertHistoryPruneStatus {
+  lastPrunedAt: string | null;
+  lastExpiredRemoved: number;
+  lastOverflowRemoved: number;
+  retentionDays: number;
+  maxRows: number;
+}
+
 interface PurgerAlertHistoryPage {
   rows: PurgerAlertHistoryRow[];
   hasMore: boolean;
   limit: number;
   offset: number;
+  // Task #1318 — last auto-prune outcome + active retention window so the
+  // panel can reassure admins that a short history is house-keeping, not
+  // a bug. Optional so older API responses still type-check.
+  pruneStatus?: PurgerAlertHistoryPruneStatus;
 }
 
 function PurgerAlertHistoryTable() {
@@ -3311,6 +3323,48 @@ function PurgerAlertHistoryTable() {
           Showing the most recent {data.rows.length} alerts.
         </div>
       )}
+      {data?.pruneStatus &&
+        (() => {
+          const ps = data.pruneStatus;
+          const total = ps.lastExpiredRemoved + ps.lastOverflowRemoved;
+          return (
+            <div
+              className="border-t px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+              data-testid="text-purger-alert-history-prune-status"
+            >
+              {ps.lastPrunedAt ? (
+                <span>
+                  Last pruned:{" "}
+                  <span className="font-medium text-foreground">
+                    {total.toLocaleString()} {total === 1 ? "row" : "rows"}
+                  </span>{" "}
+                  on {fmtTime(ps.lastPrunedAt)}
+                </span>
+              ) : (
+                <span>No alert history has been pruned yet.</span>
+              )}
+              <TooltipProvider delayDuration={150}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      className="inline-flex items-center cursor-help text-muted-foreground underline decoration-dotted underline-offset-2"
+                      data-testid="tooltip-purger-alert-history-retention"
+                    >
+                      Why?
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="max-w-xs text-xs">
+                    Alert history is trimmed automatically: rows older than{" "}
+                    {ps.retentionDays.toLocaleString()}{" "}
+                    {ps.retentionDays === 1 ? "day" : "days"} are removed, and
+                    only the most recent {ps.maxRows.toLocaleString()} rows are
+                    kept. A short history is expected house-keeping, not a bug.
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            </div>
+          );
+        })()}
     </div>
   );
 }

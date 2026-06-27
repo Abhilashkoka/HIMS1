@@ -31,6 +31,8 @@ import {
   listPurgerAlertHistory,
   tickPurgerAlerts,
   updatePurgerAlertSettings,
+  pruneOldAlertHistory,
+  getAlertHistoryPruneStatus,
 } from "../services/webhook-purger-alert";
 
 /**
@@ -346,5 +348,60 @@ describe("Task #1312 — GET /admin/webhook-purger-alert-history", () => {
       "first recovery",
       "oldest stall",
     ]);
+  });
+});
+
+describe("Task #1318 — alert-history prune status surfaced to admins", () => {
+  it("persists the last prune outcome and exposes it via the history route", async () => {
+    // A row well beyond the default 365-day retention window so the
+    // expired-rows rule has something deterministic to remove.
+    await pool.query(
+      `INSERT INTO webhook_purger_alert_history
+         (purger_type, kind, message, recipients_count, sent_at)
+       VALUES ($1, $2, $3, $4, NOW() - ($5 || ' days')::interval)`,
+      ["delivery_body", "stall", "ancient stall", 1, 400],
+    );
+
+    const stats = await pruneOldAlertHistory();
+    expect(stats.expiredRemoved).toBeGreaterThanOrEqual(1);
+
+    // Service-level reader reflects the persisted timestamp + counts and
+    // the active retention knobs (defaults: 365 days / 5000 rows).
+    const status = await getAlertHistoryPruneStatus();
+    expect(status.lastPrunedAt).not.toBeNull();
+    expect(status.lastExpiredRemoved).toBeGreaterThanOrEqual(1);
+    expect(status.retentionDays).toBe(365);
+    expect(status.maxRows).toBe(5000);
+
+    // HTTP read path: the history route embeds the same prune status so
+    // the admin panel can render "Last pruned: X rows on Y" + the tooltip.
+    const r = await request()
+      .get("/api/admin/webhook-purger-alert-history?limit=5")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(r.status).toBe(200);
+    expect(r.body.pruneStatus).toBeTruthy();
+    expect(r.body.pruneStatus.lastPrunedAt).toBeTruthy();
+    expect(r.body.pruneStatus.lastExpiredRemoved).toBeGreaterThanOrEqual(1);
+    expect(r.body.pruneStatus.retentionDays).toBe(365);
+    expect(r.body.pruneStatus.maxRows).toBe(5000);
+  });
+
+  it("reports a null timestamp when nothing has been pruned yet", async () => {
+    // Reset the persisted prune metadata so this assertion is independent
+    // of whatever the prune above recorded.
+    await pool.query(
+      `UPDATE webhook_purger_digest_settings
+          SET alert_history_last_pruned_at = NULL,
+              alert_history_last_expired_removed = 0,
+              alert_history_last_overflow_removed = 0
+        WHERE id = 1`,
+    );
+    const status = await getAlertHistoryPruneStatus();
+    expect(status.lastPrunedAt).toBeNull();
+    expect(status.lastExpiredRemoved).toBe(0);
+    expect(status.lastOverflowRemoved).toBe(0);
+    // The retention window is still reported so the tooltip always works.
+    expect(status.retentionDays).toBeGreaterThan(0);
+    expect(status.maxRows).toBeGreaterThan(0);
   });
 });

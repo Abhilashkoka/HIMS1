@@ -228,11 +228,106 @@ export async function pruneOldAlertHistory(
     stats.overflowRemoved = Number(
       (overflow as unknown as { rowCount?: number | null }).rowCount ?? 0,
     );
+
+    // Task #1318 — persist the outcome so the admin panel can show
+    // "Last pruned: X rows on Y". Only record a run that actually
+    // removed rows; recording every no-op minute would make the
+    // timestamp meaningless ("Last pruned: 0 rows just now").
+    if (stats.expiredRemoved > 0 || stats.overflowRemoved > 0) {
+      try {
+        await ensureAlertColumns();
+        await db.execute(sql`
+          UPDATE webhook_purger_digest_settings
+             SET alert_history_last_pruned_at = ${now.toISOString()}::timestamptz,
+                 alert_history_last_expired_removed = ${stats.expiredRemoved},
+                 alert_history_last_overflow_removed = ${stats.overflowRemoved}
+           WHERE id = 1
+        `);
+      } catch {
+        // Recording the prune outcome is best-effort UI metadata — never
+        // let it mask the fact that the actual trim succeeded.
+      }
+    }
   } catch (e) {
     // Best-effort housekeeping — the next scheduler tick will retry.
     console.error("[Webhook Purger Alert] failed to prune alert history:", e);
   }
   return stats;
+}
+
+export interface AlertHistoryPruneStatus {
+  /** ISO timestamp of the last prune that removed rows, or null if none. */
+  lastPrunedAt: string | null;
+  /** Rows removed by the retention-window rule in that last prune. */
+  lastExpiredRemoved: number;
+  /** Rows removed by the absolute row-cap rule in that last prune. */
+  lastOverflowRemoved: number;
+  /** Active retention window (days) currently enforced by the purger. */
+  retentionDays: number;
+  /** Active absolute row cap currently enforced by the purger. */
+  maxRows: number;
+}
+
+interface PruneStatusRow {
+  alert_history_last_pruned_at: string | Date | null;
+  alert_history_last_expired_removed: number | string | null;
+  alert_history_last_overflow_removed: number | string | null;
+}
+
+/**
+ * Task #1318 — read the persisted "last prune" metadata plus the active
+ * retention knobs so the Purger Alerts panel can show admins when the
+ * append-only alert history was last trimmed and why it stops short.
+ */
+export async function getAlertHistoryPruneStatus(): Promise<AlertHistoryPruneStatus> {
+  const retentionDays = readAlertHistoryRetentionDays();
+  const maxRows = readAlertHistoryMaxRows();
+  try {
+    await ensureAlertColumns();
+    const r = await db.execute(sql`
+      SELECT alert_history_last_pruned_at,
+             alert_history_last_expired_removed,
+             alert_history_last_overflow_removed
+        FROM webhook_purger_digest_settings
+       WHERE id = 1
+    `);
+    const row = (r.rows as unknown as PruneStatusRow[])?.[0];
+    if (!row || row.alert_history_last_pruned_at == null) {
+      return {
+        lastPrunedAt: null,
+        lastExpiredRemoved: 0,
+        lastOverflowRemoved: 0,
+        retentionDays,
+        maxRows,
+      };
+    }
+    const at = row.alert_history_last_pruned_at;
+    const lastPrunedAt =
+      at instanceof Date ? at.toISOString() : new Date(at).toISOString();
+    return {
+      lastPrunedAt,
+      lastExpiredRemoved: Math.max(
+        0,
+        Number(row.alert_history_last_expired_removed) || 0,
+      ),
+      lastOverflowRemoved: Math.max(
+        0,
+        Number(row.alert_history_last_overflow_removed) || 0,
+      ),
+      retentionDays,
+      maxRows,
+    };
+  } catch {
+    // Fall back to the env-derived window even if the persisted columns
+    // can't be read — the tooltip still works, just without a timestamp.
+    return {
+      lastPrunedAt: null,
+      lastExpiredRemoved: 0,
+      lastOverflowRemoved: 0,
+      retentionDays,
+      maxRows,
+    };
+  }
 }
 
 export interface PurgerAlertHistoryRow {
@@ -507,6 +602,28 @@ function ensureAlertColumns(): Promise<void> {
         UPDATE webhook_purger_digest_settings
            SET alert_signing_secret = ${`whsec_${randomBytes(24).toString("base64url")}`}
          WHERE id = 1 AND (alert_signing_secret IS NULL OR alert_signing_secret = '')
+      `);
+      // Task #1318 — persist the outcome of the last alert-history prune
+      // (timestamp + how many rows were removed by each rule) so the
+      // Purger Alerts panel can show "Last pruned: X rows on Y". Without
+      // this an admin who notices the history capped at ~5,000 rows or
+      // ~1 year has no way to tell intentional house-keeping from a bug.
+      // Only updated when a prune actually removes rows (see
+      // `pruneOldAlertHistory`), so the timestamp reflects the last real
+      // trim rather than the every-minute no-op tick.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_history_last_pruned_at TIMESTAMPTZ
+      `);
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_history_last_expired_removed INTEGER
+            NOT NULL DEFAULT 0
+      `);
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_history_last_overflow_removed INTEGER
+            NOT NULL DEFAULT 0
       `);
     })().catch((err) => {
       alertColumnsReady = null;
