@@ -288,6 +288,49 @@ test("org admin can edit, save, validate and clear the org-level delivery-alert 
   await page.waitForTimeout(500);
   expect(putCount).toBe(0);
 
+  // ── 2b. Above-max entry (Task #1411): the server caps each field at
+  // a hard maximum (consecFailures ≤ 1000, failureHours/cooldownHours
+  // ≤ 720). Typing a value above the cap must surface the same inline
+  // `text-delivery-alert-threshold-<field>-error` element with an
+  // "≤ <max>" message, keep Save disabled, and never reach the API. ───
+  await consec.fill("5000");
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-consec-error"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-consec-error"),
+  ).toContainText("≤ 1000");
+  await expect(consec).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  // Reset this field; exercise the window + cooldown caps too.
+  await consec.fill("7");
+
+  await hours.fill("9999");
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-hours-error"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-hours-error"),
+  ).toContainText("≤ 720");
+  await expect(hours).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  await hours.fill("12");
+
+  await cooldown.fill("721");
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-cooldown-error"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("text-delivery-alert-threshold-cooldown-error"),
+  ).toContainText("≤ 720");
+  await expect(cooldown).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+
+  // Force-click again with an above-max value present: still no PUT.
+  await save.click({ force: true }).catch(() => undefined);
+  await page.waitForTimeout(500);
+  expect(putCount).toBe(0);
+
   await page.unroute("**/public-api/webhooks/delivery-alert-thresholds");
 
   // ── 3. Clearing all three restores the "Using env default" hint

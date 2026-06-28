@@ -14497,18 +14497,40 @@ export default function WebhookSubscriptions() {
   // next to the offending input (rather than a generic destructive
   // toast) and we skip the network round-trip entirely. Blank = inherit
   // env default, which is always valid.
-  const validateOrgThresh = (s: string): string | null => {
+  //
+  // Task #1411 — the server also caps each field at a hard maximum
+  // (consecFailures ≤ 1000, failureHours/cooldownHours ≤ 720). Mirror
+  // those caps here so a typo like 5000 surfaces an "≤ <max>" message
+  // inline instead of a generic 400 destructive toast.
+  const ORG_THRESH_MAX = {
+    consec: 1000,
+    hours: 24 * 30,
+    cooldown: 24 * 30,
+  } as const;
+  const validateOrgThresh = (s: string, max: number): string | null => {
     const t = s.trim();
     if (t === "") return null;
     const n = Number(t);
     if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
       return "Must be a whole number ≥ 1";
     }
+    if (n > max) {
+      return `Must be ≤ ${max}`;
+    }
     return null;
   };
-  const orgThreshConsecError = validateOrgThresh(orgThreshConsec);
-  const orgThreshHoursError = validateOrgThresh(orgThreshHours);
-  const orgThreshCooldownError = validateOrgThresh(orgThreshCooldown);
+  const orgThreshConsecError = validateOrgThresh(
+    orgThreshConsec,
+    ORG_THRESH_MAX.consec,
+  );
+  const orgThreshHoursError = validateOrgThresh(
+    orgThreshHours,
+    ORG_THRESH_MAX.hours,
+  );
+  const orgThreshCooldownError = validateOrgThresh(
+    orgThreshCooldown,
+    ORG_THRESH_MAX.cooldown,
+  );
   const hasOrgThreshError = !!(
     orgThreshConsecError || orgThreshHoursError || orgThreshCooldownError
   );
