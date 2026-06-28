@@ -313,6 +313,23 @@ function ensureHistoryTable(): Promise<void> {
         ALTER TABLE purger_failure_alert_history
           ADD COLUMN IF NOT EXISTS acknowledged_by_user_id INTEGER
       `);
+      // Task #1403 — per-channel failure reason captured at dispatch time
+      // so the active alert + audit panel can show admins *why* a page
+      // didn't reach a channel (not just that it didn't). Nullable on
+      // success / not-attempted; added via ADD COLUMN IF NOT EXISTS so
+      // existing installs migrate in place on next boot.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_history
+          ADD COLUMN IF NOT EXISTS email_error TEXT
+      `);
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_history
+          ADD COLUMN IF NOT EXISTS slack_error TEXT
+      `);
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_history
+          ADD COLUMN IF NOT EXISTS webhook_error TEXT
+      `);
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS purger_failure_alert_history_key_at_idx
           ON purger_failure_alert_history (purger_key, occurred_at DESC)
@@ -381,10 +398,15 @@ export interface PurgerAlertHistoryEntry {
   emailAttempted: boolean;
   emailSent: boolean;
   emailRecipientCount: number;
+  // Task #1403 — per-channel failure reason captured at dispatch time;
+  // null when the channel succeeded or was never attempted.
+  emailError: string | null;
   slackAttempted: boolean;
   slackSent: boolean;
+  slackError: string | null;
   webhookAttempted: boolean;
   webhookSent: boolean;
+  webhookError: string | null;
   // Task #1291 — true when this row was emitted by the open-incident
   // escalator (re-page after a long-running outage) rather than the
   // first-cross dispatch. The "Past purger alerts" UI uses this to
@@ -405,10 +427,13 @@ interface HistoryDbRow {
   email_attempted: boolean | null;
   email_sent: boolean | null;
   email_recipient_count: number | string | null;
+  email_error?: string | null;
   slack_attempted: boolean | null;
   slack_sent: boolean | null;
+  slack_error?: string | null;
   webhook_attempted: boolean | null;
   webhook_sent: boolean | null;
+  webhook_error?: string | null;
   escalated: boolean | null;
   acknowledged_by_user_id?: number | string | null;
   acknowledged_by_name?: string | null;
@@ -449,10 +474,13 @@ function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
     emailAttempted: row.email_attempted === true,
     emailSent: row.email_sent === true,
     emailRecipientCount: Number(row.email_recipient_count ?? 0),
+    emailError: row.email_error ?? null,
     slackAttempted: row.slack_attempted === true,
     slackSent: row.slack_sent === true,
+    slackError: row.slack_error ?? null,
     webhookAttempted: row.webhook_attempted === true,
     webhookSent: row.webhook_sent === true,
+    webhookError: row.webhook_error ?? null,
     escalated: row.escalated === true,
     acknowledgedByUserId:
       row.acknowledged_by_user_id == null
@@ -559,9 +587,9 @@ export async function listPurgerAlertHistory(opts?: {
       ? await db.execute(sql`
           SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
                  h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
-                 h.email_attempted, h.email_sent, h.email_recipient_count,
-                 h.slack_attempted, h.slack_sent,
-                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.email_attempted, h.email_sent, h.email_recipient_count, h.email_error,
+                 h.slack_attempted, h.slack_sent, h.slack_error,
+                 h.webhook_attempted, h.webhook_sent, h.webhook_error, h.escalated,
                  h.acknowledged_by_user_id,
                  COALESCE(u.full_name, u.username) AS acknowledged_by_name,
                  h.occurred_at
@@ -576,9 +604,9 @@ export async function listPurgerAlertHistory(opts?: {
       : await db.execute(sql`
           SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
                  h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
-                 h.email_attempted, h.email_sent, h.email_recipient_count,
-                 h.slack_attempted, h.slack_sent,
-                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.email_attempted, h.email_sent, h.email_recipient_count, h.email_error,
+                 h.slack_attempted, h.slack_sent, h.slack_error,
+                 h.webhook_attempted, h.webhook_sent, h.webhook_error, h.escalated,
                  h.acknowledged_by_user_id,
                  COALESCE(u.full_name, u.username) AS acknowledged_by_name,
                  h.occurred_at
@@ -593,9 +621,9 @@ export async function listPurgerAlertHistory(opts?: {
       ? await db.execute(sql`
           SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
                  h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
-                 h.email_attempted, h.email_sent, h.email_recipient_count,
-                 h.slack_attempted, h.slack_sent,
-                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.email_attempted, h.email_sent, h.email_recipient_count, h.email_error,
+                 h.slack_attempted, h.slack_sent, h.slack_error,
+                 h.webhook_attempted, h.webhook_sent, h.webhook_error, h.escalated,
                  h.acknowledged_by_user_id,
                  COALESCE(u.full_name, u.username) AS acknowledged_by_name,
                  h.occurred_at
@@ -609,9 +637,9 @@ export async function listPurgerAlertHistory(opts?: {
       : await db.execute(sql`
           SELECT h.id, h.purger_key, h.event_type, h.severity, h.streak_count,
                  h.streak_started_at, h.failure_hours_elapsed, h.latest_error,
-                 h.email_attempted, h.email_sent, h.email_recipient_count,
-                 h.slack_attempted, h.slack_sent,
-                 h.webhook_attempted, h.webhook_sent, h.escalated,
+                 h.email_attempted, h.email_sent, h.email_recipient_count, h.email_error,
+                 h.slack_attempted, h.slack_sent, h.slack_error,
+                 h.webhook_attempted, h.webhook_sent, h.webhook_error, h.escalated,
                  h.acknowledged_by_user_id,
                  COALESCE(u.full_name, u.username) AS acknowledged_by_name,
                  h.occurred_at
@@ -660,9 +688,9 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
       INSERT INTO purger_failure_alert_history
         (purger_key, event_type, severity, streak_count, streak_started_at,
          failure_hours_elapsed, latest_error,
-         email_attempted, email_sent, email_recipient_count,
-         slack_attempted, slack_sent,
-         webhook_attempted, webhook_sent, escalated,
+         email_attempted, email_sent, email_recipient_count, email_error,
+         slack_attempted, slack_sent, slack_error,
+         webhook_attempted, webhook_sent, webhook_error, escalated,
          acknowledged_by_user_id, occurred_at)
       VALUES
         (${input.purgerKey}, ${input.eventType}, ${input.severity ?? null},
@@ -671,9 +699,11 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
          ${input.failureHoursElapsed ?? null},
          ${input.latestError ?? null},
          ${d?.email.attempted ?? false}, ${d?.email.sent ?? false},
-         ${d?.email.recipientCount ?? 0},
+         ${d?.email.recipientCount ?? 0}, ${d?.email.error ?? null},
          ${d?.slack.attempted ?? false}, ${d?.slack.sent ?? false},
+         ${d?.slack.error ?? null},
          ${d?.webhook.attempted ?? false}, ${d?.webhook.sent ?? false},
+         ${d?.webhook.error ?? null},
          ${input.escalated === true},
          ${input.acknowledgedByUserId ?? null},
          ${now.toISOString()}::timestamptz)
@@ -933,6 +963,19 @@ export async function upsertOrgAlertDestinations(opts: {
   return getOrgAlertDestinations(opts.orgId);
 }
 
+// Task #1403 — per-channel delivery outcome of the most recent page on
+// the *currently open* incident. Sourced from the latest `alerted`
+// history row while `openIncidentAt` is set; null once recovered (or if
+// no alert has been dispatched yet). Lets the active-alert UI tell
+// admins exactly which channels the page reached and why any failed.
+export interface PurgerAlertLastDispatch {
+  occurredAt: string;
+  escalated: boolean;
+  email: { attempted: boolean; sent: boolean; recipientCount: number; error: string | null };
+  slack: { attempted: boolean; sent: boolean; error: string | null };
+  webhook: { attempted: boolean; sent: boolean; error: string | null };
+}
+
 export interface PurgerAlertState {
   purgerKey: PurgerKey;
   label: string;
@@ -966,6 +1009,9 @@ export interface PurgerAlertState {
   // "Acknowledged by <name>" to other admins. Null when not acknowledged
   // or when the user row can't be resolved.
   acknowledgedByName: string | null;
+  // Task #1403 — per-channel delivery outcome of the most recent page on
+  // the open incident (null when no incident is open / no page sent).
+  lastDispatch: PurgerAlertLastDispatch | null;
 }
 
 interface StateRow {
@@ -1045,6 +1091,48 @@ function rowToState(
         ? null
         : Number(row.acknowledged_by_user_id),
     acknowledgedByName: row?.acknowledged_by_name?.trim() || null,
+    // Populated asynchronously by the callers (loadLastDispatch); the
+    // synchronous row mapper can't reach the history table.
+    lastDispatch: null,
+  };
+}
+
+// Task #1403 — resolve the most recent dispatch outcome for the open
+// incident so the active-alert UI can show per-channel delivery status.
+// Returns null when no incident is open or no `alerted` row exists yet.
+async function loadLastDispatch(
+  key: PurgerKey,
+  openIncidentAt: string | null,
+): Promise<PurgerAlertLastDispatch | null> {
+  if (!openIncidentAt) return null;
+  let history: PurgerAlertHistoryEntry[] = [];
+  try {
+    history = await listPurgerAlertHistory({ purgerKey: key, limit: 25 });
+  } catch (e) {
+    console.error("[PurgerAlerts] failed to load last-dispatch history:", e);
+    return null;
+  }
+  const latest = history.find(h => h.eventType === "alerted");
+  if (!latest) return null;
+  return {
+    occurredAt: latest.occurredAt,
+    escalated: latest.escalated,
+    email: {
+      attempted: latest.emailAttempted,
+      sent: latest.emailSent,
+      recipientCount: latest.emailRecipientCount,
+      error: latest.emailError,
+    },
+    slack: {
+      attempted: latest.slackAttempted,
+      sent: latest.slackSent,
+      error: latest.slackError,
+    },
+    webhook: {
+      attempted: latest.webhookAttempted,
+      sent: latest.webhookSent,
+      error: latest.webhookError,
+    },
   };
 }
 
@@ -1063,7 +1151,9 @@ export async function getPurgerAlertState(key: PurgerKey): Promise<PurgerAlertSt
     snapshotChannelConfig(),
   ]);
   const row = (r as unknown as { rows: StateRow[] }).rows[0];
-  return rowToState(row, key, channels);
+  const state = rowToState(row, key, channels);
+  state.lastDispatch = await loadLastDispatch(key, state.openIncidentAt);
+  return state;
 }
 
 export async function listPurgerAlertStates(): Promise<PurgerAlertState[]> {
@@ -1084,7 +1174,15 @@ export async function listPurgerAlertStates(): Promise<PurgerAlertState[]> {
   for (const row of rows) byKey.set(row.purger_key, row);
   // Always return one entry per known purger so the UI can render both
   // cards even when a purger has never failed (and so has no row).
-  return PURGER_KEYS.map(k => rowToState(byKey.get(k), k, channels));
+  const states = PURGER_KEYS.map(k => rowToState(byKey.get(k), k, channels));
+  // Task #1403 — fan out the per-incident last-dispatch lookups in
+  // parallel so the open-incident UI can show delivery status per card.
+  await Promise.all(
+    states.map(async s => {
+      s.lastDispatch = await loadLastDispatch(s.purgerKey, s.openIncidentAt);
+    }),
+  );
+  return states;
 }
 
 // Maximum snooze window — a tiny guard so a misclick can't accidentally
@@ -1530,9 +1628,18 @@ async function resolvePlatformAdminEmails(): Promise<string[]> {
 }
 
 export interface DispatchResult {
-  email: { attempted: boolean; sent: boolean; recipientCount: number };
-  slack: { attempted: boolean; sent: boolean };
-  webhook: { attempted: boolean; sent: boolean };
+  // Task #1403 — each channel now carries an optional `error` reason so
+  // the active alert (and the audit history) can show admins *why* a
+  // page didn't reach a channel, not just that it didn't. `error` is
+  // null/absent when the channel succeeded or was never attempted.
+  email: {
+    attempted: boolean;
+    sent: boolean;
+    recipientCount: number;
+    error?: string | null;
+  };
+  slack: { attempted: boolean; sent: boolean; error?: string | null };
+  webhook: { attempted: boolean; sent: boolean; error?: string | null };
 }
 
 // Per-channel routing: if any org has configured a destination for a
@@ -1566,26 +1673,33 @@ async function dispatchEmail(opts: {
   }
 
   if (recipientLists.length === 0) {
-    return { attempted: false, sent: false, recipientCount: 0 };
+    return { attempted: false, sent: false, recipientCount: 0, error: null };
   }
   const totalRecipients = recipientLists.reduce((n, l) => n + l.length, 0);
   if (!isEmailConfigured()) {
-    return { attempted: false, sent: false, recipientCount: totalRecipients };
+    return {
+      attempted: false,
+      sent: false,
+      recipientCount: totalRecipients,
+      error: "SMTP is not configured on the server",
+    };
   }
   const results = await Promise.all(
     recipientLists.map(async to => {
       try {
-        return await sendMail({ to, subject: opts.subject, text: opts.text });
+        return { ok: await sendMail({ to, subject: opts.subject, text: opts.text }), error: null as string | null };
       } catch (e) {
         console.error("[PurgerAlerts] email dispatch failed:", e);
-        return false;
+        return { ok: false, error: e instanceof Error ? e.message : "send failed" };
       }
     }),
   );
+  const sent = results.every(r => r.ok);
   return {
     attempted: true,
-    sent: results.every(Boolean),
+    sent,
     recipientCount: totalRecipients,
+    error: sent ? null : (results.find(r => !r.ok)?.error ?? "delivery failed"),
   };
 }
 
@@ -1608,20 +1722,29 @@ function buildSlackBody(slackText: string, payload: Record<string, unknown>): st
 // For admin-supplied URLs we revalidate the hostname immediately
 // before fetch and disable redirect-following so a public URL cannot
 // 3xx-bounce to an internal address.
+// Task #1403 — postJson now returns a `{ ok, error }` pair (instead of a
+// bare boolean) so the dispatch helpers can surface a concise per-channel
+// failure reason on the active alert / audit history. `error` is null on
+// success.
 async function postJson(
   url: string,
   body: string,
   adminSupplied: boolean,
-): Promise<boolean> {
+): Promise<{ ok: boolean; error: string | null }> {
   try {
     if (adminSupplied) {
       try {
         const u = new URL(url);
-        if (u.protocol !== "https:") return false;
+        if (u.protocol !== "https:") {
+          return { ok: false, error: "URL must use https" };
+        }
         await assertPublicHostname(u.hostname);
       } catch (e) {
         console.error("[PurgerAlerts] webhook URL failed pre-fetch validation:", e);
-        return false;
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : "URL failed validation",
+        };
       }
     }
     const resp = await fetch(url, {
@@ -1634,12 +1757,18 @@ async function postJson(
       console.error(
         `[PurgerAlerts] refusing to follow redirect from admin-supplied URL: status=${resp.status}`,
       );
-      return false;
+      return {
+        ok: false,
+        error: `refused to follow redirect (HTTP ${resp.status})`,
+      };
     }
-    return resp.ok;
+    return {
+      ok: resp.ok,
+      error: resp.ok ? null : `HTTP ${resp.status}`,
+    };
   } catch (e) {
     console.error("[PurgerAlerts] webhook POST failed:", e);
-    return false;
+    return { ok: false, error: e instanceof Error ? e.message : "request failed" };
   }
 }
 
@@ -1669,6 +1798,7 @@ export async function dispatchAlertToOrg(opts: {
     attempted: false,
     sent: false,
     recipientCount: 0,
+    error: null,
   };
   let recipients: string[] = dest?.emails ?? [];
   if (recipients.length === 0) {
@@ -1682,7 +1812,12 @@ export async function dispatchAlertToOrg(opts: {
   }
   if (recipients.length > 0) {
     if (!isEmailConfigured()) {
-      email = { attempted: false, sent: false, recipientCount: recipients.length };
+      email = {
+        attempted: false,
+        sent: false,
+        recipientCount: recipients.length,
+        error: "SMTP is not configured on the server",
+      };
     } else {
       try {
         const sent = await sendMail({
@@ -1690,34 +1825,44 @@ export async function dispatchAlertToOrg(opts: {
           subject: opts.subject,
           text: opts.text,
         });
-        email = { attempted: true, sent, recipientCount: recipients.length };
+        email = {
+          attempted: true,
+          sent,
+          recipientCount: recipients.length,
+          error: sent ? null : "delivery failed",
+        };
       } catch (e) {
         console.error("[DeliveryAlerts] email dispatch failed:", e);
-        email = { attempted: true, sent: false, recipientCount: recipients.length };
+        email = {
+          attempted: true,
+          sent: false,
+          recipientCount: recipients.length,
+          error: e instanceof Error ? e.message : "send failed",
+        };
       }
     }
   }
 
   // Slack --------------------------------------------------------------
-  let slack: DispatchResult["slack"] = { attempted: false, sent: false };
+  let slack: DispatchResult["slack"] = { attempted: false, sent: false, error: null };
   const slackUrl = dest?.slackWebhookUrl
     ?? process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"]
     ?? null;
   if (slackUrl) {
     const body = buildSlackBody(opts.slackText, opts.payload);
-    const ok = await postJson(slackUrl, body, !!dest?.slackWebhookUrl);
-    slack = { attempted: true, sent: ok };
+    const r = await postJson(slackUrl, body, !!dest?.slackWebhookUrl);
+    slack = { attempted: true, sent: r.ok, error: r.error };
   }
 
   // Generic webhook ----------------------------------------------------
-  let webhook: DispatchResult["webhook"] = { attempted: false, sent: false };
+  let webhook: DispatchResult["webhook"] = { attempted: false, sent: false, error: null };
   const webhookUrl = dest?.genericWebhookUrl
     ?? process.env["PURGER_ALERT_WEBHOOK_URL"]
     ?? null;
   if (webhookUrl) {
     const body = JSON.stringify(opts.payload);
-    const ok = await postJson(webhookUrl, body, !!dest?.genericWebhookUrl);
-    webhook = { attempted: true, sent: ok };
+    const r = await postJson(webhookUrl, body, !!dest?.genericWebhookUrl);
+    webhook = { attempted: true, sent: r.ok, error: r.error };
   }
 
   return { email, slack, webhook };
@@ -1771,12 +1916,17 @@ async function dispatchSlack(opts: {
     const envUrl = process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
     if (envUrl) targets.push({ url: envUrl, adminSupplied: false });
   }
-  if (targets.length === 0) return { attempted: false, sent: false };
+  if (targets.length === 0) return { attempted: false, sent: false, error: null };
   const body = buildSlackBody(opts.slackText, opts.payload);
   const results = await Promise.all(
     targets.map(t => postJson(t.url, body, t.adminSupplied)),
   );
-  return { attempted: true, sent: results.every(Boolean) };
+  const sent = results.every(r => r.ok);
+  return {
+    attempted: true,
+    sent,
+    error: sent ? null : (results.find(r => !r.ok)?.error ?? "delivery failed"),
+  };
 }
 
 async function dispatchGenericWebhook(opts: {
@@ -1799,12 +1949,17 @@ async function dispatchGenericWebhook(opts: {
     const envUrl = process.env["PURGER_ALERT_WEBHOOK_URL"];
     if (envUrl) targets.push({ url: envUrl, adminSupplied: false });
   }
-  if (targets.length === 0) return { attempted: false, sent: false };
+  if (targets.length === 0) return { attempted: false, sent: false, error: null };
   const body = JSON.stringify(opts.payload);
   const results = await Promise.all(
     targets.map(t => postJson(t.url, body, t.adminSupplied)),
   );
-  return { attempted: true, sent: results.every(Boolean) };
+  const sent = results.every(r => r.ok);
+  return {
+    attempted: true,
+    sent,
+    error: sent ? null : (results.find(r => !r.ok)?.error ?? "delivery failed"),
+  };
 }
 
 // Admin-driven delivery probe so an admin can confirm a freshly-pasted
@@ -1876,14 +2031,26 @@ export async function sendPurgerAlertTest(opts: {
     if (!dest.slackWebhookUrl) {
       return { channel: "slack", configured: false, attempted: false, sent: false };
     }
-    const ok = await postJson(dest.slackWebhookUrl, buildSlackBody(slackText, payload), true);
-    return { channel: "slack", configured: true, attempted: true, sent: ok };
+    const r = await postJson(dest.slackWebhookUrl, buildSlackBody(slackText, payload), true);
+    return {
+      channel: "slack",
+      configured: true,
+      attempted: true,
+      sent: r.ok,
+      ...(r.ok ? {} : { error: r.error ?? "delivery failed" }),
+    };
   }
   if (!dest.genericWebhookUrl) {
     return { channel: "webhook", configured: false, attempted: false, sent: false };
   }
-  const ok = await postJson(dest.genericWebhookUrl, JSON.stringify(payload), true);
-  return { channel: "webhook", configured: true, attempted: true, sent: ok };
+  const r = await postJson(dest.genericWebhookUrl, JSON.stringify(payload), true);
+  return {
+    channel: "webhook",
+    configured: true,
+    attempted: true,
+    sent: r.ok,
+    ...(r.ok ? {} : { error: r.error ?? "delivery failed" }),
+  };
 }
 
 export interface EvaluationResult {
@@ -2154,6 +2321,162 @@ export async function evaluatePurgerFailureAlert(opts: {
   });
 
   return { decision: "alerted", streak, thresholds, dispatch };
+}
+
+// =====================================================================
+// Task #1403 — admin-driven re-dispatch.
+//
+// An admin looking at an active `repeated_failures` alert may see that a
+// channel didn't actually deliver the page (e.g. Slack webhook rotated,
+// SMTP briefly down). Rather than wait for the next purger tick (which
+// is suppressed by the cooldown anyway), this lets them re-fire the page
+// for the *currently open* incident on demand.
+//
+// Guards: there must be an open incident AND a still-active failure
+// streak — re-paging a recovered/quiet purger would be misleading. It
+// intentionally bypasses the cooldown and snooze gates (the admin is
+// explicitly asking to send now), refreshes `last_alert_at`, and appends
+// an `alerted` history row so the audit trail + the active-alert
+// last-dispatch panel reflect the manual send.
+// =====================================================================
+export interface RedispatchResult {
+  decision: "redispatched" | "no_open_incident" | "no_active_streak";
+  streak: FailureStreak;
+  state: PurgerAlertState;
+  dispatch: DispatchResult | null;
+}
+
+export async function redispatchPurgerAlert(opts: {
+  purgerKey: PurgerKey;
+  now?: Date;
+}): Promise<RedispatchResult> {
+  const now = opts.now ?? new Date();
+  const consecThreshold = readConsecFailures();
+  const failureHours = readFailureHours();
+
+  await ensureStateTable();
+  await ensureHistoryTable();
+
+  // Must have an open incident to re-page against.
+  const state = await getPurgerAlertState(opts.purgerKey);
+  if (!state.openIncidentAt) {
+    const streak = await computeCurrentStreak(opts.purgerKey, consecThreshold);
+    return { decision: "no_open_incident", streak, state, dispatch: null };
+  }
+
+  // Must still be actively failing — never re-page a recovered purger.
+  const streak = await computeCurrentStreak(opts.purgerKey, consecThreshold);
+  if (streak.count === 0) {
+    return { decision: "no_active_streak", streak, state, dispatch: null };
+  }
+
+  const elapsedMs = streak.startedAt
+    ? now.getTime() - streak.startedAt.getTime()
+    : 0;
+  const failureHoursElapsed = elapsedMs / (60 * 60 * 1000);
+  const crossedHours = failureHoursElapsed >= failureHours;
+  const severity: "warning" | "critical" = crossedHours ? "critical" : "warning";
+
+  // Refresh the in-app admin alert so the bell + digest stay in sync
+  // with the manual re-page.
+  try {
+    await upsertAdminAlert({
+      code: ADMIN_ALERT_CODES[opts.purgerKey],
+      title: `${PURGER_LABELS[opts.purgerKey]} has been failing repeatedly (${streak.count} consecutive ticks${
+        streak.latestError ? `; latest: ${streak.latestError}` : ""
+      })`,
+      severity,
+      payload: {
+        purgerKey: opts.purgerKey,
+        streakCount: streak.count,
+        streakStartedAt: streak.startedAt?.toISOString() ?? null,
+        failureHoursElapsed: Number(failureHoursElapsed.toFixed(2)),
+        latestError: streak.latestError,
+      },
+    });
+  } catch (e) {
+    console.error("[PurgerAlerts] failed to upsert admin alert (redispatch):", e);
+  }
+
+  const content = renderAlertContent({
+    purgerKey: opts.purgerKey,
+    streak,
+    consecThreshold,
+    failureHoursThreshold: failureHours,
+    failureHoursElapsed,
+  });
+  const payload: Record<string, unknown> = {
+    purgerKey: opts.purgerKey,
+    label: PURGER_LABELS[opts.purgerKey],
+    streakCount: streak.count,
+    streakStartedAt: streak.startedAt?.toISOString() ?? null,
+    failureHoursElapsed: Number(failureHoursElapsed.toFixed(2)),
+    consecThreshold,
+    failureHoursThreshold: failureHours,
+    latestError: streak.latestError,
+    manualRedispatch: true,
+  };
+
+  const [email, slack, webhook] = await Promise.all([
+    dispatchEmail({ subject: content.subject, text: content.text }),
+    dispatchSlack({ slackText: content.slackText, payload }),
+    dispatchGenericWebhook({ payload }),
+  ]);
+  const dispatch: DispatchResult = { email, slack, webhook };
+
+  // Refresh last_alert_at (preserve the original open_incident_at via
+  // COALESCE so the incident-age clock isn't reset by a manual re-send).
+  try {
+    await db.execute(sql`
+      INSERT INTO purger_failure_alert_state
+        (purger_key, last_alert_at, last_alert_streak,
+         open_incident_at, updated_at)
+      VALUES (${opts.purgerKey}, ${now.toISOString()}::timestamptz,
+              ${streak.count}, ${now.toISOString()}::timestamptz, NOW())
+      ON CONFLICT (purger_key) DO UPDATE SET
+        last_alert_at      = EXCLUDED.last_alert_at,
+        last_alert_streak  = EXCLUDED.last_alert_streak,
+        open_incident_at   = COALESCE(purger_failure_alert_state.open_incident_at,
+                                      EXCLUDED.open_incident_at),
+        updated_at         = NOW()
+    `);
+  } catch (e) {
+    console.error("[PurgerAlerts] failed to refresh last_alert_at (redispatch):", e);
+  }
+
+  await recordAlertHistory({
+    purgerKey: opts.purgerKey,
+    eventType: "alerted",
+    severity,
+    streakCount: streak.count,
+    streakStartedAt: streak.startedAt,
+    failureHoursElapsed: Number(failureHoursElapsed.toFixed(2)),
+    latestError: streak.latestError,
+    dispatch,
+    occurredAt: now,
+  });
+
+  // Re-read so the returned state carries the fresh lastDispatch panel.
+  const refreshed = await getPurgerAlertState(opts.purgerKey);
+  return { decision: "redispatched", streak, state: refreshed, dispatch };
+}
+
+// Small wrapper around the per-purger streak loaders used by both the
+// evaluator and the manual re-dispatch path so they stay in lock-step.
+async function computeCurrentStreak(
+  purgerKey: PurgerKey,
+  consecThreshold: number,
+): Promise<FailureStreak> {
+  return purgerKey === "filter_rescue"
+    ? await loadFilterRescueStreak()
+    : purgerKey === "undo_staging"
+      ? await loadUndoStagingStreak()
+      : summarizeStreak(
+          await loadRecentHistory(
+            purgerKey,
+            Math.min(Math.max(consecThreshold + 1, 50), 200),
+          ),
+        );
 }
 
 // =====================================================================

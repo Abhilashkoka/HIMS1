@@ -150,6 +150,7 @@ import {
   snoozePurgerAlert,
   unsnoozePurgerAlert,
   acknowledgePurgerAlert,
+  redispatchPurgerAlert,
   getOrgAlertDestinations,
   upsertOrgAlertDestinations,
   sendPurgerAlertTest,
@@ -4581,6 +4582,49 @@ router.post(
     } catch (e) {
       return res.status(400).json({
         error: e instanceof Error ? e.message : "acknowledge failed",
+      });
+    }
+  }
+);
+
+// Task #1403 — re-fire the page for a still-open incident on demand so
+// an admin who sees a channel didn't deliver (Slack rotated, SMTP blip)
+// doesn't have to wait for the next purger tick (which the cooldown
+// would suppress anyway). Bypasses cooldown + snooze; 409s when there's
+// no open incident or the purger has already recovered.
+router.post(
+  "/public-api/webhooks/purger-alerts/:key/redispatch",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const key = req.params["key"];
+    if (!isPurgerKey(key)) {
+      return res.status(400).json({ error: "unknown purger key" });
+    }
+    try {
+      const result = await redispatchPurgerAlert({ purgerKey: key });
+      if (result.decision === "no_open_incident") {
+        return res.status(409).json({
+          error: "no open incident to re-dispatch",
+          decision: result.decision,
+          state: result.state,
+        });
+      }
+      if (result.decision === "no_active_streak") {
+        return res.status(409).json({
+          error: "purger is no longer failing; nothing to re-dispatch",
+          decision: result.decision,
+          state: result.state,
+        });
+      }
+      return res.json({
+        state: result.state,
+        decision: result.decision,
+        dispatch: result.dispatch,
+      });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "re-dispatch failed",
       });
     }
   }

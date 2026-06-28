@@ -1730,6 +1730,17 @@ type PurgerAlertStateDTO = {
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
+  // Task #1403 — per-channel delivery outcome of the most recent page on
+  // the currently open incident (null when no incident is open / no page
+  // has been sent). Drives the per-channel delivery-status chips + the
+  // "Re-send page" control on the active alert.
+  lastDispatch: {
+    occurredAt: string;
+    escalated: boolean;
+    email: { attempted: boolean; sent: boolean; recipientCount: number; error: string | null };
+    slack: { attempted: boolean; sent: boolean; error: string | null };
+    webhook: { attempted: boolean; sent: boolean; error: string | null };
+  } | null;
 };
 
 // Task #507 — per-subscription delivery-failure alert state. Same
@@ -2378,6 +2389,7 @@ function PurgerAlertSnoozeControl({
   onSnooze,
   onUnsnooze,
   onAcknowledge,
+  onRedispatch,
   isMutating,
 }: {
   state: PurgerAlertStateDTO;
@@ -2387,6 +2399,9 @@ function PurgerAlertSnoozeControl({
   // the currently-open incident. Parent owns the mutation + cache
   // invalidation; this component just renders the button + chip.
   onAcknowledge: () => void;
+  // Task #1403 — fired when the admin asks to re-fire the page for the
+  // currently-open incident (bypasses cooldown/snooze on the backend).
+  onRedispatch: () => void;
   isMutating: boolean;
 }) {
   const snoozeUntilMs = state.snoozedUntil
@@ -2559,6 +2574,126 @@ function PurgerAlertSnoozeControl({
           </time>{" "}
           (streak of {state.lastAlertStreak})
         </span>
+      ) : null}
+      {/* Task #1403 — per-channel delivery status of the most recent page
+          on the open incident, plus an on-demand re-send. Only rendered
+          while an incident is open so a healthy purger stays uncluttered. */}
+      {hasOpenIncident ? (
+        <div
+          className="basis-full flex flex-wrap items-center gap-2 border-t border-border/60 pt-2"
+          data-testid={`block-purger-alert-delivery-${state.purgerKey}`}
+        >
+          <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Last page delivery
+          </span>
+          {state.lastDispatch ? (
+            <>
+              <span className="flex flex-wrap items-center gap-1">
+                {([
+                  {
+                    label: "email",
+                    ch: state.lastDispatch.email,
+                  },
+                  {
+                    label: "slack",
+                    ch: state.lastDispatch.slack,
+                  },
+                  {
+                    label: "webhook",
+                    ch: state.lastDispatch.webhook,
+                  },
+                ] as const).map(({ label, ch }) => {
+                  const status: "delivered" | "failed" | "skipped" = !ch.attempted
+                    ? "skipped"
+                    : ch.sent
+                      ? "delivered"
+                      : "failed";
+                  const cls =
+                    status === "delivered"
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200"
+                      : status === "failed"
+                        ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200"
+                        : "bg-muted text-muted-foreground";
+                  const title =
+                    status === "delivered"
+                      ? `${label}: delivered`
+                      : status === "failed"
+                        ? `${label}: failed${ch.error ? ` — ${ch.error}` : ""}`
+                        : `${label}: not attempted (channel not configured)`;
+                  return (
+                    <span
+                      key={label}
+                      className={`rounded px-1.5 py-0.5 ${cls}`}
+                      data-testid={`badge-purger-delivery-${state.purgerKey}-${label}`}
+                      data-status={status}
+                      title={title}
+                    >
+                      {label}:{" "}
+                      {status === "delivered"
+                        ? "✓"
+                        : status === "failed"
+                          ? "✗"
+                          : "—"}
+                    </span>
+                  );
+                })}
+              </span>
+              {/* Surface the failure reason inline so admins don't have to
+                  hover each chip to learn why a channel didn't deliver. */}
+              {([
+                { label: "email", err: state.lastDispatch.email.error, failed: state.lastDispatch.email.attempted && !state.lastDispatch.email.sent },
+                { label: "slack", err: state.lastDispatch.slack.error, failed: state.lastDispatch.slack.attempted && !state.lastDispatch.slack.sent },
+                { label: "webhook", err: state.lastDispatch.webhook.error, failed: state.lastDispatch.webhook.attempted && !state.lastDispatch.webhook.sent },
+              ] as const)
+                .filter(c => c.failed && c.err)
+                .map(c => (
+                  <span
+                    key={c.label}
+                    className="basis-full text-[11px] text-red-700 dark:text-red-300"
+                    data-testid={`text-purger-delivery-error-${state.purgerKey}-${c.label}`}
+                  >
+                    {c.label}: {c.err}
+                  </span>
+                ))}
+              <span
+                className="text-[11px] text-muted-foreground"
+                data-testid={`text-purger-delivery-at-${state.purgerKey}`}
+              >
+                {state.lastDispatch.escalated ? "Escalated " : "Paged "}
+                <time
+                  dateTime={state.lastDispatch.occurredAt}
+                  title={new Date(state.lastDispatch.occurredAt).toLocaleString()}
+                >
+                  {new Date(state.lastDispatch.occurredAt).toLocaleString()}
+                </time>
+              </span>
+            </>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">
+              No page recorded for this incident yet.
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto h-7"
+            disabled={isMutating}
+            onClick={() => {
+              const ok = window.confirm(
+                "Re-send the on-call page for this open incident?\n\n" +
+                  "This fires email / Slack / webhook again immediately, " +
+                  "bypassing the cooldown. Use it if a channel didn't deliver " +
+                  "the original page.",
+              );
+              if (ok) onRedispatch();
+            }}
+            data-testid={`btn-purger-alert-redispatch-${state.purgerKey}`}
+            title="Re-fire the on-call page for this open incident now (bypasses cooldown)."
+          >
+            Re-send page
+          </Button>
+        </div>
       ) : null}
     </div>
   );
@@ -14353,6 +14488,60 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #1403 — admin-driven re-dispatch of the on-call page for the
+  // currently-open incident. Bypasses cooldown + snooze on the backend
+  // so an admin who sees a channel didn't deliver can re-fire without
+  // waiting for the next purger tick. 409s (no open incident / no active
+  // streak) surface as a destructive toast.
+  const redispatchPurgerAlertMutation = useMutation({
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging" }) =>
+      jsonFetch<{
+        state: PurgerAlertStateDTO;
+        decision: string;
+        dispatch: {
+          email: { attempted: boolean; sent: boolean };
+          slack: { attempted: boolean; sent: boolean };
+          webhook: { attempted: boolean; sent: boolean };
+        } | null;
+      }>(
+        `/public-api/webhooks/purger-alerts/${vars.purgerKey}/redispatch`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      ),
+    onSuccess: (data) => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alerts"] });
+      // Refresh the audit-history panel so the new alerted row from the
+      // manual re-send shows up without a reload.
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alert-history"] });
+      const d = data?.dispatch;
+      const delivered = d
+        ? [
+            d.email.attempted ? (d.email.sent ? "email ✓" : "email ✗") : null,
+            d.slack.attempted ? (d.slack.sent ? "slack ✓" : "slack ✗") : null,
+            d.webhook.attempted ? (d.webhook.sent ? "webhook ✓" : "webhook ✗") : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "";
+      toast({
+        title: "Page re-sent",
+        description: delivered
+          ? `Delivery: ${delivered}`
+          : "No external channel was configured — the in-app alert was refreshed.",
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not re-send page",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   const unsnoozePurgerAlertMutation = useMutation({
     mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" | "undo_staging" }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
@@ -17200,10 +17389,14 @@ export default function WebhookSubscriptions() {
                 onAcknowledge={() =>
                   acknowledgePurgerAlertMutation.mutate({ purgerKey: "delivery_body" })
                 }
+                onRedispatch={() =>
+                  redispatchPurgerAlertMutation.mutate({ purgerKey: "delivery_body" })
+                }
                 isMutating={
                   snoozePurgerAlertMutation.isPending ||
                   unsnoozePurgerAlertMutation.isPending ||
-                  acknowledgePurgerAlertMutation.isPending
+                  acknowledgePurgerAlertMutation.isPending ||
+                  redispatchPurgerAlertMutation.isPending
                 }
               />
             </div>
@@ -17704,10 +17897,14 @@ export default function WebhookSubscriptions() {
                     onAcknowledge={() =>
                       acknowledgePurgerAlertMutation.mutate({ purgerKey: "shared_view_events" })
                     }
+                    onRedispatch={() =>
+                      redispatchPurgerAlertMutation.mutate({ purgerKey: "shared_view_events" })
+                    }
                     isMutating={
                       snoozePurgerAlertMutation.isPending ||
                       unsnoozePurgerAlertMutation.isPending ||
-                      acknowledgePurgerAlertMutation.isPending
+                      acknowledgePurgerAlertMutation.isPending ||
+                      redispatchPurgerAlertMutation.isPending
                     }
                   />
                 ) : null}
@@ -18159,10 +18356,14 @@ export default function WebhookSubscriptions() {
                 onAcknowledge={() =>
                   acknowledgePurgerAlertMutation.mutate({ purgerKey: "filter_rescue" })
                 }
+                onRedispatch={() =>
+                  redispatchPurgerAlertMutation.mutate({ purgerKey: "filter_rescue" })
+                }
                 isMutating={
                   snoozePurgerAlertMutation.isPending ||
                   unsnoozePurgerAlertMutation.isPending ||
-                  acknowledgePurgerAlertMutation.isPending
+                  acknowledgePurgerAlertMutation.isPending ||
+                  redispatchPurgerAlertMutation.isPending
                 }
               />
             ) : null}
@@ -18677,10 +18878,14 @@ export default function WebhookSubscriptions() {
                 onAcknowledge={() =>
                   acknowledgePurgerAlertMutation.mutate({ purgerKey: "undo_staging" })
                 }
+                onRedispatch={() =>
+                  redispatchPurgerAlertMutation.mutate({ purgerKey: "undo_staging" })
+                }
                 isMutating={
                   snoozePurgerAlertMutation.isPending ||
                   unsnoozePurgerAlertMutation.isPending ||
-                  acknowledgePurgerAlertMutation.isPending
+                  acknowledgePurgerAlertMutation.isPending ||
+                  redispatchPurgerAlertMutation.isPending
                 }
               />
             ) : null}
