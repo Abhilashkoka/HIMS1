@@ -13,3 +13,5 @@ Running an HIMS Playwright spec from the bash tool repeatedly *appeared* to hang
 
 **Why:** wasted ~6 runs/several minutes chasing a non-existent hang. The spec was fine the whole time.
 **How to apply:** any time you run/observe a Playwright (or similarly long node) spec from the bash tool in this repo.
+
+**Servers reaped between bash calls.** Launching the api-server (`node dist/index.mjs`, port 8080) and the hims vite dev server (21597) as background jobs from the bash tool — even with `nohup ... & disown` or `setsid bash -c '...' < /dev/null &` — does NOT keep them alive across *separate* bash tool calls: the next call sees both ports at `000`/connection-refused. The api boots fine in the foreground (long seed, ~60-90s to bind). So the e2e stack (api + dev + playwright) cannot be assembled across multiple bash calls here; either run the whole thing inside ONE foreground bash call, use a Replit workflow, or just rely on the CI playwright job. Don't keep re-launching detached servers expecting them to persist.

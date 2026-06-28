@@ -374,3 +374,59 @@ describe("PUT /public-api/webhooks/:id/delivery-alert/thresholds", () => {
     expect(res.status).toBe(401);
   });
 });
+
+// Task #1324/#1415 — the per-subscription threshold-change history
+// endpoint must be scoped to BOTH the subscription id AND the caller's
+// org, so a leaked subscription id from another tenant returns 404
+// (matching the PUT guard above) instead of leaking that tenant's
+// change history. The cross-tenant 404 is the security-critical case
+// the audit table was added for, so it gets explicit coverage here.
+describe("GET /public-api/webhooks/:id/delivery-alert/thresholds/audits", () => {
+  it("returns the subscription's own change history for the owning org", async () => {
+    // Make a change so there's at least one audit row to read back.
+    const put = await request()
+      .put(`/api/public-api/webhooks/${subId}/delivery-alert/thresholds`)
+      .set("Authorization", `Bearer ${orgAdminToken}`)
+      .send({ consecFailures: 42, failureHours: null, cooldownHours: null });
+    expect(put.status).toBe(200);
+
+    const res = await request()
+      .get(`/api/public-api/webhooks/${subId}/delivery-alert/thresholds/audits`)
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.entries)).toBe(true);
+    expect(res.body.entries.length).toBeGreaterThan(0);
+    const latest = res.body.entries[0];
+    expect(latest.scope).toBe("subscription");
+    expect(Number(latest.subscriptionId)).toBe(subId);
+    expect(latest.next.consecFailures).toBe(42);
+    expect(Number(latest.changedByUserId)).toBe(orgAdminUserId);
+  });
+
+  it("returns 404 when the subscription belongs to another org (cross-tenant guard)", async () => {
+    const res = await request()
+      .get(
+        `/api/public-api/webhooks/${otherOrgSubId}/delivery-alert/thresholds/audits`,
+      )
+      .set("Authorization", `Bearer ${orgAdminToken}`);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("not_found");
+    // The body must not leak the other tenant's history.
+    expect(res.body.entries).toBeUndefined();
+  });
+
+  it("rejects nurse role with 403", async () => {
+    const res = await request()
+      .get(`/api/public-api/webhooks/${subId}/delivery-alert/thresholds/audits`)
+      .set("Authorization", `Bearer ${nurseToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects unauthenticated callers with 401", async () => {
+    const res = await request().get(
+      `/api/public-api/webhooks/${subId}/delivery-alert/thresholds/audits`,
+    );
+    expect(res.status).toBe(401);
+  });
+});
