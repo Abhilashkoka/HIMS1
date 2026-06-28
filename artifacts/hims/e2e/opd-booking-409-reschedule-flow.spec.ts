@@ -24,6 +24,12 @@
  *      appointment_type="review" and surfaces the
  *      "Review appointment booked: …" banner — without the
  *      receptionist touching the appointment-type dropdown.
+ *   3. Currently with the doctor: existing row in status='in_progress'.
+ *      The Confirm CTA gets 409, the page classifies the visit as
+ *      "in progress" and surfaces the "Patient is currently with the
+ *      doctor (APT-…). Mark that visit complete before booking a
+ *      Review." warning — without opening the Reschedule modal or
+ *      creating a second appointment row.
  */
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
@@ -67,7 +73,7 @@ async function q<T = Record<string, unknown>>(
 
 let aptSeq = 1;
 async function seedExistingAppointment(opts: {
-  status: "booked" | "completed";
+  status: "booked" | "completed" | "in_progress";
 }): Promise<{ id: number; appointment_number: string }> {
   const aptNumber = `APT/${TODAY_ISO.slice(0, 4)}/${fixtures.branchCode}/${String(
     aptSeq++,
@@ -327,4 +333,55 @@ test("409 with existing completed appointment auto-retries as Review with no man
     [fixtures.patientId, fixtures.doctorId, TODAY_ISO],
   );
   expect(rows[0]?.appointment_type).toBe("review");
+});
+
+test("409 with existing in_progress appointment warns 'currently with the doctor' without rescheduling or double-booking", async ({
+  page,
+}) => {
+  // Cleanup any rows from the previous tests, then seed a single
+  // in_progress appointment so the only existing appointment for
+  // (patient, doctor, today) is the one the patient is mid-visit on.
+  await q(`DELETE FROM opd_appointments WHERE doctor_id = $1`, [
+    fixtures.doctorId,
+  ]);
+  const existing = await seedExistingAppointment({ status: "in_progress" });
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/book-appointments");
+  await page.getByRole("button", { name: /^Book Appointment$/ }).click();
+
+  await walkToConfirm(page);
+  await page.getByRole("button", { name: /^Confirm Appointment$/ }).click();
+
+  // The page's 409 handler fetches the existing appointment, classifies
+  // status === "in_progress" as "visited" but NOT "completed", so it
+  // surfaces the warning banner naming the in-progress appointment
+  // number rather than auto-retrying as a Review.
+  await expect(
+    page.getByText(/Patient is currently with the doctor/i),
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(
+    page.getByText(new RegExp(existing.appointment_number)),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/Mark that visit complete before booking a Review/i),
+  ).toBeVisible();
+
+  // The Reschedule modal must NOT open — in_progress is not a "still
+  // waiting" reschedule case.
+  await expect(
+    page.getByRole("heading", { name: /Reschedule Appointment/i }),
+  ).toHaveCount(0);
+
+  // And no second appointment row was created: the only row for
+  // (patient, doctor, today) is still the seeded in_progress one.
+  const rows = await q<{ id: number; status: string }>(
+    `SELECT id, status FROM opd_appointments
+       WHERE patient_id = $1 AND doctor_id = $2 AND appointment_date = $3
+       ORDER BY id`,
+    [fixtures.patientId, fixtures.doctorId, TODAY_ISO],
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.id).toBe(existing.id);
+  expect(rows[0]?.status).toBe("in_progress");
 });
