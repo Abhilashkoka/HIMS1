@@ -3046,6 +3046,171 @@ function WebhookProviderBadge({ url }: { url: string }) {
   );
 }
 
+/**
+ * Task #1412 — mirror of the backend `detectWebhookUrlWarning` helper in
+ * `artifacts/api-server/src/services/webhook-purger-alert.ts`. Detection
+ * rules MUST stay in lock-step with the backend so the live preview
+ * warning matches what the dispatcher would actually do at send time.
+ *
+ * Flags URLs that look like they were meant for a known provider
+ * (Slack/Teams/PagerDuty/Opsgenie) but don't match that provider's
+ * expected host+path shape — so the admin gets a clear nudge before the
+ * first send silently fails. Returns null when there's nothing to warn
+ * about.
+ */
+type WebhookUrlWarningCode =
+  | "slack_browser_url"
+  | "slack_path_malformed"
+  | "teams_host_unexpected"
+  | "pagerduty_path_unexpected"
+  | "pagerduty_routing_key_missing"
+  | "opsgenie_path_unexpected";
+
+interface WebhookUrlWarning {
+  code: WebhookUrlWarningCode;
+  label: string;
+  hint: string;
+}
+
+function detectSlackPathMalformed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.hostname.toLowerCase() !== "hooks.slack.com") return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length !== 4) return true;
+  if (segments[0] !== "services") return true;
+  if (segments[3].length < 8) return true;
+  return false;
+}
+
+function detectTeamsHostUnexpected(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  const isExpectedHost =
+    host === "webhook.office.com" || host.endsWith(".webhook.office.com");
+  if (isExpectedHost) return false;
+  return path.startsWith("/webhookb2/");
+}
+
+function extractPagerDutyRoutingKey(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "";
+  }
+  const q = parsed.searchParams.get("routing_key");
+  if (q && q.trim()) return q.trim();
+  const path = parsed.pathname.replace(/\/+$/, "");
+  const prefix = "/v2/enqueue";
+  if (path.length > prefix.length && path.startsWith(`${prefix}/`)) {
+    return path.slice(prefix.length + 1);
+  }
+  return "";
+}
+
+function detectWebhookUrlWarning(url: string): WebhookUrlWarning | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.replace(/\/+$/, "");
+
+  if (
+    host === "slack.com" ||
+    (host.endsWith(".slack.com") && host !== "hooks.slack.com")
+  ) {
+    return {
+      code: "slack_browser_url",
+      label: "Check Slack URL",
+      hint: "This looks like a Slack page URL, not an incoming-webhook URL. Paste the https://hooks.slack.com/services/… URL from your Slack app's Incoming Webhooks settings.",
+    };
+  }
+
+  if (detectSlackPathMalformed(url)) {
+    return {
+      code: "slack_path_malformed",
+      label: "Check Slack URL",
+      hint: "This Slack webhook URL is missing part of its path. It should look like https://hooks.slack.com/services/T…/B…/… (team, channel and token segments).",
+    };
+  }
+
+  if (detectTeamsHostUnexpected(url)) {
+    return {
+      code: "teams_host_unexpected",
+      label: "Check Teams URL",
+      hint: "This looks like a Microsoft Teams webhook path but the host isn't *.webhook.office.com. Re-copy the URL from the Teams channel connector or Workflow.",
+    };
+  }
+
+  if (host === "events.pagerduty.com" || host === "events.eu.pagerduty.com") {
+    if (path !== "/v2/enqueue" && !path.startsWith("/v2/enqueue/")) {
+      return {
+        code: "pagerduty_path_unexpected",
+        label: "Check PagerDuty URL",
+        hint: "This looks like a PagerDuty URL but isn't the Events API v2 enqueue endpoint. Use https://events.pagerduty.com/v2/enqueue with your routing key.",
+      };
+    }
+    if (extractPagerDutyRoutingKey(url) === "") {
+      return {
+        code: "pagerduty_routing_key_missing",
+        label: "Add routing key",
+        hint: "This PagerDuty Events URL is missing its routing (integration) key. Append it as ?routing_key=… or as the last path segment (/v2/enqueue/<key>).",
+      };
+    }
+  }
+
+  if (host === "api.opsgenie.com" || host === "api.eu.opsgenie.com") {
+    if (path !== "/v2/alerts" && !path.startsWith("/v2/alerts/")) {
+      return {
+        code: "opsgenie_path_unexpected",
+        label: "Check Opsgenie URL",
+        hint: "This looks like an Opsgenie URL but isn't the Alert API endpoint. Use https://api.opsgenie.com/v2/alerts (or the EU host api.eu.opsgenie.com).",
+      };
+    }
+  }
+
+  return null;
+}
+
+function WebhookUrlWarningChip({ url }: { url: string }) {
+  const warning = detectWebhookUrlWarning(url);
+  if (!warning) return null;
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge
+            variant="outline"
+            className="text-[10px] border-amber-300 text-amber-700 bg-amber-50 gap-1"
+            data-testid={`badge-webhook-url-warning-${warning.code}`}
+            data-warning={warning.code}
+          >
+            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+            {warning.label}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs text-xs">
+          {warning.hint}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 /** Task #511 — fully-qualified label map for the history list, which
  *  also includes the filter-rescue purger. We keep the narrower
  *  PURGER_LABEL above for the current-status table because that table
@@ -4470,6 +4635,7 @@ export function PurgerAlertTab() {
                     data-testid={`row-purger-alert-webhook-preview-${idx}`}
                   >
                     <WebhookProviderBadge url={url} />
+                    <WebhookUrlWarningChip url={url} />
                     <span className="font-mono text-muted-foreground truncate">
                       {url}
                     </span>

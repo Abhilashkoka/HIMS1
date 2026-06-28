@@ -1542,6 +1542,124 @@ export function describeWebhookUrl(url: string): WebhookUrlDescription {
   return { provider, ...WEBHOOK_URL_DESCRIPTIONS[provider] };
 }
 
+/**
+ * Task #1412 — flag webhook URLs that *look like* they were meant for a
+ * known provider (Slack/Teams/PagerDuty/Opsgenie) but don't match that
+ * provider's expected host+path shape, so they'd silently fall through
+ * to the generic JSON payload and only fail at send time.
+ *
+ * The live preview list in Administration renders this as a small amber
+ * warning chip with a tooltip explaining the likely fix, BEFORE the
+ * first incident fires. Saving is never blocked — admins can knowingly
+ * keep an unusual URL.
+ *
+ * Returns `null` for a URL that is either a clean match for a provider
+ * (or a deliberately-generic sink) — we never second-guess URLs that
+ * don't resemble a known provider. Detection is intentionally
+ * conservative: a warning only fires when the hostname (or a
+ * provider-specific path prefix) strongly signals an intended provider.
+ *
+ * Exported (and mirrored verbatim in `Administration.tsx`) so the UI,
+ * the backend, and the unit tests stay in lock-step.
+ */
+export type WebhookUrlWarningCode =
+  | "slack_browser_url"
+  | "slack_path_malformed"
+  | "teams_host_unexpected"
+  | "pagerduty_path_unexpected"
+  | "pagerduty_routing_key_missing"
+  | "opsgenie_path_unexpected";
+
+export interface WebhookUrlWarning {
+  code: WebhookUrlWarningCode;
+  /** Short label for the warning chip. */
+  label: string;
+  /** Tooltip text explaining the likely fix. */
+  hint: string;
+}
+
+export function detectWebhookUrlWarning(url: string): WebhookUrlWarning | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // Unparseable strings aren't "intended for a provider" — the
+    // generic badge already communicates they won't be formatted.
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.replace(/\/+$/, "");
+
+  // Slack — a workspace/page URL pasted instead of an incoming-webhook
+  // URL. `hooks.slack.com` is the ONLY valid webhook host; any other
+  // *.slack.com (slack.com, app.slack.com, api.slack.com, a workspace
+  // subdomain, …) is a browser URL like slack.com/archives/<id>.
+  if (
+    host === "slack.com" ||
+    (host.endsWith(".slack.com") && host !== "hooks.slack.com")
+  ) {
+    return {
+      code: "slack_browser_url",
+      label: "Check Slack URL",
+      hint: "This looks like a Slack page URL, not an incoming-webhook URL. Paste the https://hooks.slack.com/services/… URL from your Slack app's Incoming Webhooks settings.",
+    };
+  }
+
+  // Slack — right host (hooks.slack.com) but the path isn't the full
+  // /services/<team>/<channel>/<token> shape Slack requires.
+  if (detectSlackPathMalformed(url)) {
+    return {
+      code: "slack_path_malformed",
+      label: "Check Slack URL",
+      hint: "This Slack webhook URL is missing part of its path. It should look like https://hooks.slack.com/services/T…/B…/… (team, channel and token segments).",
+    };
+  }
+
+  // Teams — a Teams-shaped path (/webhookb2/…) on a host that isn't
+  // *.webhook.office.com (e.g. copied from an outlook.office.com doc).
+  if (detectTeamsHostUnexpected(url)) {
+    return {
+      code: "teams_host_unexpected",
+      label: "Check Teams URL",
+      hint: "This looks like a Microsoft Teams webhook path but the host isn't *.webhook.office.com. Re-copy the URL from the Teams channel connector or Workflow.",
+    };
+  }
+
+  // PagerDuty — the Events API v2 host but a path that isn't the
+  // enqueue endpoint (so it falls through to generic JSON).
+  if (host === "events.pagerduty.com" || host === "events.eu.pagerduty.com") {
+    if (path !== "/v2/enqueue" && !path.startsWith("/v2/enqueue/")) {
+      return {
+        code: "pagerduty_path_unexpected",
+        label: "Check PagerDuty URL",
+        hint: "This looks like a PagerDuty URL but isn't the Events API v2 enqueue endpoint. Use https://events.pagerduty.com/v2/enqueue with your routing key.",
+      };
+    }
+    // Correct host+path but no routing (integration) key — PagerDuty
+    // rejects every POST without it.
+    if (extractPagerDutyRoutingKey(url) === "") {
+      return {
+        code: "pagerduty_routing_key_missing",
+        label: "Add routing key",
+        hint: "This PagerDuty Events URL is missing its routing (integration) key. Append it as ?routing_key=… or as the last path segment (/v2/enqueue/<key>).",
+      };
+    }
+  }
+
+  // Opsgenie — the Alert API host but a path that isn't /v2/alerts.
+  if (host === "api.opsgenie.com" || host === "api.eu.opsgenie.com") {
+    if (path !== "/v2/alerts" && !path.startsWith("/v2/alerts/")) {
+      return {
+        code: "opsgenie_path_unexpected",
+        label: "Check Opsgenie URL",
+        hint: "This looks like an Opsgenie URL but isn't the Alert API endpoint. Use https://api.opsgenie.com/v2/alerts (or the EU host api.eu.opsgenie.com).",
+      };
+    }
+  }
+
+  return null;
+}
+
 /** Map our internal alert kind to an Opsgenie priority. Stall is the
  *  loudest (P1) so on-call gets paged immediately; consecutive-failure
  *  spirals are P2; recoveries close at P5 (informational). */
