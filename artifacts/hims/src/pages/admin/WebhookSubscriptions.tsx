@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as React from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import {
   buildUndoClearDefaultViewHistoryMutationOptions,
@@ -1834,6 +1834,9 @@ function ThresholdAuditHistory({
   testIdPrefix,
   defaultOpen = false,
   onOpenChange,
+  hasMore = false,
+  onLoadMore,
+  isLoadingMore = false,
 }: {
   entries: ThresholdAuditEntryDTO[];
   isLoading: boolean;
@@ -1844,6 +1847,12 @@ function ThresholdAuditHistory({
   // expands the list, so listing 50 subscriptions doesn't fire 50
   // audit requests on mount.
   onOpenChange?: (open: boolean) => void;
+  // Task #1416 — cursor pagination. `hasMore` mirrors the server's
+  // `nextBeforeId` being non-null; clicking the button calls
+  // `onLoadMore` which appends the next page in-place.
+  hasMore?: boolean;
+  onLoadMore?: () => void;
+  isLoadingMore?: boolean;
 }) {
   // Internal open state so user toggles persist across re-renders.
   // The `<details>` element is React-controlled (because we pass
@@ -1934,6 +1943,20 @@ function ThresholdAuditHistory({
             ))}
           </ul>
         )}
+        {/* Task #1416 — walk back through older pages via the server's
+            `nextBeforeId` cursor. Hidden once the server reports no more
+            pages (hasMore=false). */}
+        {!isLoading && entries.length > 0 && hasMore ? (
+          <button
+            type="button"
+            className="mt-2 w-full rounded border border-border/60 bg-background/60 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed"
+            data-testid={`${testIdPrefix}-history-load-more`}
+            disabled={isLoadingMore}
+            onClick={() => onLoadMore?.()}
+          >
+            {isLoadingMore ? "Loading..." : "Load older"}
+          </button>
+        ) : null}
       </div>
     </details>
   );
@@ -1973,15 +1996,19 @@ export function DeliveryAlertSnoozeControl({
   // subscription on mount. The request kicks off the first time the
   // admin expands the override editor for this row.
   const [historyEnabled, setHistoryEnabled] = useState(false);
-  const auditsQuery = useQuery<{
-    entries: ThresholdAuditEntryDTO[];
-    nextBeforeId: number | null;
-  }>({
+  // Task #1416 — paginate the per-row history via the server's
+  // `nextBeforeId` cursor so admins can walk back past the first page.
+  const auditsQuery = useInfiniteQuery({
     queryKey: ["public-api-webhook-delivery-alert-thresholds-audits", "sub", subscriptionId],
-    queryFn: () =>
-      jsonFetch(`/public-api/webhooks/${subscriptionId}/delivery-alert/thresholds/audits`),
+    queryFn: ({ pageParam }: { pageParam: number | undefined }) =>
+      jsonFetch<{ entries: ThresholdAuditEntryDTO[]; nextBeforeId: number | null }>(
+        `/public-api/webhooks/${subscriptionId}/delivery-alert/thresholds/audits${pageParam != null ? `?beforeId=${pageParam}` : ""}`,
+      ),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextBeforeId ?? undefined,
     enabled: historyEnabled,
   });
+  const auditEntries = auditsQuery.data?.pages.flatMap((p) => p.entries ?? []) ?? [];
   // Refetch the history right after a save lands so the new audit
   // row shows up under the editor without an extra click.
   useEffect(() => {
@@ -2328,12 +2355,15 @@ export function DeliveryAlertSnoozeControl({
             {/* Task #1324 — per-subscription override history, lazy
                 loaded the first time the admin expands it. */}
             <ThresholdAuditHistory
-              entries={auditsQuery.data?.entries ?? []}
+              entries={auditEntries}
               isLoading={auditsQuery.isLoading}
               testIdPrefix={`delivery-alert-thresholds-sub-${subscriptionId}`}
               onOpenChange={(open) => {
                 if (open) setHistoryEnabled(true);
               }}
+              hasMore={auditsQuery.hasNextPage}
+              isLoadingMore={auditsQuery.isFetchingNextPage}
+              onLoadMore={() => void auditsQuery.fetchNextPage()}
             />
           </div>
         ) : null}
@@ -14547,15 +14577,18 @@ export default function WebhookSubscriptions() {
   // Task #1324 — org-level threshold-change history. Loaded for any
   // org admin viewing the settings card, refetched on every save so
   // the new row appears immediately under the editor.
-  const orgThresholdAuditsQuery = useQuery<{
-    entries: ThresholdAuditEntryDTO[];
-    nextBeforeId: number | null;
-  }>({
+  const orgThresholdAuditsQuery = useInfiniteQuery({
     queryKey: ["public-api-webhook-delivery-alert-thresholds-audits"],
-    queryFn: () =>
-      jsonFetch("/public-api/webhooks/delivery-alert-thresholds/audits"),
+    queryFn: ({ pageParam }: { pageParam: number | undefined }) =>
+      jsonFetch<{ entries: ThresholdAuditEntryDTO[]; nextBeforeId: number | null }>(
+        `/public-api/webhooks/delivery-alert-thresholds/audits${pageParam != null ? `?beforeId=${pageParam}` : ""}`,
+      ),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextBeforeId ?? undefined,
     enabled: isOrgAdmin,
   });
+  const orgThresholdAuditEntries =
+    orgThresholdAuditsQuery.data?.pages.flatMap((p) => p.entries ?? []) ?? [];
   useEffect(() => {
     if (saveOrgDeliveryAlertThresholdsMutation.isSuccess) {
       void qc.invalidateQueries({
@@ -17440,9 +17473,12 @@ export default function WebhookSubscriptions() {
                   admins can answer "who bumped consec-failures from
                   5 to 50?" without digging into server logs. */}
               <ThresholdAuditHistory
-                entries={orgThresholdAuditsQuery.data?.entries ?? []}
+                entries={orgThresholdAuditEntries}
                 isLoading={orgThresholdAuditsQuery.isLoading}
                 testIdPrefix="delivery-alert-thresholds-org"
+                hasMore={orgThresholdAuditsQuery.hasNextPage}
+                isLoadingMore={orgThresholdAuditsQuery.isFetchingNextPage}
+                onLoadMore={() => void orgThresholdAuditsQuery.fetchNextPage()}
               />
             </div>
           ) : null}
