@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SaveDialogPresenceBanner } from "@/components/admin/SaveDialogPresenceBanner";
+import { RealtimeOfflineIndicator } from "@/components/admin/RealtimeOfflineIndicator";
 import type { SubSort, SharedViewPresenceEditor } from "./types";
 import { PRESENCE_IDLE_AFTER_MS } from "./useSavedViewPresence";
 
@@ -116,15 +117,11 @@ function SaveViewDialogImpl(props: SaveViewDialogProps) {
                 sees the warning before clicking Save. Clears the
                 moment the SSE reattaches. */}
             {!sharedSseConnected && (
-              <span
-                className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
-                role="status"
+              <RealtimeOfflineIndicator
+                variant="inline"
                 title="Live updates for shared views are temporarily offline. Another admin's save may not have reached you yet — reload before overwriting."
-                data-testid="status-save-view-dialog-realtime-offline"
-              >
-                <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
-                Realtime offline
-              </span>
+                testId="status-save-view-dialog-realtime-offline"
+              />
             )}
           </div>
           <DialogDescription>

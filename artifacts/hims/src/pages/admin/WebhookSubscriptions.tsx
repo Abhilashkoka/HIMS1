@@ -7,6 +7,7 @@ import {
   type UndoClearDefaultViewHistoryResult,
 } from "./_undo-clear-default-view-history";
 import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
+import { RealtimeOfflineIndicator } from "@/components/admin/RealtimeOfflineIndicator";
 import { useCachedImageSrc } from "@/hooks/useCachedImageSrc";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -20797,13 +20798,11 @@ export default function WebhookSubscriptions() {
                   next to the chip they're about to edit — clears the
                   moment the SSE reattaches. */}
               {!sharedSseConnected && (
-                <span
-                  className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
-                  role="status"
+                <RealtimeOfflineIndicator
+                  variant="inline"
                   title="Live updates for shared views are temporarily offline. The chip row is still refreshing every 60 seconds in the background."
-                  data-testid="status-saved-views-chip-row-realtime-offline"
+                  testId="status-saved-views-chip-row-realtime-offline"
                 >
-                  <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
                   {/* Task #524 — mirror the audit history card's
                       Task #521 elapsed-time hint here so admins can
                       tell a brief presence blip from a long outage
@@ -20831,7 +20830,7 @@ export default function WebhookSubscriptions() {
                       )
                     </>
                   )}
-                </span>
+                </RealtimeOfflineIndicator>
               )}
               {pendingSyncOps.length > 0 && (
                 // Task #301 + #326: quiet inline indicator that fires
@@ -23146,13 +23145,11 @@ export default function WebhookSubscriptions() {
                   is false; it clears the moment the SSE re-attaches
                   (the `ready` listener flips the state back to true). */}
               {!sharedSseConnected && (
-                <Badge
-                  variant="outline"
-                  className="gap-1 text-xs"
+                <RealtimeOfflineIndicator
+                  variant="badge"
                   title="Live updates are temporarily offline. The panel is still refreshing every 60 seconds in the background."
-                  data-testid="badge-shared-view-history-realtime-offline"
+                  testId="badge-shared-view-history-realtime-offline"
                 >
-                  <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
                   {/* Task #521 — show admins HOW LONG the realtime
                       channel has been silent. The elapsed-time copy
                       lives in a separate <span> with its own testid
@@ -23179,7 +23176,7 @@ export default function WebhookSubscriptions() {
                       )
                     </>
                   )}
-                </Badge>
+                </RealtimeOfflineIndicator>
               )}
             </div>
             <CardDescription>
