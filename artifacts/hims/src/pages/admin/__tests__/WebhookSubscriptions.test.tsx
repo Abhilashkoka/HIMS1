@@ -11395,6 +11395,147 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  // Task #1424: sibling of the Task #523 pinned-shared in-row drag
+  // rollback test above, but for the PERSONAL chip row's in-row drag
+  // path (`commitPersonalChipRowReorder` in WebhookSubscriptions.tsx).
+  //
+  // IMPORTANT divergence from the task's stated premise: the personal
+  // path does NOT roll back on a failed in-row drag the way the
+  // pinned-shared path does. The two siblings are intentionally
+  // different:
+  //   - pinned-shared fires `reorderPinnedSharedMut`, whose onError
+  //     explicitly restores the pre-drag shared order (Task #331/#523).
+  //   - personal fires the wholesale-replace `replaceViewsMut`, whose
+  //     onError calls `noteSyncFailure` — it KEEPS the optimistic
+  //     reorder visible and queues a backoff retry (Task #301). This
+  //     is the same "preserve, no silent rollback" contract that the
+  //     dialog-driven Task #337 test already pins for the Manage views
+  //     Save flow; this test extends that contract to the in-row drag
+  //     entry point, which had no coverage.
+  //
+  // So the user-visible guarantee being locked down here is the mirror
+  // image of Task #523's: when the personal in-row drag's replace POST
+  // 500s, the rendered chip row AND the LS write-through cache stay on
+  // the optimistic (post-drag) order, and the inline sync-failed
+  // indicator surfaces so the admin knows a retry is in flight. A
+  // regression that silently rolled the personal row back (losing the
+  // admin's reorder) — or dropped the indicator — would fail here.
+  //
+  // No org-admin role is needed: personal chips have no role gate
+  // (the gate lives only in the pinned-shared drag branch).
+  it("Task #1424: a failed personal in-row drag preserves the optimistic chip order (no silent rollback) and surfaces the sync-failed indicator", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Three personal (user-scope) chips — same seed shape as the
+    // Task #303 personal-drag happy path so the only thing varied is
+    // the server response to the replace POST.
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      // Read the personal chip row order as rendered.
+      const readVisibleChipOrder = (): string[] =>
+        within(screen.getByTestId("block-saved-views"))
+          .queryAllByTestId(/^chip-saved-view-/)
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ??
+              "",
+          );
+
+      await waitFor(() => {
+        expect(readVisibleChipOrder()).toEqual(["Alpha", "Bravo", "Charlie"]);
+      });
+
+      const preDrag = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string }>;
+      expect(preDrag.map((v) => v.name)).toEqual(["Alpha", "Bravo", "Charlie"]);
+
+      const alphaChip = within(block).getByTestId("chip-saved-view-Alpha");
+      const charlieChip = within(block).getByTestId("chip-saved-view-Charlie");
+      // Sanity: these really are the personal in-row drag chips — the
+      // path under test (commitPersonalChipRowReorder) is only reached
+      // when the dragged chip carries data-chip-drag-kind="personal".
+      expect(alphaChip).toHaveAttribute("data-draggable", "1");
+      expect(alphaChip).toHaveAttribute("data-chip-drag-kind", "personal");
+
+      // Arm the next replace POST (the wholesale personal reorder) to
+      // 500 BEFORE the drop fires the mutation. This is the transient,
+      // retryable failure mode the inline indicator + backoff retry
+      // are meant to absorb.
+      savedViewsPostFailures = 1;
+
+      const dataTransfer = {
+        data: {} as Record<string, string>,
+        dropEffect: "none" as string,
+        effectAllowed: "none" as string,
+        setData(type: string, val: string) { this.data[type] = val; },
+        getData(type: string) { return this.data[type] ?? ""; },
+        types: [] as string[],
+      };
+      // Drag Alpha (idx 0) onto Charlie (idx 2) so the optimistic order
+      // becomes ["Bravo", "Charlie", "Alpha"] before the failing POST
+      // resolves.
+      fireEvent.dragStart(alphaChip, { dataTransfer });
+      fireEvent.dragOver(charlieChip, { dataTransfer });
+      fireEvent.drop(charlieChip, { dataTransfer });
+      fireEvent.dragEnd(alphaChip, { dataTransfer });
+
+      // (1) The inline sync-failed indicator surfaces next to the
+      // Saved-views label once the replace POST 500s.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveTextContent(/pending sync, retrying/i);
+      expect(indicator).toHaveAttribute("role", "status");
+
+      // (2) The rendered personal chip row stays on the optimistic
+      // (post-drag) order — NO silent rollback to the pre-drag order.
+      await waitFor(() => {
+        expect(readVisibleChipOrder()).toEqual(["Bravo", "Charlie", "Alpha"]);
+      });
+
+      // (3) The LS write-through cache also keeps the optimistic order,
+      // so a reload would preserve the admin's reorder while the queued
+      // retry catches the server back up.
+      const persisted = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string }>;
+      expect(persisted.map((v) => v.name)).toEqual([
+        "Bravo",
+        "Charlie",
+        "Alpha",
+      ]);
+    } finally {
+      savedViewsPostFailures = 0;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   // Task #320 — shared-view events retention sub-card. The endpoint is
   // already wired into the authFetch mock above and serves the
   // module-level `sharedViewEventsStats` fixture, so each case just
