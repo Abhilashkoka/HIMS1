@@ -14239,6 +14239,57 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
         ).toBeInTheDocument();
       });
     });
+
+    // Task #524 — the chip-row "Realtime offline" indicator (Task #522)
+    // started out as a bare label that, like the audit card before
+    // Task #521, gave admins no sense of HOW LONG the presence channel
+    // had been silent. The indicator now carries the same elapsed-time
+    // hint as the audit card, driven by the same `sharedSseOfflineSince`
+    // stamp and `formatSseOfflineFor` formatter, ticking every second
+    // and clearing the moment SSE reattaches. This test pins the copy
+    // on the chip-row presence surface.
+    it("Task #524: shows the elapsed offline time on the chip-row presence indicator and ticks it forward", async () => {
+      // Real timers (page React Query + findByTestId poll depend on
+      // them); pin Date.now() via a spy to walk the wall clock without
+      // waiting whole real seconds for the per-second tick interval.
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+
+      renderPage();
+      await screen.findByTestId("card-shared-view-history");
+
+      // First render after the falling-edge effect: the offline-since
+      // stamp captured the same NOW the format call sees, so the
+      // chip-row elapsed copy should read "offline 0s".
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(
+            "text-saved-views-chip-row-realtime-offline-elapsed",
+          ),
+        ).toHaveTextContent("offline 0s");
+      });
+
+      // Walk the clock forward 2m 14s — the per-second tick re-renders
+      // the chip row with the updated elapsed copy.
+      nowSpy.mockReturnValue(NOW + 134_000);
+      await waitFor(
+        () => {
+          expect(
+            screen.getByTestId(
+              "text-saved-views-chip-row-realtime-offline-elapsed",
+            ),
+          ).toHaveTextContent("offline 2m 14s");
+        },
+        { timeout: 3000 },
+      );
+
+      // The wrapping label still reads "Realtime offline" so the
+      // Task #522 contract holds alongside the new elapsed hint.
+      expect(
+        screen.getByTestId("status-saved-views-chip-row-realtime-offline"),
+      ).toHaveTextContent(/Realtime offline/i);
+
+      nowSpy.mockRestore();
+    });
   });
 
   // Task #521 — pin the elapsed-time helper itself, independent of the

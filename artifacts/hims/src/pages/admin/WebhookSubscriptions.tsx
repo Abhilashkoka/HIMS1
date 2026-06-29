@@ -20732,7 +20732,33 @@ export default function WebhookSubscriptions() {
                   data-testid="status-saved-views-chip-row-realtime-offline"
                 >
                   <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  Realtime offline
+                  {/* Task #524 — mirror the audit history card's
+                      Task #521 elapsed-time hint here so admins can
+                      tell a brief presence blip from a long outage
+                      straight from the chip row. Reuses the same
+                      `sharedSseOfflineSince` stamp and the shared
+                      `formatSseOfflineFor` formatter, and the elapsed
+                      copy lives in its own testid'd <span> so the
+                      unit test can pin the formatted string without
+                      matching the "Realtime offline" label. While
+                      `sharedSseOfflineSince` is null (initial render
+                      before the falling-edge effect stamps it) we
+                      show the bare label rather than "offline 0s". */}
+                  {sharedSseOfflineSince === null ? (
+                    "Realtime offline"
+                  ) : (
+                    <>
+                      Realtime offline (
+                      <span
+                        data-testid="text-saved-views-chip-row-realtime-offline-elapsed"
+                      >
+                        {formatSseOfflineFor(
+                          Date.now() - sharedSseOfflineSince,
+                        )}
+                      </span>
+                      )
+                    </>
+                  )}
                 </span>
               )}
               {pendingSyncOps.length > 0 && (
