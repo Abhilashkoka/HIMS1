@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   detectSlackPathMalformed,
   detectTeamsHostUnexpected,
+  detectDiscordPathMalformed,
 } from "../services/webhook-purger-alert";
 
 // Task #1419 — lock in the Slack and Teams URL-shape detectors that
@@ -139,5 +140,101 @@ describe("detectTeamsHostUnexpected", () => {
   it("returns false for invalid URLs (we never throw)", () => {
     expect(detectTeamsHostUnexpected("not a url")).toBe(false);
     expect(detectTeamsHostUnexpected("")).toBe(false);
+  });
+});
+
+// Task #1423 — lock in the Discord URL-shape detector that drives the
+// inline amber warning on discord.com / discordapp.com URLs whose path
+// isn't the full /api/webhooks/<id>/<token> shape Discord requires.
+describe("detectDiscordPathMalformed", () => {
+  it("returns false for a well-formed discord.com webhook URL", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwx",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for the versioned /api/v10/webhooks/... shape", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/v10/webhooks/123456789012345678/abcdefghijklmnopqrstuvwx",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for the legacy discordapp.com host", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discordapp.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwx",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for ptb/canary subdomains with a valid shape", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://ptb.discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwx",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for non-Discord hosts (does not second-guess generic URLs)", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://example.com/api/webhooks/123456789012345678/abcdefghijkl",
+      ),
+    ).toBe(false);
+  });
+
+  it("flags Discord URLs that stop at /api/webhooks/", () => {
+    expect(
+      detectDiscordPathMalformed("https://discord.com/api/webhooks/"),
+    ).toBe(true);
+  });
+
+  it("flags Discord URLs that only carry the webhook id", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/webhooks/123456789012345678",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Discord URLs whose token suffix is obviously truncated (< 8 chars)", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/webhooks/123456789012345678/short",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Discord URLs whose id segment isn't numeric", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/webhooks/not-an-id/abcdefghijklmnop",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags a Discord channel/browser URL pasted by mistake", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/channels/123456789012345678/987654321098765432",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Discord URLs with extra trailing path segments", () => {
+    expect(
+      detectDiscordPathMalformed(
+        "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnop/extra",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns false for invalid URLs (we never throw)", () => {
+    expect(detectDiscordPathMalformed("not a url")).toBe(false);
+    expect(detectDiscordPathMalformed("")).toBe(false);
   });
 });

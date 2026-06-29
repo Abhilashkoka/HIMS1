@@ -1824,6 +1824,57 @@ export function detectTeamsHostUnexpected(url: string): boolean {
   return path.startsWith("/webhookb2/");
 }
 
+/**
+ * Task #1423 — true when a URL's hostname is a Discord webhook host
+ * (`discord.com` or the legacy `discordapp.com`, including the
+ * `*.discord.com`/`*.discordapp.com` subdomains like `ptb.`/`canary.`)
+ * but the path is not the full `/api/webhooks/<id>/<token>` shape
+ * Discord requires. Common paste mistakes: copying a channel/browser
+ * URL, stopping at `/api/webhooks/`, only the id, or accidentally
+ * trimming the token suffix. Discord returns a 4xx for every such POST,
+ * so the panel surfaces an inline amber warning before the next
+ * incident fires (same pattern as the Slack/Teams warnings above).
+ *
+ * Exported so the Administration UI and tests stay in sync with the
+ * server's detection rule. A non-Discord hostname returns false (we do
+ * not second-guess generic URLs).
+ */
+export function detectDiscordPathMalformed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isDiscordHost =
+    host === "discord.com" ||
+    host.endsWith(".discord.com") ||
+    host === "discordapp.com" ||
+    host.endsWith(".discordapp.com");
+  if (!isDiscordHost) return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  // Expected exactly: ["api", "webhooks", "<id>", "<token>"]. Discord
+  // also accepts a versioned prefix (/api/v10/webhooks/<id>/<token>),
+  // so allow an optional version segment between "api" and "webhooks".
+  let idx = 0;
+  if (segments[idx] !== "api") return true;
+  idx += 1;
+  // Optional API version segment, e.g. "v10".
+  if (segments[idx] && /^v\d+$/.test(segments[idx])) idx += 1;
+  if (segments[idx] !== "webhooks") return true;
+  idx += 1;
+  const id = segments[idx];
+  const token = segments[idx + 1];
+  // Must have both an id and a token, and no trailing segments.
+  if (segments.length !== idx + 2) return true;
+  // Discord webhook ids are numeric snowflakes; tokens are long opaque
+  // strings. Treat an obviously truncated token (< 8 chars) as malformed.
+  if (!id || !/^\d+$/.test(id)) return true;
+  if (!token || token.length < 8) return true;
+  return false;
+}
+
 /** Map our internal alert kind to a PagerDuty Events v2 severity. */
 function pagerDutySeverity(
   payload: PurgerAlertWebhookPayload,
@@ -2388,6 +2439,11 @@ export interface PurgerWebhookDeliverySummary {
    *  `*.webhook.office.com` pattern. Teams will reject every POST
    *  otherwise. */
   teamsHostUnexpected: boolean;
+  /** Task #1423 — true when the URL is on a Discord webhook host
+   *  (`discord.com`/`discordapp.com`) but the path is not the full
+   *  `/api/webhooks/<id>/<token>` shape Discord requires. Discord will
+   *  reject every POST otherwise. */
+  discordPathMalformed: boolean;
   /**
    * Task #1374 — true when the trailing
    * `SIGNATURE_REJECTED_WINDOW_SIZE` attempts for this URL are *all*
@@ -2510,6 +2566,10 @@ export async function listWebhookDeliverySummaries(
     // and Teams (Teams-shaped path but host not on *.webhook.office.com).
     const slackPathMalformed = detectSlackPathMalformed(u);
     const teamsHostUnexpected = detectTeamsHostUnexpected(u);
+    // Task #1423 — extend the same inline-warning pattern to Discord
+    // (host=discord.com/discordapp.com but path is not the full
+    // /api/webhooks/<id>/<token> shape).
+    const discordPathMalformed = detectDiscordPathMalformed(u);
     // Task #1374 — only flag signature rejection when the trailing
     // window is fully populated AND every row in it is a 401/403
     // failure AND at least one of those rows carries a non-empty
@@ -2547,6 +2607,7 @@ export async function listWebhookDeliverySummaries(
       pagerDutyRoutingKeyMissing,
       slackPathMalformed,
       teamsHostUnexpected,
+      discordPathMalformed,
       signatureRejected,
       signatureRejectionWindowSize: SIGNATURE_REJECTED_WINDOW_SIZE,
       signatureRejectionStatusCodes: signatureRejected

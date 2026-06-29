@@ -2829,6 +2829,10 @@ interface WebhookDeliverySummary {
    *  the hostname is not on the expected `*.webhook.office.com`
    *  pattern. Teams 4xxs. */
   teamsHostUnexpected?: boolean;
+  /** Task #1423 — URL is on a Discord webhook host
+   *  (`discord.com`/`discordapp.com`) but the path is not the full
+   *  `/api/webhooks/<id>/<token>` shape. Discord 4xxs. */
+  discordPathMalformed?: boolean;
   /** Task #1374 — trailing window of attempts all came back as 401/403
    *  rejections with a non-empty response body from the receiver, which
    *  almost always means the signing secret on the receiver side is
@@ -4833,6 +4837,21 @@ export function PurgerAlertTab() {
                             {" "}<code>*.webhook.office.com</code> URL
                             {" "}(e.g.
                             {" "}<code>https://&lt;tenant&gt;.webhook.office.com/webhookb2/…</code>) — POSTs will be rejected otherwise.
+                          </div>
+                        )}
+                        {/* Task #1423 — Discord URL on
+                            discord.com/discordapp.com whose path isn't the
+                            full /api/webhooks/<id>/<token> shape. Discord
+                            4xxs every POST otherwise. */}
+                        {d.discordPathMalformed && (
+                          <div
+                            className="mt-1 text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1"
+                            data-testid={`warning-purger-alert-discord-path-${d.url}`}
+                          >
+                            Discord URL looks incomplete. Expected
+                            {" "}<code>/api/webhooks/&lt;id&gt;/&lt;token&gt;</code>
+                            {" "}(e.g.
+                            {" "}<code>/api/webhooks/123456789012345678/xxxxxxxxxxxx</code>) — POSTs will be rejected otherwise.
                           </div>
                         )}
                         {/* Task #1374 — sustained 401/403 with a non-empty
