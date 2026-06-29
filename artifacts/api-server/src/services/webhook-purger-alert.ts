@@ -1414,6 +1414,7 @@ export type FormattedWebhookProvider =
   | "pagerduty"
   | "opsgenie"
   | "google_chat"
+  | "discord"
   | "generic";
 
 export interface FormattedWebhookBody {
@@ -1424,6 +1425,17 @@ export interface FormattedWebhookBody {
 const SEVERITY_COLOR_HEX = {
   alerting: "#D7263D", // red
   healthy: "#2FA84F", // green
+} as const;
+
+/**
+ * Discord embeds carry their severity side-bar colour as a decimal
+ * integer (0xRRGGBB), not a `#RRGGBB` string. Derive it from the shared
+ * hex constants so the Discord side bar can never drift from the colours
+ * the other providers use.
+ */
+const SEVERITY_COLOR_INT = {
+  alerting: parseInt(SEVERITY_COLOR_HEX.alerting.slice(1), 16),
+  healthy: parseInt(SEVERITY_COLOR_HEX.healthy.slice(1), 16),
 } as const;
 
 export function detectWebhookProvider(url: string): FormattedWebhookProvider {
@@ -1479,6 +1491,19 @@ export function detectWebhookProvider(url: string): FormattedWebhookProvider {
       return "google_chat";
     }
   }
+  // Discord incoming webhooks — admins paste the URL produced by a
+  // channel's "Integrations → Webhooks" dialog, always rooted at
+  // `discord.com/api/webhooks/<id>/<token>` (the legacy
+  // `discordapp.com` host still resolves the same API). Discord accepts
+  // a `content` + `embeds` JSON; sending the generic payload renders as
+  // a raw JSON code block in the channel. The version-prefixed form
+  // (`/api/v10/webhooks/<id>/<token>`) is also a valid endpoint.
+  if (host === "discord.com" || host === "discordapp.com") {
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (/^\/api(?:\/v\d+)?\/webhooks\/[^/]+\/[^/]+$/.test(path)) {
+      return "discord";
+    }
+  }
   return "generic";
 }
 
@@ -1529,6 +1554,11 @@ const WEBHOOK_URL_DESCRIPTIONS: Record<
     label: "Google Chat",
     description:
       "Posts a Google Chat cardsV2 message with a severity icon, status/kind/since widgets, and a 'View dashboard' button.",
+  },
+  discord: {
+    label: "Discord",
+    description:
+      "Posts a Discord embed with a severity-coloured side bar, status/kind/since fields, and a link to the dashboard.",
   },
   generic: {
     label: "Generic JSON",
@@ -2110,6 +2140,46 @@ function buildGoogleChatBody(payload: PurgerAlertWebhookPayload): unknown {
   };
 }
 
+/**
+ * Discord incoming webhook body. Discord doesn't accept the
+ * Slack/Teams/Chat shapes — it wants a top-level `content` string
+ * and/or an `embeds` array. We emit a single embed:
+ *   - `color` is the severity side-bar colour as a decimal integer
+ *     (red for alerts, green for recoveries).
+ *   - `title` is the purger label plus "alert"/"recovered" and links to
+ *     the dashboard via the embed `url` (clickable title).
+ *   - `description` carries the human-readable message.
+ *   - `fields` show Status / Kind / Since inline.
+ * The top-level `content` repeats the headline so the message still
+ * reads well in notification previews that strip the embed.
+ */
+function buildDiscordBody(payload: PurgerAlertWebhookPayload): unknown {
+  const isAlert = payload.status === "alerting";
+  const color = isAlert
+    ? SEVERITY_COLOR_INT.alerting
+    : SEVERITY_COLOR_INT.healthy;
+  const verb = isAlert ? "alert" : "recovered";
+  const baseTitle = `${payload.purgerLabel} ${verb}`;
+  const title = payload.test ? `[TEST] ${baseTitle}` : baseTitle;
+  const content = payload.test ? `[TEST] ${baseTitle}` : baseTitle;
+  return {
+    content,
+    embeds: [
+      {
+        title,
+        url: payload.dashboardUrl,
+        description: payload.message,
+        color,
+        fields: [
+          { name: "Status", value: payload.status, inline: true },
+          { name: "Kind", value: payload.kind, inline: true },
+          { name: "Since", value: payload.since, inline: true },
+        ],
+      },
+    ],
+  };
+}
+
 export function formatPurgerAlertWebhookBody(
   url: string,
   payload: PurgerAlertWebhookPayload,
@@ -2129,6 +2199,9 @@ export function formatPurgerAlertWebhookBody(
   }
   if (provider === "google_chat") {
     return { provider, body: buildGoogleChatBody(payload) };
+  }
+  if (provider === "discord") {
+    return { provider, body: buildDiscordBody(payload) };
   }
   return { provider, body: payload };
 }

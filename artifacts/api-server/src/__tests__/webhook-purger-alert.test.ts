@@ -691,4 +691,94 @@ describe("formatPurgerAlertWebhookBody", () => {
     expect(out.provider).toBe("generic");
     expect(out.body).toBe(alertPayload);
   });
+
+  it("emits a Discord embed payload for discord.com/api/webhooks URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discord.com/api/webhooks/123456789012345678/abcDEF-token_xyz",
+      alertPayload,
+    );
+    expect(out.provider).toBe("discord");
+    const body = out.body as {
+      content: string;
+      embeds: Array<{
+        title: string;
+        url: string;
+        description: string;
+        color: number;
+        fields: Array<{ name: string; value: string; inline: boolean }>;
+      }>;
+    };
+    expect(body.content).toContain("Delivery-body purger");
+    expect(body.content).toContain("alert");
+    expect(body.embeds).toHaveLength(1);
+    const embed = body.embeds[0];
+    expect(embed.title).toContain("Delivery-body purger");
+    expect(embed.title).toContain("alert");
+    expect(embed.description).toBe(alertPayload.message);
+    expect(embed.url).toBe(alertPayload.dashboardUrl);
+    // Severity side bar: alerting → red (#D7263D) as a decimal int.
+    expect(embed.color).toBe(0xd7263d);
+    const status = embed.fields.find((f) => f.name === "Status");
+    const kind = embed.fields.find((f) => f.name === "Kind");
+    const since = embed.fields.find((f) => f.name === "Since");
+    expect(status?.value).toBe("alerting");
+    expect(kind?.value).toBe("stall");
+    expect(since?.value).toBe(alertPayload.since);
+  });
+
+  it("uses the healthy severity colour and 'recovered' wording for Discord recovery payloads", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discord.com/api/webhooks/123456789012345678/abcDEF-token_xyz",
+      recoveryPayload,
+    );
+    expect(out.provider).toBe("discord");
+    const body = out.body as {
+      content: string;
+      embeds: Array<{ title: string; color: number }>;
+    };
+    expect(body.content).toContain("recovered");
+    const embed = body.embeds[0];
+    expect(embed.title).toContain("Shared-view-events purger");
+    expect(embed.title).toContain("recovered");
+    // Severity side bar: healthy → green (#2FA84F) as a decimal int.
+    expect(embed.color).toBe(0x2fa84f);
+  });
+
+  it("detects the legacy discordapp.com host", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discordapp.com/api/webhooks/123456789012345678/abcDEF-token_xyz",
+      alertPayload,
+    );
+    expect(out.provider).toBe("discord");
+  });
+
+  it("detects version-prefixed Discord webhook URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discord.com/api/v10/webhooks/123456789012345678/abcDEF-token_xyz",
+      alertPayload,
+    );
+    expect(out.provider).toBe("discord");
+  });
+
+  it("marks Discord test posts with a [TEST] title and content", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discord.com/api/webhooks/123456789012345678/abcDEF-token_xyz",
+      { ...alertPayload, test: true },
+    );
+    const body = out.body as {
+      content: string;
+      embeds: Array<{ title: string }>;
+    };
+    expect(body.content.startsWith("[TEST]")).toBe(true);
+    expect(body.embeds[0].title.startsWith("[TEST]")).toBe(true);
+  });
+
+  it("treats other discord.com paths as generic", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://discord.com/api/webhooks/123456789012345678",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
+  });
 });
