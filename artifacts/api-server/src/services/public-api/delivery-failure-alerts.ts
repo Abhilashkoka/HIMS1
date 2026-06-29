@@ -264,6 +264,13 @@ export interface ThresholdAuditEntry {
   scope: "org" | "subscription";
   changedAt: string;
   changedByUserId: number | null;
+  // Task #1414 — resolved display name (full_name → username, falling
+  // back to email) for the admin who made the change, joined through
+  // auth_users so on-call sees "Dr Rao" instead of "user #42". NULL
+  // when the actor was a system change or the user row was deleted —
+  // the UI falls back to the raw id in that case.
+  changedByName: string | null;
+  changedByEmail: string | null;
   prev: OverrideSlots;
   next: OverrideSlots;
 }
@@ -275,6 +282,8 @@ interface AuditRow {
   scope: string;
   changed_at: string | Date;
   changed_by_user_id: number | string | null;
+  changed_by_name: string | null;
+  changed_by_email: string | null;
   prev_consec_failures: number | string | null;
   prev_failure_hours: number | string | null;
   prev_cooldown_hours: number | string | null;
@@ -291,6 +300,8 @@ function rowToAudit(row: AuditRow): ThresholdAuditEntry {
     scope: row.scope === "subscription" ? "subscription" : "org",
     changedAt: toIso(row.changed_at) ?? new Date().toISOString(),
     changedByUserId: row.changed_by_user_id == null ? null : Number(row.changed_by_user_id),
+    changedByName: row.changed_by_name ?? null,
+    changedByEmail: row.changed_by_email ?? null,
     prev: {
       consecFailures: intOrNull(row.prev_consec_failures),
       failureHours: intOrNull(row.prev_failure_hours),
@@ -372,14 +383,18 @@ export async function listOrgThresholdAudits(
   const beforeId = Number(opts.beforeId);
   const useBefore = Number.isFinite(beforeId) && beforeId > 0;
   const r = await db.execute(sql`
-    SELECT id, org_id, subscription_id, scope, changed_at, changed_by_user_id,
-           prev_consec_failures, prev_failure_hours, prev_cooldown_hours,
-           next_consec_failures, next_failure_hours, next_cooldown_hours
-      FROM webhook_delivery_alert_threshold_audits
-     WHERE org_id = ${orgId}
-       AND scope = 'org'
-       ${useBefore ? sql`AND id < ${beforeId}` : sql``}
-     ORDER BY id DESC
+    SELECT a.id, a.org_id, a.subscription_id, a.scope, a.changed_at,
+           a.changed_by_user_id,
+           COALESCE(u.full_name, u.username, u.email) AS changed_by_name,
+           u.email AS changed_by_email,
+           a.prev_consec_failures, a.prev_failure_hours, a.prev_cooldown_hours,
+           a.next_consec_failures, a.next_failure_hours, a.next_cooldown_hours
+      FROM webhook_delivery_alert_threshold_audits a
+      LEFT JOIN auth_users u ON u.id = a.changed_by_user_id
+     WHERE a.org_id = ${orgId}
+       AND a.scope = 'org'
+       ${useBefore ? sql`AND a.id < ${beforeId}` : sql``}
+     ORDER BY a.id DESC
      LIMIT ${limit + 1}
   `);
   const rows = (r as unknown as { rows: AuditRow[] }).rows;
@@ -400,15 +415,19 @@ export async function listSubscriptionThresholdAudits(
   const beforeId = Number(opts.beforeId);
   const useBefore = Number.isFinite(beforeId) && beforeId > 0;
   const r = await db.execute(sql`
-    SELECT id, org_id, subscription_id, scope, changed_at, changed_by_user_id,
-           prev_consec_failures, prev_failure_hours, prev_cooldown_hours,
-           next_consec_failures, next_failure_hours, next_cooldown_hours
-      FROM webhook_delivery_alert_threshold_audits
-     WHERE org_id = ${orgId}
-       AND subscription_id = ${subscriptionId}
-       AND scope = 'subscription'
-       ${useBefore ? sql`AND id < ${beforeId}` : sql``}
-     ORDER BY id DESC
+    SELECT a.id, a.org_id, a.subscription_id, a.scope, a.changed_at,
+           a.changed_by_user_id,
+           COALESCE(u.full_name, u.username, u.email) AS changed_by_name,
+           u.email AS changed_by_email,
+           a.prev_consec_failures, a.prev_failure_hours, a.prev_cooldown_hours,
+           a.next_consec_failures, a.next_failure_hours, a.next_cooldown_hours
+      FROM webhook_delivery_alert_threshold_audits a
+      LEFT JOIN auth_users u ON u.id = a.changed_by_user_id
+     WHERE a.org_id = ${orgId}
+       AND a.subscription_id = ${subscriptionId}
+       AND a.scope = 'subscription'
+       ${useBefore ? sql`AND a.id < ${beforeId}` : sql``}
+     ORDER BY a.id DESC
      LIMIT ${limit + 1}
   `);
   const rows = (r as unknown as { rows: AuditRow[] }).rows;

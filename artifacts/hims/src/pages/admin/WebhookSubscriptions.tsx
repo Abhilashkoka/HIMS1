@@ -1822,6 +1822,8 @@ type ThresholdAuditEntryDTO = {
   scope: "org" | "subscription";
   changedAt: string;
   changedByUserId: number | null;
+  changedByName: string | null;
+  changedByEmail: string | null;
   prev: {
     consecFailures: number | null;
     failureHours: number | null;
@@ -1935,10 +1937,16 @@ function ThresholdAuditHistory({
                 data-testid={`${testIdPrefix}-history-row-${e.id}`}
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="font-medium">
+                  <span
+                    className="font-medium"
+                    title={e.changedByEmail ?? undefined}
+                    data-testid={`${testIdPrefix}-history-actor-${e.id}`}
+                  >
                     {e.changedByUserId == null
                       ? "system"
-                      : `user #${e.changedByUserId}`}
+                      : (e.changedByName?.trim()
+                        || e.changedByEmail?.trim()
+                        || `user #${e.changedByUserId}`)}
                   </span>
                   <span
                     className="text-muted-foreground tabular-nums"
