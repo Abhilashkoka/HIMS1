@@ -20421,7 +20421,27 @@ export default function WebhookSubscriptions() {
                           }}
                         />
                       ) : null}
-                      <Bar yAxisId="left" dataKey="cleared" name="Rows cleared" fill="#3b82f6">
+                      <Bar
+                        yAxisId="left"
+                        dataKey="cleared"
+                        name="Rows cleared"
+                        fill="#3b82f6"
+                        // Task #520: failed ticks must remain visible
+                        // even when `cleared = 0` (realistic shape: the
+                        // purge SQL throws before the DELETE runs).
+                        // Recharts skips drawing a zero-height bar by
+                        // default, so without a floor those failures
+                        // render as empty space — the tooltip data is
+                        // wired through but admins have nothing to
+                        // hover. Force a 4px minimum on error rows only;
+                        // successful zero-cleared ticks still draw
+                        // nothing so the chart doesn't lie about
+                        // activity.
+                        minPointSize={(_value, index) => {
+                          const entry = purgeChartData[index];
+                          return entry?.status === "error" ? 4 : 0;
+                        }}
+                      >
                         {purgeChartData.map((entry, idx) => (
                           <Cell
                             key={idx}

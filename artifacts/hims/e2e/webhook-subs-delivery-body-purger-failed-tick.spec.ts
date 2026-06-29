@@ -53,11 +53,12 @@ const USERNAME = `${TAG}-admin`;
 const ERROR_MESSAGE = `${TAG}: delivery-body purge boom (relation missing)`;
 
 // Non-zero `cleared` value for the seeded failed tick. The
-// delivery-body Bar has no `minPointSize` floor, so a zero-height bar
-// could be skipped by Recharts; a small positive value guarantees the
-// red bar actually paints. Kept well below any realistic near-cap
-// threshold so the failure (red) colouring — not the near-cap (amber)
-// colouring — is what we exercise.
+// delivery-body Bar now carries a `minPointSize` floor on error rows
+// (so even a zero-height failed bar paints), but we keep a small
+// positive value here so the test stays robust regardless of that
+// floor. Kept well below any realistic near-cap threshold so the
+// failure (red) colouring — not the near-cap (amber) colouring — is
+// what we exercise.
 const FAILED_CLEARED = 42;
 
 const fixtures: {
