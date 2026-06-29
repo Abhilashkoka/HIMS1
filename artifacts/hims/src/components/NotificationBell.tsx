@@ -15,6 +15,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { getAdminAlertRoute } from "@/lib/admin-alert-routes";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
+import { attachOpportunisticSseReconnect } from "@/pages/admin/webhook-subscriptions/useOpportunisticSseReconnect";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const POLL_MS = 60_000;
@@ -196,12 +197,6 @@ export function NotificationBell() {
     let retries = 0;
     let pollTimer: number | null = null;
     let cancelled = false;
-    // Tracks whether the SSE is currently live (the server has emitted
-    // `ready`). Mirrors the WebhookSubscriptions streams' local flag —
-    // the opportunistic-reconnect handlers below need the freshest
-    // value within the same effect closure, which a React state read
-    // from inside a stale callback wouldn't give us.
-    let isConnected = false;
 
     const startPolling = () => {
       if (pollTimer !== null) return;
@@ -230,7 +225,7 @@ export function NotificationBell() {
 
       es.addEventListener("ready", () => {
         retries = 0;
-        isConnected = true;
+        sseReconnect.markConnected();
         stopPolling();
       });
       es.addEventListener("admin_alert_change", () => {
@@ -239,7 +234,7 @@ export function NotificationBell() {
       es.onerror = () => {
         es?.close();
         es = null;
-        isConnected = false;
+        sseReconnect.markDisconnected();
         startPolling();
         if (cancelled) return;
         retries += 1;
@@ -251,45 +246,36 @@ export function NotificationBell() {
       };
     };
 
-    // Opportunistic reconnect: when the tab regains focus or the
-    // browser reports the network came back, short-circuit any
-    // in-flight exponential-backoff timer and try a fresh connect
-    // immediately. Without this, an admin returning to a backgrounded
-    // tab after a long outage waits up to 60s on the backoff ceiling
-    // before global notifications resume — the same UX the
-    // WebhookSubscriptions saved-views + subscriptions-stream
-    // opportunistic listeners (Task #498, Task #518) were added to
-    // fix. Same gating + teardown shape so all three streams behave
-    // identically under recovery.
-    const opportunisticReconnect = () => {
-      if (cancelled) return;
-      if (isConnected) return;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      retries = 0;
-      if (es) {
-        try {
-          es.close();
-        } catch {
-          /* close() is safe to call repeatedly; ignore errors */
-        }
-        es = null;
-      }
-      connect();
-    };
-    const onOnline = () => opportunisticReconnect();
-    const onVisibilityChange = () => {
-      if (typeof document === "undefined") return;
-      if (document.visibilityState === "visible") opportunisticReconnect();
-    };
-    if (typeof window !== "undefined") {
-      window.addEventListener("online", onOnline);
-    }
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
+    // Opportunistic reconnect — see useOpportunisticSseReconnect.ts
+    // for the shared gating rule + listener wiring (added in Task
+    // #547, generalised in Task #677). Without it, an admin returning
+    // to a backgrounded tab after a long outage waits up to 60s on the
+    // backoff ceiling before global notifications resume. Same helper
+    // the three WebhookSubscriptions streams use, so every realtime
+    // channel behaves identically under recovery.
+    const sseReconnect = attachOpportunisticSseReconnect({
+      isCancelled: () => cancelled,
+      lifecycle: {
+        resetBackoff: () => {
+          if (retryTimer !== null) {
+            window.clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          retries = 0;
+        },
+        closeEs: () => {
+          if (es) {
+            try {
+              es.close();
+            } catch {
+              /* close() is safe to call repeatedly; ignore errors */
+            }
+            es = null;
+          }
+        },
+        connect: () => connect(),
+      },
+    });
 
     // Polling acts as the safety net while/if SSE is unavailable.
     startPolling();
@@ -302,12 +288,7 @@ export function NotificationBell() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
-      if (typeof window !== "undefined") {
-        window.removeEventListener("online", onOnline);
-      }
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
+      sseReconnect.detach();
     };
   }, [isAdmin, load, accessToken]);
 
