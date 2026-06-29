@@ -5649,11 +5649,11 @@ export default function WebhookSubscriptions() {
       setSharedSseOfflineSince((prev) => prev ?? Date.now());
     }
   }, [sharedSseConnected]);
-  // Tick once per second while offline so the badge text re-renders.
-  // The tick state is intentionally unused except to invalidate; the
-  // formatter below reads `Date.now()` directly so we don't have to
-  // store an intermediate "elapsed ms" value.
-  const [, setSharedSseOfflineTick] = useState(0);
+  // Tick once per second while offline so the badge text + the companion
+  // "Realtime offline" toast (Task #1429) re-render. The tick value is
+  // consumed only as a render/effect invalidator; the formatters read
+  // `Date.now()` directly so we don't store an intermediate "elapsed ms".
+  const [sharedSseOfflineTick, setSharedSseOfflineTick] = useState(0);
   useEffect(() => {
     if (sharedSseOfflineSince === null) return;
     const id = window.setInterval(() => {
@@ -5661,6 +5661,78 @@ export default function WebhookSubscriptions() {
     }, 1000);
     return () => window.clearInterval(id);
   }, [sharedSseOfflineSince]);
+  // Task #1429 — the live shared_view_event toasts (wired in
+  // `sharedViewEventsBatchHandlerRef` below) go completely silent the
+  // moment this same SSE channel drops. An admin who hasn't seen an
+  // "another admin edited this view" toast in a while can't tell whether
+  // nothing happened or whether they're simply disconnected. Mirror the
+  // chip-row / Save-dialog "Realtime offline" cue (Task #522) into the
+  // toast pipeline itself via a single companion persistent toast: raise
+  // it while `sharedSseConnected` is false, keep its elapsed-time copy
+  // ticking (reusing `formatSseOfflineFor`), and tear it down the instant
+  // the socket reattaches so the normal event toasts can flow again.
+  const offlineToastRef = useRef<ReturnType<typeof toast> | null>(null);
+  useEffect(() => {
+    if (sharedSseConnected) {
+      // Reconnected — clear the companion toast immediately so the
+      // single-slot toast queue is free for live shared_view_event toasts.
+      if (offlineToastRef.current) {
+        offlineToastRef.current.dismiss();
+        offlineToastRef.current = null;
+      }
+      return;
+    }
+    const elapsedMs =
+      sharedSseOfflineSince === null
+        ? 0
+        : Math.max(0, Date.now() - sharedSseOfflineSince);
+    const description = (
+      <span data-testid="text-shared-view-toast-realtime-offline">
+        Live shared-view updates are paused — you won't be alerted about
+        edits other admins make until the connection returns.
+        {sharedSseOfflineSince !== null && (
+          <>
+            {" "}
+            <span className="font-medium">
+              (Reconnecting, {formatSseOfflineFor(elapsedMs)})
+            </span>
+          </>
+        )}
+      </span>
+    );
+    if (offlineToastRef.current) {
+      offlineToastRef.current.update({
+        id: offlineToastRef.current.id,
+        title: "Realtime offline",
+        description,
+        duration: Infinity,
+      });
+    } else {
+      offlineToastRef.current = toast({
+        title: "Realtime offline",
+        description,
+        duration: Infinity,
+      });
+    }
+  }, [
+    sharedSseConnected,
+    sharedSseOfflineSince,
+    sharedSseOfflineTick,
+    toast,
+  ]);
+  // Tear the companion toast down on unmount too. Because it's a
+  // duration: Infinity toast occupying the single-slot queue
+  // (TOAST_LIMIT=1), navigating away while offline would otherwise leave
+  // it stuck on screen on the next page. Empty deps so this cleanup only
+  // fires on unmount, never on the per-tick re-runs of the effect above.
+  useEffect(() => {
+    return () => {
+      if (offlineToastRef.current) {
+        offlineToastRef.current.dismiss();
+        offlineToastRef.current = null;
+      }
+    };
+  }, []);
   // Used by `presenceClockTick`-aware nodes — referencing it here keeps
   // the symbol live for the JSX below while the actual interval lives
   // inside the hook.

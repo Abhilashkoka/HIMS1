@@ -14290,6 +14290,93 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
 
       nowSpy.mockRestore();
     });
+
+    // Task #1429 — the live shared_view_event toasts go completely
+    // silent when the shared SSE channel drops, so an admin can't tell
+    // "nothing happened" from "I'm disconnected". A companion persistent
+    // "Realtime offline" toast is raised while `sharedSseConnected` is
+    // false and torn down the instant the socket reattaches. This pins
+    // that toast-side hint to the same shared SSE state as the audit-card
+    // badge and chip-row indicator above.
+    it("Task #1429: raises a persistent 'Realtime offline' toast while the shared SSE is down and dismisses it once it reconnects", async () => {
+      authState.accessToken = "test-access-token";
+
+      // The companion toast keeps a handle so it can dismiss itself on
+      // reconnect, so the spy must return a useToast-shaped object
+      // (default impl returns undefined).
+      const offlineToastDismiss = vi.fn();
+      const offlineToastUpdate = vi.fn();
+      toastSpy.mockImplementation(() => ({
+        id: "realtime-offline-toast",
+        dismiss: offlineToastDismiss,
+        update: offlineToastUpdate,
+      }));
+
+      type Listener = (e: unknown) => void;
+      const instances: FakeEventSource[] = [];
+      class FakeEventSource {
+        url: string;
+        listeners: Record<string, Listener[]> = {};
+        onerror: ((e: unknown) => void) | null = null;
+        close = vi.fn();
+        constructor(url: string) {
+          this.url = url;
+          instances.push(this);
+        }
+        addEventListener(name: string, cb: Listener) {
+          (this.listeners[name] ??= []).push(cb);
+        }
+        removeEventListener(name: string, cb: Listener) {
+          const arr = this.listeners[name];
+          if (!arr) return;
+          const idx = arr.indexOf(cb);
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+      }
+      vi.stubGlobal("EventSource", FakeEventSource);
+
+      renderPage();
+      await screen.findByTestId("card-shared-view-history");
+
+      // SSE hasn't dispatched `ready`, so the companion toast must be
+      // raised with the "Realtime offline" hint.
+      await waitFor(() => {
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Realtime offline" }),
+        );
+      });
+
+      const sharedEsIdx = instances.findIndex((i) =>
+        i.url.includes("/saved-views/events/stream"),
+      );
+      expect(sharedEsIdx).toBeGreaterThanOrEqual(0);
+
+      // Reconnect: the companion toast must dismiss itself the moment
+      // the shared SSE flips to connected.
+      await act(async () => {
+        const live = instances[sharedEsIdx];
+        const cbs = live.listeners["ready"] ?? [];
+        cbs.forEach((cb) => cb({}));
+      });
+
+      await waitFor(() => {
+        expect(offlineToastDismiss).toHaveBeenCalled();
+      });
+
+      // Drop the socket again — a fresh offline toast should be raised.
+      toastSpy.mockClear();
+      await act(async () => {
+        const live = instances[sharedEsIdx];
+        live.onerror?.({});
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Realtime offline" }),
+        );
+      });
+    });
   });
 
   // Task #521 — pin the elapsed-time helper itself, independent of the
