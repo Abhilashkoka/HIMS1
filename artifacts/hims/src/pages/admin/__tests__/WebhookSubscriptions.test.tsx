@@ -30,6 +30,12 @@ interface RetentionStats {
   // opened. Default fixtures keep this at 0 so the existing tests —
   // which neither set `lastPurgeAt` nor want the banner — still pass.
   processUptimeMs: number;
+  // Task #1432: the outcome of the purger's most recent tick. When
+  // `"error"`, `purgeStaleness` short-circuits to the red error banner
+  // and surfaces `lastTickError` to admins. Default fixtures keep these
+  // null so the existing stall/no-tick tests aren't affected.
+  lastTickStatus: "ok" | "error" | null;
+  lastTickError: string | null;
 }
 
 const baseRetentionStats: Omit<
@@ -43,6 +49,8 @@ const baseRetentionStats: Omit<
   bytesHeld: 0,
   bytesHeldWarnThreshold: 1_000_000_000,
   processUptimeMs: 0,
+  lastTickStatus: null,
+  lastTickError: null,
 };
 
 let retentionStats: RetentionStats;
@@ -1939,6 +1947,45 @@ describe("WebhookSubscriptions retention staleness", () => {
       .toHaveTextContent("Not yet run since startup");
     expect(screen.queryByTestId("text-retention-stale-warning"))
       .not.toBeInTheDocument();
+  });
+
+  it("Task #1432: surfaces the red errored-tick banner with the captured error message when the delivery-body purger's most recent tick failed", async () => {
+    // Pins the first branch of `purgeStaleness`: when the server
+    // reports `lastTickStatus: "error"`, the card must escalate to the
+    // red error banner (severity "error", role "alert") AND surface the
+    // captured `lastTickError` copy so admins get the most actionable
+    // signal during an active incident without digging through server
+    // logs. Branches 2 and 3 (the amber no-tick / stale stall banners)
+    // already have regression tests (Task #527 / #259 / #426 above);
+    // this guards the error path so a refactor can't silently swallow
+    // the error copy.
+    //
+    // `lastPurgeAt` is intentionally fresh (well within 2× the
+    // interval) so the stall heuristic can't fire — this isolates the
+    // errored-tick branch, which takes precedence over staleness.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      purgeIntervalMs: 24 * 60 * 60_000,
+      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      lastTickStatus: "error",
+      lastTickError: "ECONNREFUSED talking to object storage",
+    };
+
+    renderPage();
+
+    const warning = await screen.findByTestId(
+      "text-retention-stale-warning",
+    );
+    expect(warning).toHaveAttribute("data-severity", "error");
+    expect(warning).toHaveAttribute("role", "alert");
+    expect(warning).toHaveTextContent(/errored on its most recent tick/i);
+    expect(warning).toHaveTextContent(
+      "ECONNREFUSED talking to object storage",
+    );
   });
 
   it("initialises the storage sort + minMb filter from the URL and ignores localStorage", async () => {
