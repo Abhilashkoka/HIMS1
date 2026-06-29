@@ -2833,6 +2833,11 @@ interface WebhookDeliverySummary {
    *  (`discord.com`/`discordapp.com`) but the path is not the full
    *  `/api/webhooks/<id>/<token>` shape. Discord 4xxs. */
   discordPathMalformed?: boolean;
+  /** Task #1417 — URL is on the correct `*.webhook.office.com` host
+   *  but the path isn't the full
+   *  `/webhookb2/<guid>@<tenant>/IncomingWebhook/<id>/<conn>` shape.
+   *  Teams 4xxs. */
+  teamsPathMalformed?: boolean;
   /** Task #1374 — trailing window of attempts all came back as 401/403
    *  rejections with a non-empty response body from the receiver, which
    *  almost always means the signing secret on the receiver side is
@@ -4852,6 +4857,20 @@ export function PurgerAlertTab() {
                             {" "}<code>/api/webhooks/&lt;id&gt;/&lt;token&gt;</code>
                             {" "}(e.g.
                             {" "}<code>/api/webhooks/123456789012345678/xxxxxxxxxxxx</code>) — POSTs will be rejected otherwise.
+                          </div>
+                        )}
+                        {/* Task #1417 — Teams URL on the correct
+                            *.webhook.office.com host whose path isn't the
+                            full /webhookb2/<guid>@<tenant>/IncomingWebhook/<id>/<conn>
+                            shape. Teams 4xxs every POST otherwise. */}
+                        {d.teamsPathMalformed && (
+                          <div
+                            className="mt-1 text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-300 rounded px-2 py-1"
+                            data-testid={`warning-purger-alert-teams-path-${d.url}`}
+                          >
+                            Teams URL looks incomplete. Expected
+                            {" "}<code>/webhookb2/&lt;guid&gt;@&lt;tenant&gt;/IncomingWebhook/&lt;id&gt;/&lt;conn&gt;</code>
+                            {" "}— POSTs will be rejected otherwise.
                           </div>
                         )}
                         {/* Task #1374 — sustained 401/403 with a non-empty

@@ -3,6 +3,7 @@ import {
   detectSlackPathMalformed,
   detectTeamsHostUnexpected,
   detectDiscordPathMalformed,
+  detectTeamsPathMalformed,
 } from "../services/webhook-purger-alert";
 
 // Task #1419 — lock in the Slack and Teams URL-shape detectors that
@@ -236,5 +237,95 @@ describe("detectDiscordPathMalformed", () => {
   it("returns false for invalid URLs (we never throw)", () => {
     expect(detectDiscordPathMalformed("not a url")).toBe(false);
     expect(detectDiscordPathMalformed("")).toBe(false);
+  });
+});
+
+// Task #1417 — Teams URLs on the *correct* host (*.webhook.office.com)
+// whose path isn't the full
+// /webhookb2/<guid>@<tenant>/IncomingWebhook/<id>/<conn> shape Teams
+// requires. This is the complement of detectTeamsHostUnexpected (which
+// catches the wrong-host case) and drives a dedicated inline amber
+// warning in the Administration → Purger Alerts grid.
+describe("detectTeamsPathMalformed", () => {
+  it("returns false for a well-formed *.webhook.office.com URL", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def@tenant-guid/IncomingWebhook/connector12345/conntoken12345",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for the bare webhook.office.com host when well-formed", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://webhook.office.com/webhookb2/abc-def@tenant-guid/IncomingWebhook/connector12345/conntoken12345",
+      ),
+    ).toBe(false);
+  });
+
+  it("returns false for the correct host even when upper-cased", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://CONTOSO.WEBHOOK.OFFICE.COM/webhookb2/abc-def@tenant-guid/IncomingWebhook/connector12345/conntoken12345",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not second-guess non-Teams hosts (handled by detectTeamsHostUnexpected)", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://outlook.office.com/webhookb2/abc-def@tenant/IncomingWebhook/xxx/yyy",
+      ),
+    ).toBe(false);
+    expect(
+      detectTeamsPathMalformed(
+        "https://example.com/some/other/path",
+      ),
+    ).toBe(false);
+  });
+
+  it("flags Teams URLs that stop at /webhookb2/<guid>", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def@tenant-guid",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Teams URLs missing the IncomingWebhook segment", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def@tenant-guid/connector12345/conntoken12345",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Teams URLs whose first GUID is missing the @tenant half", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def/IncomingWebhook/connector12345/conntoken12345",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Teams URLs that drop the trailing connector token", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def@tenant-guid/IncomingWebhook/connector12345",
+      ),
+    ).toBe(true);
+  });
+
+  it("flags Teams URLs whose connector segments are obviously truncated (< 8 chars)", () => {
+    expect(
+      detectTeamsPathMalformed(
+        "https://contoso.webhook.office.com/webhookb2/abc-def@tenant-guid/IncomingWebhook/short/x",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns false for invalid URLs (we never throw)", () => {
+    expect(detectTeamsPathMalformed("not a url")).toBe(false);
+    expect(detectTeamsPathMalformed("")).toBe(false);
   });
 });

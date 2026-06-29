@@ -1905,6 +1905,54 @@ export function detectDiscordPathMalformed(url: string): boolean {
   return false;
 }
 
+/**
+ * Task #1417 — true when a URL is on the correct Teams host
+ * (`webhook.office.com` or `*.webhook.office.com`) but the path is not
+ * the full incoming-webhook shape Teams requires:
+ * `/webhookb2/<guid>@<tenant>/IncomingWebhook/<connector-id>/<conn>`.
+ * Common paste mistakes: trimming off the trailing connector segment,
+ * dropping the `@<tenant>` half of the first GUID, or copying only the
+ * `/webhookb2/<guid>` prefix. Teams returns a 4xx for every such POST,
+ * so the panel surfaces an inline amber warning before the next
+ * incident fires (same pattern as the Slack `/services/...` and
+ * PagerDuty `routing_key` warnings).
+ *
+ * Returns false for non-Teams hosts (the wrong-host case is covered by
+ * `detectTeamsHostUnexpected`) and false for invalid URLs (never
+ * throws). Exported so the Administration UI and tests stay in sync
+ * with the server's detection rule.
+ */
+export function detectTeamsPathMalformed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isTeamsHost =
+    host === "webhook.office.com" || host.endsWith(".webhook.office.com");
+  // Only second-guess URLs that clearly target a Teams host. The
+  // wrong-host shape (Teams-looking path on a non-Teams host) is
+  // handled separately by `detectTeamsHostUnexpected`.
+  if (!isTeamsHost) return false;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  // Expected exactly:
+  //   ["webhookb2", "<guid>@<tenant>", "IncomingWebhook", "<id>", "<conn>"].
+  if (segments.length !== 5) return true;
+  if (segments[0].toLowerCase() !== "webhookb2") return true;
+  // The first GUID segment carries the tenant after an `@`. A missing
+  // `@` means the tenant half was trimmed off on paste.
+  if (!segments[1].includes("@")) return true;
+  if (segments[2].toLowerCase() !== "incomingwebhook") return true;
+  // The connector id + token are long opaque strings; treat anything
+  // obviously truncated (< 8 chars) as malformed (mirrors the Slack
+  // token heuristic).
+  if (segments[3].length < 8) return true;
+  if (segments[4].length < 8) return true;
+  return false;
+}
+
 /** Map our internal alert kind to a PagerDuty Events v2 severity. */
 function pagerDutySeverity(
   payload: PurgerAlertWebhookPayload,
@@ -2517,6 +2565,11 @@ export interface PurgerWebhookDeliverySummary {
    *  `/api/webhooks/<id>/<token>` shape Discord requires. Discord will
    *  reject every POST otherwise. */
   discordPathMalformed: boolean;
+  /** Task #1417 — true when the URL is on the correct Teams host
+   *  (`*.webhook.office.com`) but the path is not the full
+   *  `/webhookb2/<guid>@<tenant>/IncomingWebhook/<id>/<conn>` shape
+   *  Teams requires. Teams will reject every POST otherwise. */
+  teamsPathMalformed: boolean;
   /**
    * Task #1374 — true when the trailing
    * `SIGNATURE_REJECTED_WINDOW_SIZE` attempts for this URL are *all*
@@ -2643,6 +2696,10 @@ export async function listWebhookDeliverySummaries(
     // (host=discord.com/discordapp.com but path is not the full
     // /api/webhooks/<id>/<token> shape).
     const discordPathMalformed = detectDiscordPathMalformed(u);
+    // Task #1417 — Teams URL on the correct host but whose path isn't
+    // the full /webhookb2/<guid>@<tenant>/IncomingWebhook/<id>/<conn>
+    // shape Teams requires.
+    const teamsPathMalformed = detectTeamsPathMalformed(u);
     // Task #1374 — only flag signature rejection when the trailing
     // window is fully populated AND every row in it is a 401/403
     // failure AND at least one of those rows carries a non-empty
@@ -2681,6 +2738,7 @@ export async function listWebhookDeliverySummaries(
       slackPathMalformed,
       teamsHostUnexpected,
       discordPathMalformed,
+      teamsPathMalformed,
       signatureRejected,
       signatureRejectionWindowSize: SIGNATURE_REJECTED_WINDOW_SIZE,
       signatureRejectionStatusCodes: signatureRejected
