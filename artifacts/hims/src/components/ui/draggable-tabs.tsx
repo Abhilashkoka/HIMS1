@@ -223,10 +223,10 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
                 onDrop={(e) => handleDrop(e, idx)}
                 className={cn(
                   triggerClassName,
-                  "select-none cursor-grab active:cursor-grabbing",
+                  "relative select-none cursor-grab active:cursor-grabbing",
                   isKbGrabbed && "opacity-50",
-                  ((dragOverIdx === idx && draggedIdx !== null && draggedIdx < idx) || kbDropRight) && "border-r-2 !border-r-primary",
-                  ((dragOverIdx === idx && draggedIdx !== null && draggedIdx > idx) || kbDropLeft) && "border-l-2 !border-l-primary",
+                  dragOverIdx === idx && draggedIdx !== null && draggedIdx < idx && "border-r-2 !border-r-primary",
+                  dragOverIdx === idx && draggedIdx !== null && draggedIdx > idx && "border-l-2 !border-l-primary",
                 )}
                 data-testid={`tab-${tab.value}`}
                 data-kb-drop-side={kbDropSide}
@@ -237,7 +237,10 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
                 {(kbDropLeft || kbDropRight) && (
                   <span
                     aria-hidden="true"
-                    className="hidden"
+                    className={cn(
+                      "pointer-events-none absolute inset-y-1 w-0.5 rounded-full bg-primary shadow-sm animate-in fade-in zoom-in-95 duration-150",
+                      kbDropLeft ? "left-0 -translate-x-1/2" : "right-0 translate-x-1/2",
+                    )}
                     data-testid={`tab-drop-line-${tab.value}`}
                     data-side={kbDropSide}
                   />
