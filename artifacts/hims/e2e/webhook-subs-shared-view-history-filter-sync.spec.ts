@@ -739,3 +739,210 @@ test("session B hydrates the date-range filter session A picks, and a clear on A
     await ctxB.close();
   }
 });
+
+// Task #1437 — cross-device coverage for the "Filters cleared from
+// another session" chip (Task #534). The chip's state hook is unit
+// tested, but the full live path — Session A clears → SSE "deleted"
+// push → Session B raises the chip *without a reload* — only exists
+// in production code. This case walks that path end-to-end so a
+// future refactor that silently stops calling
+// `auditFiltersRemoteClearChip.onIncomingApplied` inside
+// `applyIncoming` (the live SSE handler) trips a browser-level
+// failure instead of slipping through.
+//
+// Unlike the three tests above, Session B never reloads here: it has
+// to receive A's edits over the live EventSource so that its local
+// bundle is non-blank at the moment the "deleted" push lands. The
+// chip only fires when applyIncoming sees a non-blank `prev` blanked
+// to a blank `next`, so the no-reload path is the whole point — a
+// reload-based assertion would exercise the hydration branch instead
+// of the SSE branch the chip's `applyIncoming` wiring lives in.
+const CHIP_VIEW_NAME = `${TAG}-chip`;
+const CHIP_ACTION_VALUE = "deleted";
+const CHIP_COPY = "Filters cleared from another session";
+
+test("session B raises the remote-clear chip via the live SSE push when A clears, never on A, and the chip dismisses on local edit and via the dismiss button", async ({
+  browser,
+}) => {
+  // Two browser contexts, two SSE round trips (set→clear) each driving
+  // a cross-session push, plus a dismiss-button leg and a local-edit
+  // auto-dismiss leg. That is inherently more than the 90s suite
+  // default, so widen the budget for this test only (same pattern as
+  // the opportunistic-reconnect spec).
+  test.setTimeout(180_000);
+
+  const ctxA: BrowserContext = await browser.newContext();
+  const ctxB: BrowserContext = await browser.newContext();
+  const pageA = await ctxA.newPage();
+  const pageB = await ctxB.newPage();
+
+  // The WebhookSubscriptions page opens three long-lived SSE
+  // EventSources (webhook subscriptions, saved-views events, and the
+  // audit-history filters channel). On HTTP/1.1 the browser caps a
+  // host at ~6 concurrent connections, and this is the only test that
+  // depends on *live* delivery into a parked B (the others reload B
+  // and re-read over a fresh GET). When the two unrelated streams grab
+  // pool slots first, B's filters EventSource can stall in "connecting"
+  // and never see A's push. Block the two streams we don't assert on
+  // (both pages) so the filters channel always gets a connection. The
+  // page's own SSE error/backoff path treats the abort as a transient
+  // blip — nothing under test relies on those two feeds.
+  for (const p of [pageA, pageB]) {
+    await p.route("**/webhooks/subscriptions/stream*", (route) =>
+      route.abort());
+    await p.route("**/saved-views/events/stream*", (route) =>
+      route.abort());
+  }
+
+  // Drive A → B from a blank server baseline so B's first push moves
+  // it from blank to non-blank (chip stays hidden) and A's clear is
+  // the only blank-ing event B sees (chip fires). Wiping by user_id
+  // is the same primary-key path the route's DELETE walks and is safe
+  // even when no row exists.
+  if (fixtures.adminId) {
+    await q(
+      `DELETE FROM webhook_audit_history_filters WHERE user_id = $1`,
+      [fixtures.adminId],
+    );
+  }
+
+  // Push A's current non-blank bundle to B over the live SSE channel
+  // and wait until B reflects it (Clear-filters button only renders
+  // when hasAnyHistoryFilter is true). Returns once B's local bundle
+  // is non-blank — the precondition for the chip to fire on the next
+  // blank-ing push.
+  //
+  // Unlike the body-matched PUT waits in the tests above, this helper
+  // keys off the observable cross-device outcome (B's Clear-filters
+  // button surfacing) rather than the writer's request body. That is
+  // the stronger signal for *this* test — it proves A's PUT actually
+  // round-tripped through the server and the live SSE channel into B's
+  // state — and it sidesteps any reliance on the writer's wire shape.
+  async function setFiltersOnAAndAwaitOnB(): Promise<void> {
+    await pageA.getByTestId("select-shared-view-history-action").click();
+    await pageA
+      .getByTestId(`option-shared-view-history-action-${CHIP_ACTION_VALUE}`)
+      .click();
+    await pageA.getByTestId("input-shared-view-history-name").fill(CHIP_VIEW_NAME);
+    // A's own UI confirms the local edit landed.
+    await expect(pageA.getByTestId("input-shared-view-history-name"))
+      .toHaveValue(CHIP_VIEW_NAME);
+    // B picks up A's edit over the live EventSource — no reload. The
+    // Clear-filters button surfacing on B is the tightest signal that
+    // B's local bundle is now non-blank (so the next blank-ing push
+    // will satisfy the chip's prev-non-blank precondition). The input
+    // mirroring A's view name proves the SSE payload — not just a
+    // toggle — was applied into B's component state.
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(pageB.getByTestId("input-shared-view-history-name"))
+      .toHaveValue(CHIP_VIEW_NAME, { timeout: 20_000 });
+    // No chip yet: this push moved B from blank → non-blank, which is
+    // explicitly NOT a remote-clear.
+    await expect(
+      pageB.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+  }
+
+  // Clear filters on A and wait until B's live SSE handler has blanked
+  // its bundle (Clear-filters button retires). Returns once B is back
+  // at the blank baseline — i.e. the "deleted" push has been applied.
+  async function clearFiltersOnAAndAwaitBlankOnB(): Promise<void> {
+    const deleteResp = pageA.waitForResponse(
+      (r) =>
+        r.url().includes("/api/public-api/webhooks/audit-history/filters")
+        && r.request().method() === "DELETE",
+      { timeout: 15_000 },
+    );
+    await pageA.getByTestId("button-shared-view-history-clear-filters").click();
+    const delResp = await deleteResp;
+    expect(delResp.status()).toBe(200);
+    // B's inputs blank out from the live "deleted" push (no reload).
+    await expect(pageB.getByTestId("input-shared-view-history-name"))
+      .toHaveValue("", { timeout: 20_000 });
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+  }
+
+  try {
+    await Promise.all([
+      login(pageA, { username: ADMIN_USERNAME, password: PASSWORD }),
+      login(pageB, { username: ADMIN_USERNAME, password: PASSWORD }),
+    ]);
+
+    // Both sessions land on the page from a clean blank baseline.
+    const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
+    expect(seedA).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
+    const seedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(seedB).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
+    // Neither device shows the chip at rest.
+    await expect(
+      pageA.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+    await expect(
+      pageB.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+
+    // ── Round 1: A clears → B raises the chip via live SSE ──────────
+    await setFiltersOnAAndAwaitOnB();
+    await clearFiltersOnAAndAwaitBlankOnB();
+
+    // The chip surfaces on B with the expected copy — driven purely by
+    // the live "deleted" SSE push, no reload.
+    const chipB = pageB.getByTestId("chip-shared-view-history-remote-cleared");
+    await expect(chipB).toBeVisible({ timeout: 20_000 });
+    await expect(chipB).toHaveText(new RegExp(CHIP_COPY));
+
+    // The same-device clear path must NEVER raise the chip: A initiated
+    // the clear, so A sees no chip.
+    await expect(
+      pageA.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+
+    // ── The dismiss button hides the chip ──────────────────────────
+    await pageB
+      .getByTestId("button-shared-view-history-remote-cleared-dismiss")
+      .click();
+    await expect(
+      pageB.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+
+    // ── Round 2: re-trigger, then a local edit auto-dismisses it ────
+    await setFiltersOnAAndAwaitOnB();
+    await clearFiltersOnAAndAwaitBlankOnB();
+    await expect(
+      pageB.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toBeVisible({ timeout: 20_000 });
+
+    // A local filter edit on B (typing in the view-name input) routes
+    // through setHistoryFilters → onLocalChange, retiring the chip the
+    // moment the admin is back in control of the inputs.
+    await pageB
+      .getByTestId("input-shared-view-history-name")
+      .fill(`${TAG}-local`);
+    await expect(
+      pageB.getByTestId("chip-shared-view-history-remote-cleared"),
+    ).toHaveCount(0);
+
+    // Tidy the server row B's local edit just PUT so the suite's
+    // afterAll teardown isn't the only thing relying on the row being
+    // gone (and so a later run starts clean).
+    if (fixtures.adminId) {
+      await q(
+        `DELETE FROM webhook_audit_history_filters WHERE user_id = $1`,
+        [fixtures.adminId],
+      );
+    }
+  } finally {
+    await ctxA.close();
+    await ctxB.close();
+  }
+});
