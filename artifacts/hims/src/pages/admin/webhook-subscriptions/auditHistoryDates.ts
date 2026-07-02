@@ -92,3 +92,46 @@ export const HISTORY_DATE_PRESETS: readonly HistoryDatePreset[] = [
     },
   },
 ] as const;
+
+// Narrow an arbitrary string to a known preset id, or null. Used when
+// re-reading a persisted preference written by an older client that may
+// no longer carry a valid id.
+export function normalizeHistoryDatePresetId(
+  v: unknown,
+): HistoryDatePresetId | null {
+  return typeof v === "string"
+    && HISTORY_DATE_PRESETS.some((p) => p.id === v)
+    ? (v as HistoryDatePresetId)
+    : null;
+}
+
+// Recompute a preset's inclusive {fromDate, toDate} range against `now`.
+// Returns null when the id is absent or doesn't match a known preset
+// (e.g. a stale id persisted by an older client) so callers can fall
+// back to the literal stored dates.
+export function recomputePresetRange(
+  id: HistoryDatePresetId | null | undefined,
+  now: Date,
+): { fromDate: string; toDate: string } | null {
+  if (id == null) return null;
+  const preset = HISTORY_DATE_PRESETS.find((p) => p.id === id);
+  return preset ? preset.compute(now) : null;
+}
+
+// Derive which preset (if any) a literal from/to range corresponds to,
+// evaluated against `now`. Used on the realtime path where a peer
+// device pushes only resolved dates: when those dates equal a preset's
+// freshly-computed range, treat that preset as active so the quick-pick
+// highlight (and the "remember last preset" persistence) stay in sync.
+export function derivePresetId(
+  fromDate: string,
+  toDate: string,
+  now: Date,
+): HistoryDatePresetId | null {
+  if (!fromDate || !toDate) return null;
+  for (const p of HISTORY_DATE_PRESETS) {
+    const r = p.compute(now);
+    if (r.fromDate === fromDate && r.toDate === toDate) return p.id;
+  }
+  return null;
+}

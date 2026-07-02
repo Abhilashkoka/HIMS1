@@ -64,6 +64,10 @@ import { SubscriptionHistoryDialog } from "./webhook-subscriptions/SubscriptionH
 import {
   dateInputToBoundary,
   HISTORY_DATE_PRESETS,
+  type HistoryDatePresetId,
+  normalizeHistoryDatePresetId,
+  recomputePresetRange,
+  derivePresetId,
 } from "./webhook-subscriptions/auditHistoryDates";
 import {
   AuditFiltersRemoteClearChip,
@@ -6178,6 +6182,16 @@ export default function WebhookSubscriptions() {
     // YYYY-MM-DD or "" — same shape <input type="date"> round-trips.
     fromDate: string;
     toDate: string;
+    // Task #1439 — which quick-pick preset (Last 7 days / Last 30 days /
+    // This quarter / Year to date) last seeded the from/to range, or
+    // null when the admin typed a literal range. Persisted alongside the
+    // resolved dates so the panel can RE-COMPUTE the range against today
+    // on mount instead of restoring whatever frozen dates the preset
+    // happened to resolve to when it was first clicked. Lives in the
+    // localStorage bundle only — the server filter row stores just the
+    // resolved dates, so on the realtime/cross-device paths the active
+    // preset is re-derived from the incoming dates (see derivePresetId).
+    datePresetId: HistoryDatePresetId | null;
   }
   const HISTORY_FILTERS_LS_KEY = "hims.webhookSubs.sharedViewHistory.filters";
   // Per-user sentinel marking that this device has finished the
@@ -6216,8 +6230,13 @@ export default function WebhookSubscriptions() {
   };
   const BLANK_HISTORY_FILTERS: HistoryFilters = {
     actorUserId: null, viewName: "", action: "all",
-    fromDate: "", toDate: "",
+    fromDate: "", toDate: "", datePresetId: null,
   };
+  // Intentionally does NOT inspect `datePresetId`: a preset can only be
+  // active when it has seeded a non-empty from/to range, so the date
+  // fields already make a preset-active bundle non-blank. Keeping the
+  // check to the five server-backed fields also lets it run safely on
+  // raw server payloads (which never carry `datePresetId`).
   const isBlankHistoryFilters = (f: HistoryFilters): boolean =>
     f.actorUserId === null && f.viewName === "" && f.action === "all"
       && f.fromDate === "" && f.toDate === "";
@@ -6243,7 +6262,13 @@ export default function WebhookSubscriptions() {
         s.action === "updated" || s.action === "deleted" ? s.action : "all";
       const fromDate = readHistoryDateInput(s.fromDate);
       const toDate = readHistoryDateInput(s.toDate);
-      return { actorUserId, viewName, action, fromDate, toDate };
+      // Task #1439 — only treat a remembered preset as active when it
+      // actually has a resolved range to recompute; a preset id with no
+      // dates can't have been a real selection, so drop it.
+      const datePresetId = fromDate !== "" && toDate !== ""
+        ? normalizeHistoryDatePresetId(s.datePresetId)
+        : null;
+      return { actorUserId, viewName, action, fromDate, toDate, datePresetId };
     } catch { return { ...BLANK_HISTORY_FILTERS }; }
   };
   const writeHistoryFilters = (next: HistoryFilters) => {
@@ -6256,6 +6281,22 @@ export default function WebhookSubscriptions() {
     } catch { /* corrupt — start fresh */ }
     obj[String(userIdForMigration)] = next;
     writeLS(HISTORY_FILTERS_LS_KEY, JSON.stringify(obj));
+  };
+  // Task #1439 — re-anchor a remembered preset to "today". When a
+  // bundle carries an active `datePresetId`, recompute its from/to range
+  // against `now` so an admin who picked "Last 7 days" yesterday sees
+  // the last 7 days FROM TODAY on their next visit rather than the
+  // frozen window the preset first resolved to. A stale/unknown id (e.g.
+  // from an older client) is dropped so the literal stored dates stand.
+  const reapplyActivePreset = (
+    f: HistoryFilters,
+    now: Date = new Date(),
+  ): HistoryFilters => {
+    if (f.datePresetId == null) return f;
+    const range = recomputePresetRange(f.datePresetId, now);
+    if (!range) return { ...f, datePresetId: null };
+    if (range.fromDate === f.fromDate && range.toDate === f.toDate) return f;
+    return { ...f, fromDate: range.fromDate, toDate: range.toDate };
   };
   const [historyFilters, setHistoryFiltersState] = useState<HistoryFilters>(
     () => ({ ...BLANK_HISTORY_FILTERS }),
@@ -6335,7 +6376,10 @@ export default function WebhookSubscriptions() {
   useEffect(() => {
     auditFiltersSkipNextPut.current = false;
     setAuditFiltersHydrated(false);
-    setHistoryFiltersState(readHistoryFilters());
+    // Task #1439 — re-anchor a remembered preset to today on first
+    // paint so the seeded range is "last 7 days from today", not the
+    // frozen window the preset resolved to when it was last clicked.
+    setHistoryFiltersState(reapplyActivePreset(readHistoryFilters()));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userIdForMigration]);
   // Hydration: server wins when reachable. If the server has a blank
@@ -6382,7 +6426,8 @@ export default function WebhookSubscriptions() {
       // retry; we still allow local edits, which the change-pusher
       // effect below will attempt to PUT (and silently retry on the
       // next reload if the API is still down).
-      setHistoryFiltersState(ls);
+      // Task #1439 — recompute a remembered preset against today.
+      setHistoryFiltersState(reapplyActivePreset(ls));
       setAuditFiltersHydrated(true);
       return;
     }
@@ -6397,8 +6442,19 @@ export default function WebhookSubscriptions() {
       // and LS=stale-non-blank) is recognised as a real clear
       // instead of being mis-routed back through the LS-migration
       // branch below.
-      setHistoryFiltersState(server);
-      writeHistoryFilters(server);
+      //
+      // Task #1439 — the server row stores only the resolved dates, not
+      // which preset produced them. Re-attach the preset id from this
+      // device's LS slot (the only carrier) and recompute the range
+      // against today, so a remembered preset keeps tracking "now"
+      // rather than restoring the frozen server dates. When LS has no
+      // preset, fall back to deriving one from the server dates so the
+      // quick-pick highlight still lights up for a same-day range.
+      const presetId = ls.datePresetId
+        ?? derivePresetId(server.fromDate, server.toDate, new Date());
+      const resolved = reapplyActivePreset({ ...server, datePresetId: presetId });
+      setHistoryFiltersState(resolved);
+      writeHistoryFilters(resolved);
       markHistoryFiltersMigrated();
       setAuditFiltersHydrated(true);
       return;
@@ -6447,8 +6503,13 @@ export default function WebhookSubscriptions() {
         );
       }
     } else {
-      setHistoryFiltersState(ls);
-      void migrateAuditFiltersFromLs(ls);
+      // Task #1439 — recompute a remembered preset against today, then
+      // promote the freshly-anchored bundle to the server so the
+      // resolved dates the next device sees track "now" too.
+      const resolved = reapplyActivePreset(ls);
+      setHistoryFiltersState(resolved);
+      writeHistoryFilters(resolved);
+      void migrateAuditFiltersFromLs(resolved);
     }
     setAuditFiltersHydrated(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6632,6 +6693,12 @@ export default function WebhookSubscriptions() {
           // overwrite them the same way as the dropdown / action.
           fromDate: incoming.fromDate,
           toDate: incoming.toDate,
+          // Task #1439 — the peer push carries only resolved dates (the
+          // server row doesn't store the preset). Re-derive which preset
+          // (if any) those dates correspond to as of today so this tab's
+          // quick-pick highlight stays in sync with what the peer picked,
+          // and a literal range the peer typed clears the highlight.
+          datePresetId: derivePresetId(incoming.fromDate, incoming.toDate, new Date()),
         };
         writeHistoryFilters(next);
         // Task #534 — raise the "filters cleared from another
@@ -6713,7 +6780,10 @@ export default function WebhookSubscriptions() {
           ? data.deviceLabel.slice(0, 100)
           : null;
         applyIncoming(
-          { actorUserId, viewName, action, fromDate, toDate },
+          // Task #1439 — the wire payload carries only resolved dates;
+          // applyIncoming re-derives the active preset from them, so we
+          // pass null here rather than trusting the channel for it.
+          { actorUserId, viewName, action, fromDate, toDate, datePresetId: null },
           { action: changeAction, deviceLabel },
         );
       });
@@ -23469,7 +23539,10 @@ export default function WebhookSubscriptions() {
                 max={historyFilters.toDate || undefined}
                 onChange={(e) => {
                   const v = e.target.value;
-                  setHistoryFilters((prev) => ({ ...prev, fromDate: v }));
+                  // Task #1439 — a hand-typed date clears the remembered
+                  // preset so the chosen literal range sticks instead of
+                  // being re-anchored to "today" on the next visit.
+                  setHistoryFilters((prev) => ({ ...prev, fromDate: v, datePresetId: null }));
                 }}
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-from"
@@ -23495,7 +23568,9 @@ export default function WebhookSubscriptions() {
                 min={historyFilters.fromDate || undefined}
                 onChange={(e) => {
                   const v = e.target.value;
-                  setHistoryFilters((prev) => ({ ...prev, toDate: v }));
+                  // Task #1439 — see the From input: a manual edit drops
+                  // the remembered preset so the literal range persists.
+                  setHistoryFilters((prev) => ({ ...prev, toDate: v, datePresetId: null }));
                 }}
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-to"
@@ -23539,10 +23614,12 @@ export default function WebhookSubscriptions() {
               <span className="text-xs text-muted-foreground">Quick pick</span>
               <div className="flex flex-wrap items-center gap-1">
                 {HISTORY_DATE_PRESETS.map((preset) => {
-                  const range = preset.compute(new Date());
-                  const isActive =
-                    historyFilters.fromDate === range.fromDate
-                    && historyFilters.toDate === range.toDate;
+                  // Task #1439 — highlight by the remembered preset id
+                  // rather than by date equality, so an admin who later
+                  // hand-edits a date (which clears `datePresetId`) no
+                  // longer sees a stale "active" pill even if the literal
+                  // dates still happen to match the preset's range.
+                  const isActive = historyFilters.datePresetId === preset.id;
                   return (
                     <Button
                       key={preset.id}
@@ -23553,10 +23630,15 @@ export default function WebhookSubscriptions() {
                       aria-pressed={isActive}
                       onClick={() => {
                         const fresh = preset.compute(new Date());
+                        // Task #1439 — remember which preset produced this
+                        // range so the panel can re-anchor it to "today"
+                        // on the next visit instead of restoring frozen
+                        // dates.
                         setHistoryFilters((prev) => ({
                           ...prev,
                           fromDate: fresh.fromDate,
                           toDate: fresh.toDate,
+                          datePresetId: preset.id,
                         }));
                       }}
                       data-testid={`button-shared-view-history-preset-${preset.id}`}
