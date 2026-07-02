@@ -475,6 +475,54 @@ describe("Task #416: shared-view audit history CSV export", () => {
       expect(drIdsFrom(res.text)).toEqual([id2]);
     });
 
+    it("encodes the filtered window in the download filename (Task #1438)", async () => {
+      const res = await request()
+        .get(
+          `/api/public-api/webhooks/saved-views/events.csv?${baseQs}`
+          + `&afterCreatedAt=${encodeURIComponent("2024-01-01T00:00:00.000Z")}`
+          + `&beforeCreatedAt=${encodeURIComponent("2024-03-31T23:59:59.999Z")}`,
+        )
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      // Closed window → compact `YYYYMMDD-YYYYMMDD` suffix so the
+      // file self-documents the range it covers in Downloads.
+      expect(res.headers["content-disposition"]).toMatch(
+        /filename="shared-view-events-\d{4}-\d{2}-\d{2}-window-20240101-20240331\.csv"/,
+      );
+    });
+
+    it("encodes an open-ended lower-bound window in the filename", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&afterCreatedAt=${encodeURIComponent("2024-01-01T00:00:00.000Z")}`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(res.headers["content-disposition"]).toMatch(
+        /filename="shared-view-events-\d{4}-\d{2}-\d{2}-window-from-20240101\.csv"/,
+      );
+    });
+
+    it("encodes an open-ended upper-bound window in the filename", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&beforeCreatedAt=${encodeURIComponent("2024-03-31T23:59:59.999Z")}`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      expect(res.headers["content-disposition"]).toMatch(
+        /filename="shared-view-events-\d{4}-\d{2}-\d{2}-window-to-20240331\.csv"/,
+      );
+    });
+
+    it("keeps the plain (no-window) filename when no date filter is set", async () => {
+      const res = await request()
+        .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}`)
+        .set("Authorization", `Bearer ${adminAToken}`);
+      expect(res.status).toBe(200);
+      // No regression: the existing date-stamp-only shape, no window suffix.
+      expect(res.headers["content-disposition"]).toMatch(
+        /filename="shared-view-events-\d{4}-\d{2}-\d{2}\.csv"/,
+      );
+      expect(res.headers["content-disposition"]).not.toMatch(/-window-/);
+    });
+
     it("malformed ISO bounds degrade to 'no filter' (don't 400 the export)", async () => {
       const res = await request()
         .get(`/api/public-api/webhooks/saved-views/events.csv?${baseQs}&afterCreatedAt=not-a-date&beforeCreatedAt=also-bad`)

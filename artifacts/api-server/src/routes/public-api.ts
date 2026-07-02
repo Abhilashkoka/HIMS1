@@ -1885,9 +1885,25 @@ router.get(
     // with a chronological pile of files rather than ten copies of
     // `shared-view-events.csv` overwriting each other in Downloads.
     const stamp = new Date().toISOString().slice(0, 10);
+    // Task #1438 — when the admin filtered to a date window, encode it
+    // in the filename so the downloaded compliance CSV self-documents
+    // the range it covers (e.g. `…-window-20240101-20240331.csv`).
+    // Each bound is rendered as a compact `YYYYMMDD` (UTC, matching the
+    // ISO parse contract above); an open-ended window collapses to the
+    // single bound that is present. The no-filter case keeps the plain
+    // `shared-view-events-${stamp}.csv` shape — no regression.
+    const compactDay = (d: Date): string => d.toISOString().slice(0, 10).replace(/-/g, "");
+    let windowSuffix = "";
+    if (afterCreatedAt && beforeCreatedAt) {
+      windowSuffix = `-window-${compactDay(afterCreatedAt)}-${compactDay(beforeCreatedAt)}`;
+    } else if (afterCreatedAt) {
+      windowSuffix = `-window-from-${compactDay(afterCreatedAt)}`;
+    } else if (beforeCreatedAt) {
+      windowSuffix = `-window-to-${compactDay(beforeCreatedAt)}`;
+    }
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="shared-view-events-${stamp}.csv"`,
+      `attachment; filename="shared-view-events-${stamp}${windowSuffix}.csv"`,
     );
 
     // Header row — task spec calls out the exact columns. Written
