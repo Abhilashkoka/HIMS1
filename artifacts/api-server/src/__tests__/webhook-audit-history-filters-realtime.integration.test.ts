@@ -327,4 +327,125 @@ describe("Task #486: audit-history filters cross-tab SSE", () => {
       .get("/api/public-api/webhooks/audit-history/filters/stream");
     expect(r.status).toBe(401);
   });
+
+  // ── Task #532: device-label parse + persistence + SSE echo ──
+  //
+  // Task #532 added the "Synced from your <device>" wording to the
+  // receiving tab's toast. The label is derived server-side from the
+  // writing request's User-Agent (parseDeviceLabel), persisted on the
+  // PUT path and forwarded on the realtime echo for both PUT and
+  // DELETE. None of that had coverage; a regression is invisible (the
+  // panel still syncs, only the "from <device>" explanation goes
+  // missing). These tests pin: (a) the UA → label parse + persistence,
+  // (b) the label rides the PUT echo, (c) the label still rides the
+  // DELETE echo even though the row — and therefore the persisted
+  // label — is gone, and (d) an unparseable UA stores/echoes NULL so
+  // the client falls back to a generic "another device" toast.
+  const CHROME_MAC_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+    "Chrome/120.0.0.0 Safari/537.36";
+
+  const readDeviceLabel = async (): Promise<{
+    present: boolean;
+    deviceLabel: string | null;
+  }> => {
+    const r = await db.execute(sql`
+      SELECT device_label
+      FROM webhook_audit_history_filters
+      WHERE org_id = ${ORG_A} AND user_id = ${aliceId}
+      LIMIT 1
+    `);
+    const rows = (r as unknown as {
+      rows: Array<{ device_label: string | null }>;
+    }).rows;
+    if (rows.length === 0) return { present: false, deviceLabel: null };
+    return { present: true, deviceLabel: rows[0]!.device_label ?? null };
+  };
+
+  it("parses the writer's Chrome/Mac UA into a device label, persists it, and echoes it on the PUT frame", async () => {
+    const body = await collectSseFor(aliceLaptopToken, 500, async () => {
+      const r = await supertest(app)
+        .put("/api/public-api/webhooks/audit-history/filters")
+        .set("Authorization", `Bearer ${aliceTabletToken}`)
+        .set("User-Agent", CHROME_MAC_UA)
+        .send({
+          actorUserId: null, viewName: "DeviceLabelPut", action: "updated",
+          clientId: "tablet-ua-1",
+        });
+      expect(r.status).toBe(200);
+    });
+
+    // (b) The label rides the realtime echo so the laptop tab can name
+    // the originating device in its toast.
+    expect(body).toContain("event: audit_history_filters_changed");
+    expect(body).toContain('"deviceLabel":"Chrome on Mac"');
+    expect(body).toContain('"viewName":"DeviceLabelPut"');
+
+    // (a) ...and is persisted on the row so a later reader (or the GET
+    // hydration) sees the same parsed label.
+    const after = await readDeviceLabel();
+    expect(after.present).toBe(true);
+    expect(after.deviceLabel).toBe("Chrome on Mac");
+  });
+
+  it("forwards the device label on the DELETE echo even though the row (and its persisted label) is gone", async () => {
+    // Seed a labelled row so the DELETE has something to remove and we
+    // can prove the echo's label comes from the request, not the row.
+    const put = await supertest(app)
+      .put("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${aliceTabletToken}`)
+      .set("User-Agent", CHROME_MAC_UA)
+      .send({
+        actorUserId: null, viewName: "ToBeCleared", action: "updated",
+        clientId: "tablet-ua-seed",
+      });
+    expect(put.status).toBe(200);
+    expect((await readDeviceLabel()).present).toBe(true);
+
+    const body = await collectSseFor(aliceLaptopToken, 500, async () => {
+      const r = await supertest(app)
+        .delete(
+          "/api/public-api/webhooks/audit-history/filters?clientId=tablet-ua-2",
+        )
+        .set("Authorization", `Bearer ${aliceTabletToken}`)
+        .set("User-Agent", CHROME_MAC_UA);
+      expect(r.status).toBe(200);
+    });
+
+    expect(body).toContain("event: audit_history_filters_changed");
+    expect(body).toContain('"action":"deleted"');
+    // (c) Label still on the echo even though the DELETE wiped the row —
+    // it rides solely on the realtime payload, not the (now-absent) row.
+    expect(body).toContain('"deviceLabel":"Chrome on Mac"');
+
+    // The row is gone — the persisted label is unrecoverable, which is
+    // fine: only the peer toast ever cares about it and it already has
+    // the value off the echo.
+    const after = await readDeviceLabel();
+    expect(after.present).toBe(false);
+  });
+
+  it("persists and echoes a null device label when the writer's UA is unparseable", async () => {
+    const body = await collectSseFor(aliceLaptopToken, 500, async () => {
+      const r = await supertest(app)
+        .put("/api/public-api/webhooks/audit-history/filters")
+        .set("Authorization", `Bearer ${aliceTabletToken}`)
+        .set("User-Agent", "totally-unparseable-agent")
+        .send({
+          actorUserId: null, viewName: "NoLabelPut", action: "updated",
+          clientId: "tablet-ua-3",
+        });
+      expect(r.status).toBe(200);
+    });
+
+    // (d) Unparseable UA → null on the wire so the client toast falls
+    // back to the generic "another device" wording.
+    expect(body).toContain('"viewName":"NoLabelPut"');
+    expect(body).toContain('"deviceLabel":null');
+
+    const after = await readDeviceLabel();
+    expect(after.present).toBe(true);
+    expect(after.deviceLabel).toBeNull();
+  });
 });

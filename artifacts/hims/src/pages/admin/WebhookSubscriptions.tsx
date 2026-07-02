@@ -108,6 +108,49 @@ export function formatSseOfflineFor(elapsedMs: number): string {
   return `offline ${h}h ${m}m`;
 }
 
+// Task #532: the cross-device audit-filter sync toast. The SSE channel
+// pushes a peer tab's filter change to every other tab of the same
+// admin; the receiving tab surfaces this toast so the admin understands
+// why the panel just changed under them. `deviceLabel` is the writer's
+// parseDeviceLabel output (e.g. "Chrome on Mac"); it's null when the
+// writing request had no parseable User-Agent, in which case the copy
+// falls back to a generic "another device" hint instead of naming a
+// specific browser/OS. Pure so the wording can be pinned in a unit test
+// without mounting the page.
+export function buildAuditFiltersSyncToast(meta: {
+  action: "updated" | "deleted";
+  deviceLabel: string | null;
+}): { title: string; description: string } {
+  const deviceSuffix =
+    meta.deviceLabel && meta.deviceLabel.length > 0
+      ? `your ${meta.deviceLabel}`
+      : "another device";
+  return {
+    title:
+      meta.action === "deleted"
+        ? "Audit filters cleared"
+        : "Audit filters updated",
+    description: `Synced from ${deviceSuffix}.`,
+  };
+}
+
+// Task #532: the server round-trips the writer's opaque `clientId` on
+// the SSE echo so the originating tab can drop the echo of its own
+// change — otherwise the push would race the writer's own (possibly
+// already-newer) local state and could re-toast / stomp a local edit.
+// Two open tabs of the same admin share a userId, so the per-tab
+// clientId is the only thing that distinguishes "my own echo" from "a
+// genuine peer change". A missing/empty incoming clientId is never
+// treated as a self-echo (legacy writers don't tag their requests).
+export function isOwnAuditFiltersSyncEcho(
+  incomingClientId: string | null | undefined,
+  localClientId: string | null | undefined,
+): boolean {
+  return Boolean(
+    incomingClientId && incomingClientId === localClientId,
+  );
+}
+
 // localStorage helpers shared by the Active subscriptions table and the
 // Recent deliveries log. Hoisted to module scope so the deliveries-log
 // useState initializers (which run synchronously on first render) can read
@@ -6657,15 +6700,7 @@ export default function WebhookSubscriptions() {
       // parseable. We toast BEFORE applying so the message lines up
       // with what the admin is about to see (and so an exception in
       // the state setter still leaves the explanation on screen).
-      const deviceSuffix = meta.deviceLabel && meta.deviceLabel.length > 0
-        ? `your ${meta.deviceLabel}`
-        : "another device";
-      toast({
-        title: meta.action === "deleted"
-          ? "Audit filters cleared"
-          : "Audit filters updated",
-        description: `Synced from ${deviceSuffix}.`,
-      });
+      toast(buildAuditFiltersSyncToast(meta));
       // Skip our own echo — the server round-trips clientId from the
       // PUT/DELETE we sent, and the writer's own state is already
       // authoritative locally (and may have moved on since the
@@ -6743,8 +6778,9 @@ export default function WebhookSubscriptions() {
           return;
         }
         // Skip our own echo — see applyIncoming for the rationale.
-        if (data.clientId
-          && data.clientId === auditFiltersClientIdRef.current) {
+        if (isOwnAuditFiltersSyncEcho(
+          data.clientId, auditFiltersClientIdRef.current,
+        )) {
           return;
         }
         // Normalize the incoming bundle defensively (the server has
