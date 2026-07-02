@@ -6365,6 +6365,15 @@ export default function WebhookSubscriptions() {
   // apply unconditionally — they're not "in the middle of a stroke"
   // shapes the way a free-text input is.
   const historyViewNameInputRef = useRef<HTMLInputElement | null>(null);
+  // Refs to the From / To date <Input>s (Task #481/#603). These are
+  // `<input type="date">` controls — discrete from the code's point of
+  // view, but in real browsers admins edit them piecemeal (year, then
+  // month, then day). An incoming peer push would stomp a half-entered
+  // date the same way it used to stomp the view-name input, so the SSE
+  // applyIncoming handler guards these slots the same way: if the admin
+  // is focused in a date field, keep their in-progress local value.
+  const historyFromDateInputRef = useRef<HTMLInputElement | null>(null);
+  const historyToDateInputRef = useRef<HTMLInputElement | null>(null);
   // Task #417 — promote the audit-panel filter set from device-local
   // localStorage to per-user server storage so an admin who narrows
   // to "deletes by Priya" on their laptop sees the same filter set
@@ -6715,25 +6724,49 @@ export default function WebhookSubscriptions() {
         // discrete picks — overwriting them mid-interaction is fine,
         // there's no half-typed shape to lose. Free-text typing is
         // the one slot worth guarding.
+        const hasDocument = typeof document !== "undefined";
         const inputEl = historyViewNameInputRef.current;
         const isViewNameFocused =
-          typeof document !== "undefined"
+          hasDocument
             && inputEl != null
             && document.activeElement === inputEl;
+        // The From / To date <input type="date"> controls look
+        // discrete from the code's point of view, but admins edit
+        // them piecemeal (year → month → day) in real browsers, so a
+        // peer push arriving mid-edit would silently stomp a half-
+        // entered date. Guard them exactly like the view-name slot:
+        // if the admin is focused in a date field, keep their local
+        // in-progress value; otherwise adopt the incoming one.
+        const fromEl = historyFromDateInputRef.current;
+        const isFromDateFocused =
+          hasDocument
+            && fromEl != null
+            && document.activeElement === fromEl;
+        const toEl = historyToDateInputRef.current;
+        const isToDateFocused =
+          hasDocument
+            && toEl != null
+            && document.activeElement === toEl;
+        // Resolve the date slots first (respecting the focus-guard)
+        // so both the stored value and the derived preset highlight
+        // agree on the same dates.
+        const nextFromDate = isFromDateFocused ? prev.fromDate : incoming.fromDate;
+        const nextToDate = isToDateFocused ? prev.toDate : incoming.toDate;
         const next: HistoryFilters = {
           actorUserId: incoming.actorUserId,
           action: incoming.action,
           viewName: isViewNameFocused ? prev.viewName : incoming.viewName,
-          // Date inputs commit a complete value on each change, so
-          // overwrite them the same way as the dropdown / action.
-          fromDate: incoming.fromDate,
-          toDate: incoming.toDate,
+          fromDate: nextFromDate,
+          toDate: nextToDate,
           // Task #1439 — the peer push carries only resolved dates (the
           // server row doesn't store the preset). Re-derive which preset
           // (if any) those dates correspond to as of today so this tab's
-          // quick-pick highlight stays in sync with what the peer picked,
-          // and a literal range the peer typed clears the highlight.
-          datePresetId: derivePresetId(incoming.fromDate, incoming.toDate, new Date()),
+          // quick-pick highlight stays in sync with what's actually
+          // shown, and a literal range clears the highlight. We derive
+          // from the *resolved* dates above so a focus-guarded date the
+          // admin is mid-editing keeps its highlight in step with the
+          // value they still see.
+          datePresetId: derivePresetId(nextFromDate, nextToDate, new Date()),
         };
         writeHistoryFilters(next);
         // Task #534 — raise the "filters cleared from another
@@ -23570,6 +23603,7 @@ export default function WebhookSubscriptions() {
               </Label>
               <Input
                 id="shared-view-history-from-filter"
+                ref={historyFromDateInputRef}
                 type="date"
                 value={historyFilters.fromDate}
                 max={historyFilters.toDate || undefined}
@@ -23599,6 +23633,7 @@ export default function WebhookSubscriptions() {
               </Label>
               <Input
                 id="shared-view-history-to-filter"
+                ref={historyToDateInputRef}
                 type="date"
                 value={historyFilters.toDate}
                 min={historyFilters.fromDate || undefined}
