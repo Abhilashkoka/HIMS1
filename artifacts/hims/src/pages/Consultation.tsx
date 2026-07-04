@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import { useState, useEffect } from "react";
 import { useRoute, useLocation } from "wouter";
 import {
@@ -82,10 +83,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { PrescriptionDialog, MedicationTable, printPrescription } from "@/components/prescriptions";
 
-const esc = (str: string | null | undefined): string => {
-  if (!str) return "";
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
-};
 
 const tabTriggerClass = "rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs";
 
@@ -158,7 +155,7 @@ export default function Consultation() {
     if (!printWindow) return;
     const data = billData || { billNumber: "PREVIEW", items: [], subtotal: 0, totalAmount: 0, createdAt: new Date() };
     printWindow.document.write(`
-      <html><head><title>Bill - ${data.billNumber}</title>
+      <html><head><title>Bill - ${escapeHtml(data.billNumber)}</title>
       <style>
         body { font-family: 'Segoe UI', sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; color: #1a1a1a; }
         h1 { font-size: 20px; text-align: center; border-bottom: 2px solid #333; padding-bottom: 10px; }
@@ -174,20 +171,20 @@ export default function Consultation() {
       </style></head><body>
       <h1>MedCore HIMS -- Invoice</h1>
       <div class="info">
-        <div><span>Bill No:</span> <strong>${esc(data.billNumber)}</strong></div>
-        <div><span>Date:</span> ${safeFormat(data.createdAt, "MMM d, yyyy")}</div>
-        <div><span>Patient:</span> ${esc(entry?.patientName)}</div>
-        <div><span>MRN:</span> ${esc(entry?.patientMrn)}</div>
+        <div><span>Bill No:</span> <strong>${escapeHtml(data.billNumber)}</strong></div>
+        <div><span>Date:</span> ${escapeHtml(safeFormat(data.createdAt, "MMM d, yyyy"))}</div>
+        <div><span>Patient:</span> ${escapeHtml(entry?.patientName)}</div>
+        <div><span>MRN:</span> ${escapeHtml(entry?.patientMrn)}</div>
       </div>
       <table>
         <thead><tr><th>#</th><th>Description</th><th>Category</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead>
-        <tbody>${(data.items || []).map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(it.description)}</td><td>${esc(it.category)}</td><td>${it.quantity}</td><td>${it.unitPrice?.toFixed(2)}</td><td>${it.amount?.toFixed(2)}</td></tr>`).join("")}</tbody>
+        <tbody>${(data.items || []).map((it: any, i: number) => `<tr><td>${i + 1}</td><td>${escapeHtml(it.description)}</td><td>${escapeHtml(it.category)}</td><td>${escapeHtml(it.quantity)}</td><td>${escapeHtml(it.unitPrice?.toFixed(2))}</td><td>${escapeHtml(it.amount?.toFixed(2))}</td></tr>`).join("")}</tbody>
       </table>
       <div class="totals">
-        <div>Subtotal: ${data.subtotal?.toFixed(2)}</div>
-        ${data.discount ? `<div>Discount: -${data.discount.toFixed(2)}</div>` : ""}
-        ${data.tax ? `<div>Tax: +${data.tax.toFixed(2)}</div>` : ""}
-        <div class="total-row">Total: ${data.totalAmount?.toFixed(2)}</div>
+        <div>Subtotal: ${escapeHtml(data.subtotal?.toFixed(2))}</div>
+        ${data.discount ? `<div>Discount: -${escapeHtml(data.discount.toFixed(2))}</div>` : ""}
+        ${data.tax ? `<div>Tax: +${escapeHtml(data.tax.toFixed(2))}</div>` : ""}
+        <div class="total-row">Total: ${escapeHtml(data.totalAmount?.toFixed(2))}</div>
       </div>
       <div class="footer">Thank you for choosing MedCore Hospital</div>
       </body></html>

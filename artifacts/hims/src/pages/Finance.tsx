@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/AuthContext";
@@ -79,15 +80,6 @@ function formatDateTimeInZone(iso: string, tz: string) {
   }
 }
 
-function escapeHtml(v: any): string {
-  if (v === null || v === undefined) return "";
-  return String(v)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 function csvEscape(v: any): string {
   if (v === null || v === undefined) return "";

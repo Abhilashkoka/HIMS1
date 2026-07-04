@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -398,7 +399,7 @@ function printLabel(vial: any) {
   const printWin = window.open("", "_blank", "width=400,height=300");
   if (!printWin) return;
   printWin.document.write(`
-    <html><head><title>BUD Label - ${vial.vial_number}</title>
+    <html><head><title>BUD Label - ${escapeHtml(vial.vial_number)}</title>
     <style>
       body { font-family: monospace; font-size: 12px; margin: 10px; }
       .label { border: 2px dashed #000; padding: 10px; }
@@ -410,12 +411,12 @@ function printLabel(vial: any) {
     </style></head><body>
     <div class="label">
       <div class="title">MULTIDOSE VIAL — DO NOT USE AFTER BUD</div>
-      <div class="row"><span><b>Drug:</b> ${vial.drug_name}</span><span><b>Strength:</b> ${vial.strength || "—"}</span></div>
-      <div class="row"><span><b>Vial #:</b> ${vial.vial_number}</span><span><b>Batch:</b> ${vial.batch_number || "—"}</span></div>
-      <div class="center"><b>Opened:</b> ${new Date(vial.opened_at).toLocaleString()}</div>
-      <div class="bud">DISCARD BY: ${new Date(vial.beyond_use_date).toLocaleString()}</div>
-      <div class="center"><b>Opened by:</b> ${vial.opened_by_name}</div>
-      <div class="small">BUD Rule: ${vial.bud_rule_days} days (${vial.bud_rule_source}) | Size: ${parseFloat(vial.vial_size_ml).toFixed(1)} mL${vial.storage_location ? ` | Location: ${vial.storage_location}` : ""}</div>
+      <div class="row"><span><b>Drug:</b> ${escapeHtml(vial.drug_name)}</span><span><b>Strength:</b> ${escapeHtml(vial.strength || "—")}</span></div>
+      <div class="row"><span><b>Vial #:</b> ${escapeHtml(vial.vial_number)}</span><span><b>Batch:</b> ${escapeHtml(vial.batch_number || "—")}</span></div>
+      <div class="center"><b>Opened:</b> ${escapeHtml(new Date(vial.opened_at).toLocaleString())}</div>
+      <div class="bud">DISCARD BY: ${escapeHtml(new Date(vial.beyond_use_date).toLocaleString())}</div>
+      <div class="center"><b>Opened by:</b> ${escapeHtml(vial.opened_by_name)}</div>
+      <div class="small">BUD Rule: ${escapeHtml(vial.bud_rule_days)} days (${escapeHtml(vial.bud_rule_source)}) | Size: ${parseFloat(vial.vial_size_ml).toFixed(1)} mL${vial.storage_location ? ` | Location: ${escapeHtml(vial.storage_location)}` : ""}</div>
     </div>
     <script>window.onload = function() { window.print(); }</script>
     </body></html>

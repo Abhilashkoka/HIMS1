@@ -5,6 +5,8 @@ import { branchFilterRaw, resolveRequestBranchScope, isBranchAllowed, branchScop
 import { assertBranchAllowed } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+
 const router = Router();
 
 function getUser(req: Request) {
@@ -861,7 +863,7 @@ router.post("/referral/incoming", requireAuth, requireRbac("referral",null,null,
     riskFactors.urgency = b.urgency;
 
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { clinical_text: b.clinical_summary || "" }, customPrompt: "Rate urgency of this referral: routine | urgent | emergency. Reply with ONE word only.", maxTokens: 10, temperature: 0.1 })
       });
@@ -900,7 +902,7 @@ router.post("/referral/outgoing", requireAuth, requireRbac("referral",null,null,
 
     let aiDraft = "";
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { reason: b.referral_reason, diagnosis: b.clinical_summary, urgency: b.urgency, to_doctor: b.referred_to_doctor_name, to_hospital: b.referred_to_hospital_name, to_department: b.referred_to_department }, customPrompt: "Generate a professional medical referral letter for an Indian hospital. Use formal clinical language. Include sections: reason for referral, relevant history, specific request. Format as a proper letter.", maxTokens: 512, temperature: 0.3 })
       });
@@ -1049,7 +1051,7 @@ router.post("/referral/ai/extract-letter", requireAuth, requireRbac("referral",n
     );
 
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           module: "referral", task: "custom",
@@ -1083,7 +1085,7 @@ router.post("/referral/ai/detect-urgency", requireAuth, requireRbac("referral",n
     if (URGENT_KW.some((k: string) => text.includes(k))) return res.json({ urgency: 'urgent', method: 'keyword', confidence: 90 });
 
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ module: "referral", task: "custom", clinicalContext: { clinical_text }, customPrompt: "Rate urgency of this referral: routine | urgent | emergency. Reply with ONE word only.", maxTokens: 10, temperature: 0.1 })
       });
@@ -1107,7 +1109,7 @@ router.post("/referral/ai/match-specialist", requireAuth, requireRbac("referral"
     `);
 
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           module: "referral", task: "custom",
@@ -1178,7 +1180,7 @@ router.post("/referral/ai/generate-letter", requireAuth, requireRbac("referral",
   try {
     const b = req.body;
     try {
-      const aiResp = await fetch("http://localhost:8000/api/ai/query", {
+      const aiResp = await fetch(`${AI_SERVICE_URL}/api/ai/query`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           module: "referral", task: "custom",

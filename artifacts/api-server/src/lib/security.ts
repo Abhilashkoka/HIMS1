@@ -3,14 +3,19 @@ import crypto from "crypto";
 const FALLBACK_SECRET = "fallback-dev-secret";
 const MIN_SECRET_LEN = 32;
 
-export function assertSessionSecret(): void {
+export function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
-  const env = process.env.NODE_ENV ?? "development";
   if (!secret || secret === FALLBACK_SECRET) {
-    const msg = `[SECURITY] SESSION_SECRET is not set or uses the fallback value. Refusing to start in ${env}.`;
+    const msg = `[SECURITY] SESSION_SECRET is not set or uses the fallback value. Refusing to start.`;
     console.error(msg);
     throw new Error(msg);
   }
+  return secret;
+}
+
+export function assertSessionSecret(): void {
+  const secret = getSessionSecret();
+  const env = process.env.NODE_ENV ?? "development";
   if (secret.length < MIN_SECRET_LEN) {
     const msg = `[SECURITY] SESSION_SECRET must be at least ${MIN_SECRET_LEN} characters (got ${secret.length}).`;
     if (env === "production") {
@@ -86,7 +91,7 @@ export function isLocked(lockedUntil: Date | string | null | undefined): boolean
 /* ------------------------------------------------------------------ */
 
 function mfaKey(): Buffer {
-  const secret = process.env.SESSION_SECRET || FALLBACK_SECRET;
+  const secret = getSessionSecret();
   return crypto.createHash("sha256").update(`mfa:${secret}`).digest();
 }
 

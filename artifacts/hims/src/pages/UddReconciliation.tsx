@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -782,7 +783,7 @@ function DischargeReconciliation({ id, onBack }: { id: number; onBack: () => voi
     const printWindow = window.open("", "_blank");
     if (!printWindow) return;
     const actionLabel = (a: string) => labels[a] || a;
-    printWindow.document.write(`<!DOCTYPE html><html><head><title>${labels.title}</title>
+    printWindow.document.write(`<!DOCTYPE html><html><head><title>${escapeHtml(labels.title)}</title>
       <style>
         @page { size: A5 landscape; margin: 10mm; }
         body { font-family: Arial, sans-serif; font-size: 11px; line-height: 1.4; color: #333; }
@@ -803,42 +804,42 @@ function DischargeReconciliation({ id, onBack }: { id: number; onBack: () => voi
         .schedule-icon { font-size: 14px; }
       </style></head><body>
       <div class="header">
-        <h1>${labels.title}</h1>
+        <h1>${escapeHtml(labels.title)}</h1>
       </div>
       <div class="patient-info">
-        <div><b>${labels.patient}:</b> ${card.patient?.name || ""}</div>
-        <div><b>${labels.mrn}:</b> ${card.patient?.mrn || ""}</div>
-        <div><b>${labels.doctor}:</b> Dr. ${card.attendingDoctor || ""}</div>
-        <div><b>${labels.discharged}:</b> ${card.dischargeDate ? new Date(card.dischargeDate).toLocaleDateString() : new Date().toLocaleDateString()}</div>
+        <div><b>${escapeHtml(labels.patient)}:</b> ${escapeHtml(card.patient?.name) || ""}</div>
+        <div><b>${escapeHtml(labels.mrn)}:</b> ${escapeHtml(card.patient?.mrn) || ""}</div>
+        <div><b>${escapeHtml(labels.doctor)}:</b> Dr. ${escapeHtml(card.attendingDoctor) || ""}</div>
+        <div><b>${escapeHtml(labels.discharged)}:</b> ${card.dischargeDate ? escapeHtml(new Date(card.dischargeDate).toLocaleDateString()) : escapeHtml(new Date().toLocaleDateString())}</div>
       </div>
       <table>
         <thead><tr>
-          <th style="text-align:left">${labels.medication}</th>
-          <th>${labels.dose}</th>
-          <th><span class="schedule-icon">🌅</span><br/>${labels.morning}</th>
-          <th><span class="schedule-icon">☀️</span><br/>${labels.afternoon}</th>
-          <th><span class="schedule-icon">🌆</span><br/>${labels.evening}</th>
-          <th><span class="schedule-icon">🌙</span><br/>${labels.night}</th>
-          <th>${labels.instructions || "Instructions"}</th>
+          <th style="text-align:left">${escapeHtml(labels.medication)}</th>
+          <th>${escapeHtml(labels.dose)}</th>
+          <th><span class="schedule-icon">🌅</span><br/>${escapeHtml(labels.morning)}</th>
+          <th><span class="schedule-icon">☀️</span><br/>${escapeHtml(labels.afternoon)}</th>
+          <th><span class="schedule-icon">🌆</span><br/>${escapeHtml(labels.evening)}</th>
+          <th><span class="schedule-icon">🌙</span><br/>${escapeHtml(labels.night)}</th>
+          <th>${escapeHtml(labels.instructions || "Instructions")}</th>
         </tr></thead>
         <tbody>
           ${schedule.map((s: any) => `<tr>
-            <td class="med-name">${s.drugName} <span class="action-badge ${s.action}">${actionLabel(s.action)}</span></td>
-            <td>${s.dose || ""}</td>
-            <td class="dose-cell">${s.morning || "—"}</td>
-            <td class="dose-cell">${s.afternoon || "—"}</td>
-            <td class="dose-cell">${s.evening || "—"}</td>
-            <td class="dose-cell">${s.night || "—"}</td>
-            <td style="text-align:left;font-size:9px">${s.instructions || ""}</td>
+            <td class="med-name">${escapeHtml(s.drugName)} <span class="action-badge ${escapeHtml(s.action)}">${escapeHtml(actionLabel(s.action))}</span></td>
+            <td>${escapeHtml(s.dose) || ""}</td>
+            <td class="dose-cell">${escapeHtml(s.morning) || "—"}</td>
+            <td class="dose-cell">${escapeHtml(s.afternoon) || "—"}</td>
+            <td class="dose-cell">${escapeHtml(s.evening) || "—"}</td>
+            <td class="dose-cell">${escapeHtml(s.night) || "—"}</td>
+            <td style="text-align:left;font-size:9px">${escapeHtml(s.instructions) || ""}</td>
           </tr>`).join("")}
         </tbody>
       </table>
       ${meds.filter((m: any) => m.action === "stop").length > 0 ? `
-        <div style="margin-top:8px"><b style="color:#991b1b">${labels.stop}:</b>
-        ${meds.filter((m: any) => m.action === "stop").map((m: any) => m.drugName).join(", ")}</div>
+        <div style="margin-top:8px"><b style="color:#991b1b">${escapeHtml(labels.stop)}:</b>
+        ${meds.filter((m: any) => m.action === "stop").map((m: any) => escapeHtml(m.drugName)).join(", ")}</div>
       ` : ""}
       <div class="footer">
-        Generated on ${new Date().toLocaleString()} | ${labels.title}
+        Generated on ${escapeHtml(new Date().toLocaleString())} | ${escapeHtml(labels.title)}
       </div>
       </body></html>`);
     printWindow.document.close();

@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useSearch } from "wouter";
 import { formatBillPurpose } from "@workspace/shared";
@@ -3055,11 +3056,6 @@ function BillList({
     if (!bill) return;
     const printWindow = window.open("", "_blank");
     if (!printWindow) return;
-    const escHtml = (v: unknown) =>
-      String(v ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
     let items: any[] = [];
     try {
       items = Array.isArray(bill.items)
@@ -3079,14 +3075,14 @@ function BillList({
       ? `
         <div class="cancel-box">
           <div class="cancel-title">CANCELLED</div>
-          <div><span>Category:</span> <strong>${escHtml(categoryLabel || "Uncategorised")}</strong></div>
-          <div><span>Reason:</span> ${escHtml(bill.cancellation_reason || "--")}</div>
-          ${cancelledByName ? `<div><span>Cancelled by:</span> ${escHtml(cancelledByName)}</div>` : ""}
-          ${cancelledAt ? `<div><span>Cancelled at:</span> ${escHtml(cancelledAt)}</div>` : ""}
+          <div><span>Category:</span> <strong>${escapeHtml(categoryLabel || "Uncategorised")}</strong></div>
+          <div><span>Reason:</span> ${escapeHtml(bill.cancellation_reason || "--")}</div>
+          ${cancelledByName ? `<div><span>Cancelled by:</span> ${escapeHtml(cancelledByName)}</div>` : ""}
+          ${cancelledAt ? `<div><span>Cancelled at:</span> ${escapeHtml(cancelledAt)}</div>` : ""}
         </div>`
       : "";
     printWindow.document.write(`
-      <html><head><title>Bill - ${escHtml(bill.bill_number)}</title>
+      <html><head><title>Bill - ${escapeHtml(bill.bill_number)}</title>
       <style>
         body { font-family: 'Segoe UI', sans-serif; padding: 40px; max-width: 800px; margin: 0 auto; color: #1a1a1a; }
         h1 { font-size: 20px; text-align: center; border-bottom: 2px solid #333; padding-bottom: 10px; }
@@ -3104,12 +3100,12 @@ function BillList({
       </style></head><body>
       <h1>MedCore HIMS — Bill Receipt</h1>
       <div class="info">
-        <div><span>Bill No:</span> <strong>${escHtml(bill.bill_number)}</strong></div>
-        <div><span>Date:</span> ${escHtml(bill.bill_date ? new Date(bill.bill_date).toLocaleDateString("en-IN") : "")}</div>
-        <div><span>Patient:</span> ${escHtml(bill.patient_name)}</div>
-        <div><span>MRN:</span> ${escHtml(bill.patient_mrn)}</div>
-        <div><span>Purpose:</span> ${escHtml(formatBillPurpose(bill.bill_type))}</div>
-        <div><span>Status:</span> ${escHtml(bill.payment_status)}</div>
+        <div><span>Bill No:</span> <strong>${escapeHtml(bill.bill_number)}</strong></div>
+        <div><span>Date:</span> ${escapeHtml(bill.bill_date ? new Date(bill.bill_date).toLocaleDateString("en-IN") : "")}</div>
+        <div><span>Patient:</span> ${escapeHtml(bill.patient_name)}</div>
+        <div><span>MRN:</span> ${escapeHtml(bill.patient_mrn)}</div>
+        <div><span>Purpose:</span> ${escapeHtml(formatBillPurpose(bill.bill_type))}</div>
+        <div><span>Status:</span> ${escapeHtml(bill.payment_status)}</div>
       </div>
       ${cancelledBlock}
       <table>
@@ -3117,11 +3113,11 @@ function BillList({
         <tbody>${items
           .map(
             (it: any, i: number) =>
-              `<tr><td>${i + 1}</td><td>${escHtml(it.serviceName ?? it.service_name ?? "Service")}</td><td>${escHtml(it.quantity ?? 1)}</td><td>${escHtml(formatCurrency(it.netAmount ?? it.net_amount ?? 0))}</td></tr>`,
+              `<tr><td>${i + 1}</td><td>${escapeHtml(it.serviceName ?? it.service_name ?? "Service")}</td><td>${escapeHtml(it.quantity ?? 1)}</td><td>${escapeHtml(formatCurrency(it.netAmount ?? it.net_amount ?? 0))}</td></tr>`,
           )
           .join("")}</tbody>
       </table>
-      <div class="totals">Net Amount: ${escHtml(formatCurrency(bill.net_amount ?? 0))}</div>
+      <div class="totals">Net Amount: ${escapeHtml(formatCurrency(bill.net_amount ?? 0))}</div>
       <div class="footer">Thank you for choosing MedCore Hospital</div>
       </body></html>
     `);

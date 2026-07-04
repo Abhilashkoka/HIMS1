@@ -29,9 +29,13 @@ app.use(
 );
 
 // ---- CORS allow-list ----
-// In dev, allow all (Replit/Vite proxies). In prod, use CORS_ORIGINS env
-// (comma-separated) to lock down to known frontends.
+// In dev, allow all (Replit/Vite proxies). In prod, CORS_ORIGINS is
+// required. Fail-closed: missing env blocks non-whitelisted origins.
 const corsOriginsEnv = process.env.CORS_ORIGINS;
+const isProd = process.env.NODE_ENV === "production";
+if (isProd && !corsOriginsEnv) {
+  throw new Error("[SECURITY] CORS_ORIGINS must be set in production.");
+}
 const corsOptions: CorsOptions = corsOriginsEnv
   ? {
       origin: (origin, cb) => {

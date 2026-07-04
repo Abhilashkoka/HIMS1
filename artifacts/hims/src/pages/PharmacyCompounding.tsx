@@ -1,4 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
+import { escapeHtml } from "@/lib/sanitizePrint";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -968,38 +969,38 @@ function LabelPreviewDialog({ label, onClose }: { label: any; onClose: () => voi
     </style></head><body><div class="border">`);
     if (label.patient) {
       w.document.write(`<div style="border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:8px">
-        <strong>Patient:</strong> ${label.patient.name || 'N/A'}<br/>
-        <strong>MRN:</strong> ${label.patient.mrn || 'N/A'}
-        ${label.patient.ward ? ` | <strong>Ward:</strong> ${label.patient.ward}` : ''}
-        ${label.patient.bed ? ` | <strong>Bed:</strong> ${label.patient.bed}` : ''}
+        <strong>Patient:</strong> ${escapeHtml(label.patient.name) || 'N/A'}<br/>
+        <strong>MRN:</strong> ${escapeHtml(label.patient.mrn) || 'N/A'}
+        ${label.patient.ward ? ` | <strong>Ward:</strong> ${escapeHtml(label.patient.ward)}` : ''}
+        ${label.patient.bed ? ` | <strong>Bed:</strong> ${escapeHtml(label.patient.bed)}` : ''}
       </div>`);
     }
-    w.document.write(`<h2>${label.formulation_name}</h2>`);
-    if (label.base_solution) w.document.write(`<div class="center small">Base: ${label.base_solution}</div>`);
+    w.document.write(`<h2>${escapeHtml(label.formulation_name)}</h2>`);
+    if (label.base_solution) w.document.write(`<div class="center small">Base: ${escapeHtml(label.base_solution)}</div>`);
     label.warnings?.forEach((warn: string) => {
       const cls = warn.includes('CYTOTOXIC') ? 'warn' : 'iv-warn';
-      w.document.write(`<div class="${cls}">${warn}</div>`);
+      w.document.write(`<div class="${cls}">${escapeHtml(warn)}</div>`);
     });
     if (label.ingredients?.length) {
       w.document.write('<table><tr><th style="text-align:left">Ingredient</th><th style="text-align:right">Qty</th><th>Unit</th></tr>');
       label.ingredients.forEach((i: any) => {
-        w.document.write(`<tr><td>${i.name}</td><td style="text-align:right" class="mono">${i.qty}</td><td>${i.unit}</td></tr>`);
+        w.document.write(`<tr><td>${escapeHtml(i.name)}</td><td style="text-align:right" class="mono">${escapeHtml(i.qty)}</td><td>${escapeHtml(i.unit)}</td></tr>`);
       });
       w.document.write('</table>');
     }
     w.document.write(`<table>`);
-    w.document.write(`<tr><td><strong>Volume:</strong></td><td>${label.volume_ml || '-'} mL</td></tr>`);
-    if (label.rate_ml_per_hr) w.document.write(`<tr><td><strong>Rate:</strong></td><td>${label.rate_ml_per_hr} mL/hr</td></tr>`);
-    if (label.infusion_duration_hr) w.document.write(`<tr><td><strong>Infusion Duration:</strong></td><td>${label.infusion_duration_hr} hours</td></tr>`);
-    w.document.write(`<tr><td><strong>Storage:</strong></td><td>${label.storage_label || label.storage_condition}</td></tr>`);
-    w.document.write(`<tr><td><strong>Prepared:</strong></td><td>${label.prepared_at ? new Date(label.prepared_at).toLocaleString() : '-'}</td></tr>`);
-    w.document.write(`<tr><td><strong>BUD:</strong></td><td style="font-weight:bold;color:red">${label.beyond_use_date || '-'} ${label.beyond_use_time || ''}</td></tr>`);
-    w.document.write(`<tr><td><strong>Batch:</strong></td><td class="mono">${label.batch_number}</td></tr>`);
-    w.document.write(`<tr><td><strong>Order:</strong></td><td class="mono">${label.order_number}</td></tr>`);
-    w.document.write(`<tr><td><strong>Prepared By:</strong></td><td>${label.prepared_by || '-'}</td></tr>`);
-    w.document.write(`<tr><td><strong>Checked By:</strong></td><td>${label.checked_by || '-'}</td></tr>`);
+    w.document.write(`<tr><td><strong>Volume:</strong></td><td>${escapeHtml(label.volume_ml) || '-'} mL</td></tr>`);
+    if (label.rate_ml_per_hr) w.document.write(`<tr><td><strong>Rate:</strong></td><td>${escapeHtml(label.rate_ml_per_hr)} mL/hr</td></tr>`);
+    if (label.infusion_duration_hr) w.document.write(`<tr><td><strong>Infusion Duration:</strong></td><td>${escapeHtml(label.infusion_duration_hr)} hours</td></tr>`);
+    w.document.write(`<tr><td><strong>Storage:</strong></td><td>${escapeHtml(label.storage_label) || escapeHtml(label.storage_condition)}</td></tr>`);
+    w.document.write(`<tr><td><strong>Prepared:</strong></td><td>${label.prepared_at ? escapeHtml(new Date(label.prepared_at).toLocaleString()) : '-'}</td></tr>`);
+    w.document.write(`<tr><td><strong>BUD:</strong></td><td style="font-weight:bold;color:red">${escapeHtml(label.beyond_use_date) || '-'} ${escapeHtml(label.beyond_use_time) || ''}</td></tr>`);
+    w.document.write(`<tr><td><strong>Batch:</strong></td><td class="mono">${escapeHtml(label.batch_number)}</td></tr>`);
+    w.document.write(`<tr><td><strong>Order:</strong></td><td class="mono">${escapeHtml(label.order_number)}</td></tr>`);
+    w.document.write(`<tr><td><strong>Prepared By:</strong></td><td>${escapeHtml(label.prepared_by) || '-'}</td></tr>`);
+    w.document.write(`<tr><td><strong>Checked By:</strong></td><td>${escapeHtml(label.checked_by) || '-'}</td></tr>`);
     w.document.write('</table>');
-    if (label.special_instructions) w.document.write(`<div style="margin-top:8px;font-size:10px;border-top:1px solid #ccc;padding-top:4px"><strong>Instructions:</strong> ${label.special_instructions}</div>`);
+    if (label.special_instructions) w.document.write(`<div style="margin-top:8px;font-size:10px;border-top:1px solid #ccc;padding-top:4px"><strong>Instructions:</strong> ${escapeHtml(label.special_instructions)}</div>`);
     w.document.write('</div></body></html>');
     w.document.close();
     setTimeout(() => w.print(), 300);
