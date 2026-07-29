@@ -11,6 +11,13 @@
  */
 import { authFetch } from "@/lib/authFetch";
 
+export interface CrmContractSummary {
+  id: number;
+  endDate: string | null;
+  renewalStatus: string | null;
+  contractValue: string | null;
+}
+
 const API = (import.meta.env.VITE_API_URL as string | undefined) || "/api";
 const BASE = `${API}/crm`;
 
@@ -498,6 +505,7 @@ export interface CrmAccountHealth {
    */
   renewalAlertMuted?: boolean;
   renewalAlertCanMute?: boolean;
+  secondaryContracts?: CrmContractSummary[];
   /** Upsell hints from the AI service. */
   upsellOpportunity?: boolean | null;
   upsellModules?: string[] | null;

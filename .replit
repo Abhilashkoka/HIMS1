@@ -192,7 +192,6 @@ channel = "stable-25_05"
 [userenv.shared]
 AI_SERVICE_URL = "http://localhost:8000"
 AI_SERVICE_PORT = "8000"
-PROD_DATABASE_URL = "postgresql://neondb_owner:npg_Wlg9PJ5euLrk@ep-square-butterfly-aom1c5of.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
 
 [[ports]]
 localPort = 8080

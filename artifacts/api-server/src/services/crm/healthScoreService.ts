@@ -30,6 +30,13 @@ import { getAccount } from "./accountService";
 import { getRenewalAlertState } from "./renewalAlertService";
 import type { CrmActor } from "./types";
 
+export interface AccountContractSummary {
+  id: number;
+  endDate: string | null;
+  renewalStatus: string | null;
+  contractValue: string | null;
+}
+
 export interface RecomputeResult {
   accountId: number;
   hmisOrgId: number | null;
@@ -328,6 +335,7 @@ export interface AccountHealthSnapshot {
    */
   renewalAlertMuted: boolean;
   renewalAlertCanMute: boolean;
+  secondaryContracts: AccountContractSummary[];
   /**
    * The most recent *manual* recompute for this account, if any. Surfaced
    * so the Account 360 health card can render "Refreshed 2 min ago by
@@ -408,8 +416,10 @@ export async function getAccountHealthSnapshot(
   // renew, which is exactly the bug this orders around.
   const contractRows = await db
     .select({
+      id: crmContractsTable.id,
       endDate: crmContractsTable.endDate,
       renewalStatus: crmContractsTable.renewalStatus,
+      contractValue: crmContractsTable.contractValue,
     })
     .from(crmContractsTable)
     .where(
@@ -423,9 +433,15 @@ export async function getAccountHealthSnapshot(
       sql`${crmContractsTable.endDate} asc nulls last`,
       sql`${crmContractsTable.contractValue} desc nulls last`,
     )
-    .limit(1);
+    ;
 
   const contract = contractRows[0] ?? null;
+  const secondaryContracts = contractRows.slice(1).map((c) => ({
+    id: c.id,
+    endDate: c.endDate ?? null,
+    renewalStatus: c.renewalStatus ?? null,
+    contractValue: c.contractValue ?? null,
+  }));
 
   // Find the most recent *manual* recompute so the card can show
   // "Refreshed 2 min ago by Priya" even when the nightly scheduler has
@@ -502,6 +518,7 @@ export async function getAccountHealthSnapshot(
     renewalStatus: contract?.renewalStatus ?? null,
     renewalAlertMuted: renewalAlertState.muted,
     renewalAlertCanMute,
+    secondaryContracts,
     lastManualRefreshAt,
     lastManualRefreshByUserId,
     lastManualRefreshByName,

@@ -12,6 +12,7 @@ vi.mock("@/lib/crm/hooks", () => ({
   useAccountHealth: () => accountHealthMock(),
   useAccountHealthHistory: () => historyMock(),
   useRecomputeAccountHealth: (opts: unknown) => recomputeMock(opts),
+  useSetRenewalAlertMute: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 // Always grant the read + write permission so the slot renders and the

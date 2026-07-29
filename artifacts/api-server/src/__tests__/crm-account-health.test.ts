@@ -92,6 +92,12 @@ const hoisted = vi.hoisted(() => {
     createdAt: { _: "createdAt" },
     endDate: { _: "endDate" },
     renewalStatus: { _: "renewalStatus" },
+    contractValue: { _: "contractValue" },
+  };
+  const renewalAlertsTable = {
+    _: { name: "crm_account_renewal_alerts" },
+    accountId: { _: "accountId" },
+    orgId: { _: "orgId" },
   };
   const notificationsTable = { _: { name: "crm_notifications" } };
   const usersTable = {
@@ -120,6 +126,7 @@ const hoisted = vi.hoisted(() => {
     contractsTable,
     notificationsTable,
     usersTable,
+    renewalAlertsTable,
     state,
   };
 });
@@ -134,6 +141,7 @@ vi.mock("@workspace/db", () => {
     contractsTable,
     notificationsTable,
     usersTable,
+    renewalAlertsTable,
     state,
   } = hoisted;
   const db = {
@@ -148,26 +156,34 @@ vi.mock("@workspace/db", () => {
       };
       builder.where = () => builder;
       builder.orderBy = () => builder;
-      builder.limit = (_n: number) => {
+      // Resolve the rows for whichever table this builder selected from.
+      // Centralised so it can be reached both by `.limit()` (accounts /
+      // health / users still terminate that way) and by awaiting the
+      // builder directly (the contracts select no longer calls `.limit()`
+      // now that it pulls *all* active contracts for the "+N more" list).
+      const resolveRows = (): Record<string, unknown>[] => {
         if (activeTable === accountsTable) {
-          return Promise.resolve(state.accounts.map((r) => ({ ...r })));
+          return state.accounts.map((r) => ({ ...r }));
         }
         if (activeTable === healthScoresTable) {
           // Drizzle evaluates the WHERE expression *after* `.from()`, so
           // the eq() mock has populated `pendingTriggerFilter` by the
-          // time `.limit()` runs. A 'manual' filter on this select ⇒
-          // dispatch to the manual bucket; otherwise the general
-          // latest-snapshot bucket. Reset the captured filter so the
-          // next select on this builder starts fresh.
+          // time we resolve. A 'manual' filter on this select ⇒ dispatch
+          // to the manual bucket; otherwise the general latest-snapshot
+          // bucket. Reset the captured filter so the next select on this
+          // builder starts fresh.
           const filter = state.pendingTriggerFilter;
           state.pendingTriggerFilter = null;
           state.healthSelectsByTriggerFilter.push(filter);
           const rows =
             filter === "manual" ? state.manualHealthScores : state.healthScores;
-          return Promise.resolve(rows.map((r) => ({ ...r })));
+          return rows.map((r) => ({ ...r }));
         }
         if (activeTable === usersTable) {
-          return Promise.resolve(state.users.map((r) => ({ ...r })));
+          return state.users.map((r) => ({ ...r }));
+        }
+        if (activeTable === renewalAlertsTable) {
+          return [];
         }
         if (activeTable === contractsTable) {
           // Mirror the production ORDER BY:
@@ -176,7 +192,7 @@ vi.mock("@workspace/db", () => {
           // apply. Without this the mock would return contracts in
           // insertion order and the test couldn't distinguish a correct
           // tiebreak from a lucky array layout.
-          const sorted = state.contracts.map((r) => ({ ...r })).sort((a, b) => {
+          return state.contracts.map((r) => ({ ...r })).sort((a, b) => {
             const ae = a.endDate as string | null | undefined;
             const be = b.endDate as string | null | undefined;
             if (ae == null && be != null) return 1;
@@ -193,10 +209,17 @@ vi.mock("@workspace/db", () => {
             if (av == null || bv == null) return 0;
             return bv - av;
           });
-          return Promise.resolve(sorted);
         }
-        return Promise.resolve([]);
+        return [];
       };
+      builder.limit = (_n: number) => Promise.resolve(resolveRows());
+      // Make the builder awaitable for queries that don't call `.limit()`
+      // (the contracts select). Resolving lazily here keeps the WHERE/
+      // ORDER BY chain intact before the rows are produced.
+      builder.then = (
+        onFulfilled: (rows: Record<string, unknown>[]) => unknown,
+        onRejected?: (err: unknown) => unknown,
+      ) => Promise.resolve(resolveRows()).then(onFulfilled, onRejected);
       return builder;
     },
     insert: (_t: unknown) => ({
@@ -214,6 +237,7 @@ vi.mock("@workspace/db", () => {
     crmAccountHealthScoresTable: healthScoresTable,
     crmContractsTable: contractsTable,
     crmNotificationsTable: notificationsTable,
+    crmAccountRenewalAlertsTable: renewalAlertsTable,
     authUsersTable: usersTable,
   };
 });
@@ -451,6 +475,9 @@ describe("getAccountHealthSnapshot — renewal join", () => {
     expect(state.contractSelectCalls).toBe(1);
     expect(result!.renewalDate).toBe("2026-05-25");
     expect(result!.renewalStatus).toBe("due_soon");
+    // Single active contract → the headline is the only one, so there are
+    // no secondary contracts to surface in the "+N more" list.
+    expect(result!.secondaryContracts).toEqual([]);
   });
 
   // Multi-contract case (Task #573): when an account has more than one
@@ -502,6 +529,26 @@ describe("getAccountHealthSnapshot — renewal join", () => {
     expect(result).not.toBeNull();
     expect(result!.renewalDate).toBe("2026-06-15");
     expect(result!.renewalStatus).toBe("due_soon");
+    // The other two active contracts ride along as `secondaryContracts`,
+    // preserving the same ranking the headline is picked by (earliest
+    // upcoming endDate, ties broken by highest contractValue). So after the
+    // headline (#5102, 2026-06-15 / 50000) comes its same-date but
+    // lower-value sibling (#5103, 2026-06-15 / 10000), then the far-future
+    // add-on (#5101, 2027-01-10).
+    expect(result!.secondaryContracts).toEqual([
+      {
+        id: 5103,
+        endDate: "2026-06-15",
+        renewalStatus: "active",
+        contractValue: "10000.00",
+      },
+      {
+        id: 5101,
+        endDate: "2027-01-10",
+        renewalStatus: "active",
+        contractValue: "12000.00",
+      },
+    ]);
   });
 
   // No-contract case: when the account is in scope and has a snapshot but
@@ -521,5 +568,7 @@ describe("getAccountHealthSnapshot — renewal join", () => {
     expect(state.contractSelectCalls).toBe(1);
     expect(result!.renewalDate).toBeNull();
     expect(result!.renewalStatus).toBeNull();
+    // No active contracts at all → empty secondary list, never undefined.
+    expect(result!.secondaryContracts).toEqual([]);
   });
 });

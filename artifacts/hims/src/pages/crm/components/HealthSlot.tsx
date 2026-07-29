@@ -66,8 +66,9 @@ import {
 import type {
   CrmAccountHealth,
   CrmAccountHealthHistoryEntry,
+  CrmContractSummary,
 } from "@/lib/crm/api";
-import { formatDate, formatRelativeDays } from "./shared";
+import { formatDate, formatRelativeDays, formatMoney } from "./shared";
 import { formatDistanceToNowStrict } from "date-fns";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -397,83 +398,18 @@ export function HealthSlot({ accountId }: { accountId: number }) {
           </div>
         )}
 
-        {(h.renewalDate || h.renewalStatus) && (
-          <div
-            className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs"
-            data-testid="health-slot-renewal"
-          >
-            <CalendarClock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="text-muted-foreground">Renewal</span>
-            {h.renewalDate && (() => {
-              const relative = formatRelativeDays(h.renewalDate);
-              const isOverdue = relative?.startsWith("overdue") ?? false;
-              return (
-                <span className="font-medium" data-testid="health-slot-renewal-date">
-                  {formatDate(h.renewalDate)}
-                  {relative && (
-                    <>
-                      {" · "}
-                      <span
-                        className={
-                          isOverdue
-                            ? "text-destructive"
-                            : "text-muted-foreground"
-                        }
-                        data-testid="health-slot-renewal-countdown"
-                      >
-                        {relative}
-                      </span>
-                    </>
-                  )}
-                </span>
-              );
-            })()}
-            {h.renewalStatus && (
-              <Badge
-                variant="outline"
-                className={`text-[10px] uppercase tracking-wide ${
-                  h.renewalAlertCanMute ? "" : "ml-auto"
-                }`}
-                data-testid="health-slot-renewal-status"
-              >
-                {h.renewalStatus}
-              </Badge>
-            )}
-            {h.renewalAlertCanMute && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="ml-auto h-6 gap-1 px-1.5 text-[11px] font-medium text-muted-foreground"
-                onClick={() =>
-                  renewalMute.mutate({
-                    id: accountId,
-                    muted: !h.renewalAlertMuted,
-                  })
-                }
-                disabled={renewalMute.isPending}
-                data-testid="health-slot-renewal-mute-toggle"
-                data-muted={h.renewalAlertMuted ? "true" : "false"}
-                aria-label={
-                  h.renewalAlertMuted
-                    ? "Unmute renewal alerts for this account"
-                    : "Mute renewal alerts for this account"
-                }
-                title={
-                  h.renewalAlertMuted
-                    ? "Renewal alerts are muted — click to get notified again when this account's renewal slips."
-                    : "Mute renewal alerts so you're not notified when this account's renewal slips."
-                }
-              >
-                {h.renewalAlertMuted ? (
-                  <BellOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Bell className="h-3.5 w-3.5" />
-                )}
-                {h.renewalAlertMuted ? "Muted" : "Mute"}
-              </Button>
-            )}
-          </div>
+        {(h.renewalDate || h.renewalStatus || (h.secondaryContracts?.length ?? 0) > 0) && (
+          <RenewalBlock
+            renewalDate={h.renewalDate ?? null}
+            renewalStatus={h.renewalStatus ?? null}
+            renewalAlertMuted={h.renewalAlertMuted ?? false}
+            renewalAlertCanMute={h.renewalAlertCanMute ?? false}
+            onToggleMute={() =>
+              renewalMute.mutate({ id: accountId, muted: !h.renewalAlertMuted })
+            }
+            mutePending={renewalMute.isPending}
+            secondaryContracts={h.secondaryContracts ?? []}
+          />
         )}
 
         {h.upsellOpportunity && h.upsellModules && h.upsellModules.length > 0 && (
@@ -500,6 +436,64 @@ export function HealthSlot({ accountId }: { accountId: number }) {
         <RecentRecomputesPanel accountId={accountId} />
       </CardContent>
     </Card>
+  );
+}
+
+function RenewalBlock({
+  renewalDate,
+  renewalStatus,
+  renewalAlertMuted,
+  renewalAlertCanMute,
+  onToggleMute,
+  mutePending,
+  secondaryContracts,
+}: {
+  renewalDate: string | null;
+  renewalStatus: string | null;
+  renewalAlertMuted: boolean;
+  renewalAlertCanMute: boolean;
+  onToggleMute: () => void;
+  mutePending: boolean;
+  secondaryContracts: CrmContractSummary[];
+}) {
+  const [open, setOpen] = useState(false);
+  const moreCount = secondaryContracts.length;
+  return (
+    <div className="space-y-1.5 rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs" data-testid="health-slot-renewal">
+      <div className="flex items-center gap-2">
+        <CalendarClock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="text-muted-foreground">Renewal</span>
+        {renewalDate ? (
+          <span className="font-medium" data-testid="health-slot-renewal-date">
+            {formatDate(renewalDate)}
+            {formatRelativeDays(renewalDate) && <>{" · "}<span data-testid="health-slot-renewal-countdown">{formatRelativeDays(renewalDate)}</span></>}
+          </span>
+        ) : <span className="font-medium">—</span>}
+        {renewalStatus && <Badge variant="outline" className={`text-[10px] uppercase tracking-wide ${renewalAlertCanMute ? "" : "ml-auto"}`} data-testid="health-slot-renewal-status">{renewalStatus}</Badge>}
+        {renewalAlertCanMute && <Button type="button" variant="ghost" size="sm" className="ml-auto h-6 gap-1 px-1.5 text-[11px] font-medium text-muted-foreground" onClick={onToggleMute} disabled={mutePending} data-testid="health-slot-renewal-mute-toggle">{renewalAlertMuted ? "Muted" : "Mute"}</Button>}
+      </div>
+      {moreCount > 0 && (
+        <Collapsible open={open} onOpenChange={setOpen}>
+          <CollapsibleTrigger asChild>
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" data-testid="health-slot-renewal-more-toggle">
+              <ChevronDown className={`mr-1 h-3 w-3 transition-transform ${open ? "rotate-180" : ""}`} />
+              +{moreCount} more active contract{moreCount === 1 ? "" : "s"}
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul className="mt-1 space-y-1 border-t pt-1" data-testid="health-slot-renewal-more-list">
+              {secondaryContracts.map((contract) => (
+                <li key={contract.id} className="flex items-center gap-2" data-testid={`health-slot-renewal-more-row-${contract.id}`}>
+                  <span className="flex-1">{contract.endDate ? formatDate(contract.endDate) : "No end date"}</span>
+                  <Badge variant="outline" className="text-[10px] uppercase" data-testid="health-slot-renewal-more-status">{contract.renewalStatus ?? "—"}</Badge>
+                  <span className="tabular-nums">{formatMoney(contract.contractValue)}</span>
+                </li>
+              ))}
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </div>
   );
 }
 
