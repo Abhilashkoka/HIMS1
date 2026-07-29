@@ -41,6 +41,7 @@ import {
   findContractsDueForRenewal,
   markContractRenewalDue,
 } from "./contractService";
+import { runRenewalAlertScan } from "./renewalAlertService";
 import {
   recordBulkRecomputeAudit,
   recordHealthRecomputeRunsCleanupAudit,
@@ -77,6 +78,13 @@ const HEALTH_CLEANUP_HOUR_UTC = Number(
 const HEALTH_DROP_DIGEST_HOUR_UTC = Number(
   process.env.CRM_HEALTH_DROP_DIGEST_HOUR_UTC ?? "7",
 );
+// Daily renewal-slip scan (Task #1441). Notifies account owners when an
+// account they own crosses into due_soon / overdue. Runs daily so an
+// overdue renewal is surfaced within a day rather than waiting for the
+// weekly churn scan. Configurable via CRM_RENEWAL_ALERT_HOUR_UTC.
+const RENEWAL_ALERT_HOUR_UTC = Number(
+  process.env.CRM_RENEWAL_ALERT_HOUR_UTC ?? "6",
+);
 
 let schedulerStarted = false;
 let lastHealthPeriod: string | null = null;
@@ -85,6 +93,7 @@ let lastFollowupPeriod: string | null = null;
 let lastHealthAlertPeriod: string | null = null;
 let lastHealthCleanupPeriod: string | null = null;
 let lastHealthDropDigestPeriod: string | null = null;
+let lastRenewalAlertPeriod: string | null = null;
 
 function dayId(d: Date): string {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -295,6 +304,23 @@ async function runWeeklyHealthDropDigest(): Promise<void> {
   }
 }
 
+async function runRenewalAlerts(): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.log("[CRM Scheduler] Daily renewal-slip scan: starting");
+  try {
+    const r = await runRenewalAlertScan();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Daily renewal-slip scan: done (scanned=${r.scannedAccounts} notified=${r.notified} dueSoon=${r.dueSoon} overdue=${r.overdue} muted=${r.mutedSuppressed} dedup=${r.dedupSuppressed} reset=${r.reset})`,
+    );
+  } catch (err) {
+    // Never crash the scheduler tick — log and let tomorrow's tick retry.
+    // The scan is idempotent (dedup tracker), so a replay is safe.
+    // eslint-disable-next-line no-console
+    console.error("[CRM Scheduler] Renewal-slip scan error:", err);
+  }
+}
+
 async function runFollowupReminders(): Promise<void> {
   // eslint-disable-next-line no-console
   console.log("[CRM Scheduler] Daily follow-up reminders: starting");
@@ -355,6 +381,17 @@ async function tick(): Promise<void> {
     });
   }
 
+  // Daily renewal-slip scan (Task #1441). Owner-targeted; deep-links to the
+  // Account 360 customer-health card. Runs daily so an account tipping into
+  // overdue is surfaced promptly instead of waiting for the weekly churn scan.
+  if (hour === RENEWAL_ALERT_HOUR_UTC && lastRenewalAlertPeriod !== today) {
+    lastRenewalAlertPeriod = today;
+    await runRenewalAlerts().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error("[CRM Scheduler] Renewal-slip job error:", err);
+    });
+  }
+
   // Daily independent check for nightly health-recompute health. The
   // post-run hook in `runHealthRecompute` already covers the
   // high-failure-rate case immediately; this tick exists so that a
@@ -408,7 +445,7 @@ export function startCrmSchedulers(): void {
 
   // eslint-disable-next-line no-console
   console.log(
-    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, health-cleanup=${HEALTH_CLEANUP_HOUR_UTC}:00Z daily, health-drop-digest=Mon ${HEALTH_DROP_DIGEST_HOUR_UTC}:00Z, tick=${TICK_INTERVAL_MS}ms)`,
+    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, renewal-alert=${RENEWAL_ALERT_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, health-cleanup=${HEALTH_CLEANUP_HOUR_UTC}:00Z daily, health-drop-digest=Mon ${HEALTH_DROP_DIGEST_HOUR_UTC}:00Z, tick=${TICK_INTERVAL_MS}ms)`,
   );
 }
 
@@ -417,6 +454,7 @@ export const __testing = {
   runHealthRecompute,
   runChurnScan,
   runFollowupReminders,
+  runRenewalAlerts,
   runHealthRecomputeAlertSweep,
   runHealthRecomputeRunsCleanup,
   runWeeklyHealthDropDigest,

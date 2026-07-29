@@ -274,6 +274,13 @@
       "when": 1782345630000,
       "tag": "0036_webhook_purger_digest_overdue_tunables",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1782345631000,
+      "tag": "0037_crm_account_renewal_alerts",
+      "breakpoints": true
     }
   ]
 }

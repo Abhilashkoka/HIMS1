@@ -65,6 +65,45 @@ export const crmContractsTable = pgTable(
   }),
 );
 
+/**
+ * Owner-targeted renewal-slip alert tracking + per-account mute
+ * (Task #1441). One row per account.
+ *
+ * Dedup: `lastNotifiedStage` records the most severe renewal stage the
+ * account owner has already been notified about, so the daily scan fires
+ * once when the account crosses into `due_soon` and again when it escalates
+ * to `overdue` — never repeatedly on every tick. When the underlying
+ * contract is renewed/extended (stage falls back to null), the scan resets
+ * `lastNotifiedStage` so a future slip re-alerts.
+ *
+ * Mute: `mutedStage` lets the owner silence the notification once they've
+ * acted. It is severity-gated — muting at `overdue` (the UI default)
+ * suppresses everything; muting at `due_soon` still lets the more urgent
+ * `overdue` escalation through.
+ */
+export const crmAccountRenewalAlertsTable = pgTable(
+  "crm_account_renewal_alerts",
+  {
+    accountId: integer("account_id")
+      .primaryKey()
+      .references(() => crmAccountsTable.id),
+    orgId: integer("org_id")
+      .notNull()
+      .references(() => authOrganizationsTable.id),
+    lastNotifiedStage: varchar("last_notified_stage", { length: 20 }),
+    lastNotifiedAt: timestamp("last_notified_at", { withTimezone: true }),
+    mutedStage: varchar("muted_stage", { length: 20 }),
+    mutedByUserId: integer("muted_by_user_id").references(
+      () => authUsersTable.id,
+    ),
+    mutedAt: timestamp("muted_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("idx_crm_account_renewal_alerts_org").on(t.orgId),
+  }),
+);
+
 export const crmAccountHealthScoresTable = pgTable(
   "crm_account_health_scores",
   {

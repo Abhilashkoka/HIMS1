@@ -84,6 +84,10 @@ import {
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
+import {
+  muteAccountRenewalAlert,
+  unmuteAccountRenewalAlert,
+} from "../services/crm/renewalAlertService";
 import * as activityService from "../services/crm/activityService";
 import * as taskService from "../services/crm/taskService";
 import * as contractService from "../services/crm/contractService";
@@ -556,6 +560,88 @@ router.post(
       res.status(500).json({ error: "Health score recompute failed" });
     }
   },
+);
+
+/**
+ * POST /api/crm/accounts/:id/renewal-alert/mute
+ * POST /api/crm/accounts/:id/renewal-alert/unmute
+ *
+ * Per-account mute for the owner-targeted renewal-slip notification
+ * (Task #1441). Once a rep has acted on a slipping renewal they can silence
+ * the alert for that account so the daily scan stops nagging them. Muting
+ * records the highest severity ("overdue") so it suppresses both the
+ * due_soon and overdue alerts.
+ *
+ * Authorization mirrors the recompute route: restricted to the account
+ * owner (`assigned_to`) or an org-wide admin. The org filter on the account
+ * fetch is the tenancy guard — an admin from another org gets a 404.
+ */
+async function muteRenewalAlertHandler(
+  req: Request,
+  res: Response,
+  action: "mute" | "unmute",
+): Promise<void> {
+  const orgId = requireUserOrgId(req, res);
+  if (orgId === null) return;
+
+  const accountId = Number(req.params.id);
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    res.status(400).json({ error: "Invalid account id" });
+    return;
+  }
+
+  const [account] = await db
+    .select({ id: crmAccountsTable.id, assignedTo: crmAccountsTable.assignedTo })
+    .from(crmAccountsTable)
+    .where(
+      and(
+        eq(crmAccountsTable.id, accountId),
+        eq(crmAccountsTable.orgId, orgId),
+        isNull(crmAccountsTable.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (!account) {
+    res.status(404).json({ error: "Account not found" });
+    return;
+  }
+
+  const role = req.user?.role;
+  const userId = req.user?.userId;
+  const isOrgAdmin = role === "org_admin" || role === "super_admin";
+  const isOwner = !!userId && account.assignedTo === userId;
+  if (!isOrgAdmin && !isOwner) {
+    res.status(403).json({
+      error:
+        "Only the account owner or an org admin can change renewal alert mute state",
+    });
+    return;
+  }
+
+  try {
+    if (action === "mute") {
+      await muteAccountRenewalAlert(orgId, accountId, userId!);
+    } else {
+      await unmuteAccountRenewalAlert(orgId, accountId);
+    }
+    res.json({ ok: true, accountId, muted: action === "mute" });
+  } catch (err) {
+    logger.error(
+      { err, accountId, orgId, action },
+      "[CRM] renewal alert mute toggle failed",
+    );
+    res.status(500).json({ error: "Failed to update renewal alert mute state" });
+  }
+}
+
+router.post(
+  "/crm/accounts/:id/renewal-alert/mute",
+  (req: Request, res: Response) => muteRenewalAlertHandler(req, res, "mute"),
+);
+router.post(
+  "/crm/accounts/:id/renewal-alert/unmute",
+  (req: Request, res: Response) => muteRenewalAlertHandler(req, res, "unmute"),
 );
 
 /**

@@ -27,6 +27,7 @@ import {
 import { computeAccountHealth } from "./crmAiService";
 import { createNotification } from "./crmUtils";
 import { getAccount } from "./accountService";
+import { getRenewalAlertState } from "./renewalAlertService";
 import type { CrmActor } from "./types";
 
 export interface RecomputeResult {
@@ -318,6 +319,16 @@ export interface AccountHealthSnapshot {
   renewalDate: string | null;
   renewalStatus: string | null;
   /**
+   * Owner-targeted renewal-slip alert state (Task #1441). `renewalAlertMuted`
+   * is true when the owner has silenced the due_soon/overdue notification for
+   * this account. `renewalAlertCanMute` is true when the caller is allowed to
+   * toggle that mute (account owner or org admin) — the Account 360 card uses
+   * it to show/hide the mute toggle so a non-owner never sees a button that
+   * would 403.
+   */
+  renewalAlertMuted: boolean;
+  renewalAlertCanMute: boolean;
+  /**
    * The most recent *manual* recompute for this account, if any. Surfaced
    * so the Account 360 health card can render "Refreshed 2 min ago by
    * Priya" — letting two reps sharing an account see whether a fresh
@@ -349,6 +360,15 @@ export async function getAccountHealthSnapshot(
   // as a 200 + null body — the UI hides the card silently.
   const account = await getAccount(actor, accountId);
   if (!account) return null;
+
+  // Renewal-slip alert mute state (Task #1441). Only the account owner or an
+  // org admin may toggle the mute — surface `renewalAlertCanMute` so the card
+  // shows the toggle to exactly those callers (a non-owner would 403).
+  const renewalAlertState = await getRenewalAlertState(actor.orgId, accountId);
+  const isRenewalOrgAdmin =
+    actor.role === "org_admin" || actor.role === "super_admin";
+  const renewalAlertCanMute =
+    isRenewalOrgAdmin || account.assignedTo === actor.userId;
 
   const rows = await db
     .select()
@@ -480,6 +500,8 @@ export async function getAccountHealthSnapshot(
         : (row.computedAt as string | null) ?? null,
     renewalDate: contract?.endDate ?? null,
     renewalStatus: contract?.renewalStatus ?? null,
+    renewalAlertMuted: renewalAlertState.muted,
+    renewalAlertCanMute,
     lastManualRefreshAt,
     lastManualRefreshByUserId,
     lastManualRefreshByName,

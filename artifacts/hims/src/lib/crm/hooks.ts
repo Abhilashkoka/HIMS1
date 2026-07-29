@@ -301,6 +301,40 @@ export function useRecomputeAccountHealth(
 }
 
 /**
+ * Mute / unmute the owner-targeted renewal-slip alert for one account
+ * (Task #1441). On success we invalidate the account-health snapshot so the
+ * Account 360 card immediately reflects the new mute state (the card reads
+ * `renewalAlertMuted` from that snapshot). Server restricts the toggle to the
+ * account owner / org admin and returns 403 otherwise, surfaced as ApiError.
+ */
+export type MuteRenewalAlertResult = Awaited<
+  ReturnType<typeof accountsApi.muteRenewalAlert>
+>;
+
+export function useSetRenewalAlertMute(
+  opts?: UseMutationOptions<
+    MuteRenewalAlertResult,
+    ApiError,
+    { id: number; muted: boolean }
+  >,
+) {
+  const qc = useQueryClient();
+  return useMutation<
+    MuteRenewalAlertResult,
+    ApiError,
+    { id: number; muted: boolean }
+  >({
+    mutationFn: ({ id, muted }) =>
+      muted ? accountsApi.muteRenewalAlert(id) : accountsApi.unmuteRenewalAlert(id),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: k.accountHealth(vars.id) });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
+  });
+}
+
+/**
  * Chronological "Recent recomputes" audit log for one account (newest
  * first). Drives the collapsible history panel under the Account 360
  * health card so customer-success leads can spot click-storms, AI

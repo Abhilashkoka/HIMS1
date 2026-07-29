@@ -489,6 +489,15 @@ export interface CrmAccountHealth {
   /** Renewal info surfaced from the contract module when available. */
   renewalDate?: string | null;
   renewalStatus?: string | null;
+  /**
+   * Owner-targeted renewal-slip alert state (Task #1441). `renewalAlertMuted`
+   * reflects whether the owner has silenced the due_soon/overdue notification
+   * for this account; `renewalAlertCanMute` is true only when the current
+   * caller (account owner or org admin) may toggle it — the health card shows
+   * the mute toggle exactly when this is true.
+   */
+  renewalAlertMuted?: boolean;
+  renewalAlertCanMute?: boolean;
   /** Upsell hints from the AI service. */
   upsellOpportunity?: boolean | null;
   upsellModules?: string[] | null;
@@ -664,6 +673,20 @@ export const accountsApi = {
       { limit },
     ),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
+  /**
+   * Mute / unmute the owner-targeted renewal-slip alert for one account
+   * (Task #1441). Server restricts these to the account owner or an org
+   * admin. Muting records the highest severity so both the due_soon and
+   * overdue alerts are suppressed until the owner unmutes.
+   */
+  muteRenewalAlert: (id: number) =>
+    post<{ ok: true; accountId: number; muted: boolean }>(
+      `/accounts/${id}/renewal-alert/mute`,
+    ),
+  unmuteRenewalAlert: (id: number) =>
+    post<{ ok: true; accountId: number; muted: boolean }>(
+      `/accounts/${id}/renewal-alert/unmute`,
+    ),
 };
 
 /**

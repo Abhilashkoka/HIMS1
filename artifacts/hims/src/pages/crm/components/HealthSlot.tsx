@@ -47,6 +47,8 @@ import {
   History,
   User as UserIcon,
   Clock,
+  Bell,
+  BellOff,
 } from "lucide-react";
 import {
   Collapsible,
@@ -59,6 +61,7 @@ import {
   useAccountHealth,
   useAccountHealthHistory,
   useRecomputeAccountHealth,
+  useSetRenewalAlertMute,
 } from "@/lib/crm/hooks";
 import type {
   CrmAccountHealth,
@@ -185,6 +188,31 @@ export function HealthSlot({ accountId }: { accountId: number }) {
         variant: "destructive",
         title: "Couldn't refresh health score",
         description,
+      });
+    },
+  });
+
+  // Per-account mute toggle for the owner-targeted renewal-slip alert
+  // (Task #1441). Lives at the slot level so the pill's toggle reflects the
+  // pending state. The server restricts the toggle to the account owner /
+  // org admin; we only render it when `renewalAlertCanMute` is true, so a
+  // read-only viewer never sees a button that would 403.
+  const renewalMute = useSetRenewalAlertMute({
+    onSuccess: (data) => {
+      toast({
+        title: data.muted
+          ? "Renewal alerts muted"
+          : "Renewal alerts unmuted",
+        description: data.muted
+          ? "You won't be notified again about this account's renewal slipping."
+          : "You'll be notified again when this account's renewal slips.",
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't update renewal alerts",
+        description: err.body?.error ?? err.message,
       });
     },
   });
@@ -403,11 +431,47 @@ export function HealthSlot({ accountId }: { accountId: number }) {
             {h.renewalStatus && (
               <Badge
                 variant="outline"
-                className="ml-auto text-[10px] uppercase tracking-wide"
+                className={`text-[10px] uppercase tracking-wide ${
+                  h.renewalAlertCanMute ? "" : "ml-auto"
+                }`}
                 data-testid="health-slot-renewal-status"
               >
                 {h.renewalStatus}
               </Badge>
+            )}
+            {h.renewalAlertCanMute && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="ml-auto h-6 gap-1 px-1.5 text-[11px] font-medium text-muted-foreground"
+                onClick={() =>
+                  renewalMute.mutate({
+                    id: accountId,
+                    muted: !h.renewalAlertMuted,
+                  })
+                }
+                disabled={renewalMute.isPending}
+                data-testid="health-slot-renewal-mute-toggle"
+                data-muted={h.renewalAlertMuted ? "true" : "false"}
+                aria-label={
+                  h.renewalAlertMuted
+                    ? "Unmute renewal alerts for this account"
+                    : "Mute renewal alerts for this account"
+                }
+                title={
+                  h.renewalAlertMuted
+                    ? "Renewal alerts are muted — click to get notified again when this account's renewal slips."
+                    : "Mute renewal alerts so you're not notified when this account's renewal slips."
+                }
+              >
+                {h.renewalAlertMuted ? (
+                  <BellOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5" />
+                )}
+                {h.renewalAlertMuted ? "Muted" : "Mute"}
+              </Button>
             )}
           </div>
         )}
