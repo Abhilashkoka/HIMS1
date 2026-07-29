@@ -11027,15 +11027,21 @@ export default function WebhookSubscriptions() {
       title: `Reverted ${fieldLabel}`,
       description:
         "Just this one field is back to its prior value — your Default view has been re-saved.",
+      // Task #1444 — lift the single-field revert Undo onto the shared
+      // <UndoCountdownAction> so it gets the same self-ticking "Undo
+      // (Ns)" countdown, disabled "Expired" state, and pause-on-hover/
+      // focus recovery window every other Undo toast on this page
+      // already has. The undo behaviour itself is unchanged: it reads
+      // the watermark off the ref (not the closure) so the apply
+      // mutation's onSuccess watermark advance can't 409 the rollback,
+      // and clears the tracked patch so the dialog's "Undo last patch"
+      // affordance disappears in lockstep.
       action: (
-        <ToastAction
+        <UndoCountdownAction
+          seconds={UNDO_COUNTDOWN_SECONDS}
+          dismissMs={UNDO_TOAST_DISMISS_MS}
           altText={`Undo reverting ${fieldLabel}`}
-          // Read the watermark off the ref, not the closure: the
-          // apply mutation's onSuccess advances `defaultViewMeta` a
-          // few hundred ms after the toast renders, so the closure-
-          // captured value would 409 against itself when the admin
-          // clicks Undo.
-          onClick={() => {
+          onUndo={() => {
             t.dismiss();
             setDefaultView(rollbackView);
             applyDefaultView(rollbackView);
@@ -11053,10 +11059,9 @@ export default function WebhookSubscriptions() {
             // try to roll back a roll-back, which is confusing.
             setLastPriorPatch(null);
           }}
-          data-testid={`button-undo-default-view-history-diff-segment-apply-${field}`}
-        >
-          Undo
-        </ToastAction>
+          onDismiss={() => t.dismiss()}
+          testId={`button-undo-default-view-history-diff-segment-apply-${field}`}
+        />
       ),
     });
   }
