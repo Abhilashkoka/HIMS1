@@ -54,3 +54,6 @@ artifacts/api-server/reports/
 # VC recording chunk staging (Task #959)
 artifacts/api-server/vc-recordings/
 vc-recordings/
+
+# Sensitive audit exports
+attached_assets/FINAL_AUDIT_MEMO_1783143699497.md
