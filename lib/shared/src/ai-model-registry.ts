@@ -64,10 +64,10 @@ export const AI_PROVIDERS: ReadonlyArray<AiProviderEntry> = [
   {
     id: "openai",
     label: "OpenAI",
-    description: "GPT-4o family via Replit AI Integrations. Multimodal.",
+    description: "GPT-5 family via Replit AI Integrations. Multimodal.",
     credentialEnvVar: "AI_INTEGRATIONS_OPENAI_BASE_URL",
     models: [
-      { id: "gpt-4o", label: "GPT-4o", multimodal: true },
+      { id: "gpt-5", label: "GPT-5", multimodal: true },
       { id: "gpt-4o-mini", label: "GPT-4o mini", multimodal: true },
     ],
   },
@@ -135,7 +135,7 @@ export interface AiTaskEntry {
 }
 
 /**
- * Registry of routable AI tasks. Defaults all point at OpenAI gpt-4o, which is
+ * Registry of routable AI tasks. Defaults all point at OpenAI gpt-5, which is
  * already provisioned and multimodal, so every task has a safe out-of-the-box
  * model even before an admin configures anything.
  */
@@ -148,7 +148,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "clinical",
     multimodal: true,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "diagnosis_assist",
@@ -157,7 +157,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "clinical",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "drug_interaction",
@@ -166,7 +166,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "clinical",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "soap_generation",
@@ -175,7 +175,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "documentation",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "discharge_summary",
@@ -184,7 +184,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "documentation",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "clinical_summary",
@@ -193,7 +193,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "documentation",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "general_query",
@@ -202,7 +202,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "clinical",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
   {
     key: "grievance_classification",
@@ -211,7 +211,7 @@ export const AI_TASKS: ReadonlyArray<AiTaskEntry> = [
     category: "operations",
     multimodal: false,
     defaultProvider: "openai",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-5",
   },
 ];
 

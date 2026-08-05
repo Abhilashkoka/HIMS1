@@ -378,7 +378,7 @@ describe("Task #541: GET /public-api/system/health", () => {
             service: "ai-service",
             version: "2.1.0",
             status: "healthy",
-            models: { chat: "gpt-4o", embedding: "text-embedding-3-small", embeddingDim: 1536 },
+            models: { chat: "gpt-5", embedding: "text-embedding-3-small", embeddingDim: 1536 },
             features: { llm: true, embeddings: true, rag: false },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
@@ -393,7 +393,7 @@ describe("Task #541: GET /public-api/system/health", () => {
       expect(out.aiService.info).toBeDefined();
       expect(out.aiService.info?.service).toBe("ai-service");
       expect(out.aiService.info?.version).toBe("2.1.0");
-      expect(out.aiService.info?.models?.chat).toBe("gpt-4o");
+      expect(out.aiService.info?.models?.chat).toBe("gpt-5");
       expect(out.aiService.info?.models?.embedding).toBe("text-embedding-3-small");
       expect(out.aiService.info?.models?.embeddingDim).toBe(1536);
       expect(out.aiService.info?.features).toMatchObject({ llm: true, embeddings: true, rag: false });
@@ -604,7 +604,7 @@ describe("Task #541: GET /public-api/system/health", () => {
       // /info responds but without a version field — we shouldn't
       // claim a mismatch we can't actually prove.
       return new Response(
-        JSON.stringify({ service: "ai-service", models: { chat: "gpt-4o" } }),
+        JSON.stringify({ service: "ai-service", models: { chat: "gpt-5" } }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     });

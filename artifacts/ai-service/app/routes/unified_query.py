@@ -40,7 +40,7 @@ class AIRequest(BaseModel):
     max_tokens: int = 512
     temperature: float = 0.3
     # Routing resolved by the Node api-server's resolveModelForTask(). When
-    # absent we fall back to the service defaults (openai/gpt-4o).
+    # absent we fall back to the service defaults (openai/gpt-5).
     provider: Optional[str] = None
     model: Optional[str] = None
     base_url: Optional[str] = None  # only used by the operator's local provider
@@ -53,7 +53,7 @@ class AIResponse(BaseModel):
     module: str
     result: Dict[str, Any]
     latency_ms: int
-    model: str = "gpt-4o"
+    model: str = "gpt-5"
     processed_locally: bool = True
     external_calls_made: int = 0
     interaction_log_id: Optional[int] = None
@@ -61,7 +61,7 @@ class AIResponse(BaseModel):
 
 def _routing_kwargs(request: "AIRequest") -> dict:
     """Build the provider/model kwargs forwarded to the LLM layer, dropping
-    Nones so the llm helpers apply their own defaults (openai/gpt-4o)."""
+    Nones so the llm helpers apply their own defaults (openai/gpt-5)."""
     kw: dict = {}
     if request.provider:
         kw["provider"] = request.provider
@@ -409,7 +409,7 @@ async def ai_query(request: AIRequest, background_tasks: BackgroundTasks):
         module=request.module,
         result=result,
         latency_ms=latency_ms,
-        model=request.model or "gpt-4o",
+        model=request.model or "gpt-5",
         processed_locally=(used_provider == "local"),
         external_calls_made=0 if used_provider == "local" else 1,
         interaction_log_id=log_id
@@ -512,7 +512,7 @@ Return JSON:
         module=request.module,
         result=result,
         latency_ms=latency_ms,
-        model=request.model or "gpt-4o",
+        model=request.model or "gpt-5",
         processed_locally=(used_provider == "local"),
         external_calls_made=0 if used_provider == "local" else 1,
         interaction_log_id=log_id,
@@ -552,7 +552,7 @@ async def ai_feedback(log_id: int, accepted: bool, rating: int = None, edit_summ
 async def ai_health():
     return {
         "status": "healthy",
-        "model": "gpt-4o",
+        "model": "gpt-5",
         "offline_mode": False,
         "available_tasks": [
             "diagnosis_assist", "soap_note", "consent_generate",

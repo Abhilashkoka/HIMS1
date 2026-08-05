@@ -20,5 +20,5 @@ OPENROUTER_API_KEY = os.environ.get("AI_INTEGRATIONS_OPENROUTER_API_KEY", "")
 AI_SERVICE_PORT = int(os.environ.get("AI_SERVICE_PORT", "8090"))
 
 # Default model used when the caller (Node resolver) does not specify one.
-DEFAULT_MODEL = "gpt-4o"
+DEFAULT_MODEL = "gpt-5"
 DEFAULT_PROVIDER = "openai"
