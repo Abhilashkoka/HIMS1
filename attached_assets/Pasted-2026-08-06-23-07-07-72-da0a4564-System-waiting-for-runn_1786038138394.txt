@@ -1,0 +1,119 @@
+2026-08-06 23:07:07.72
+da0a4564
+System
+waiting for runnable artifact ports ports=[8080]
+
+
+2026-08-06 23:07:07.72
+da0a4564
+System
+starting artifact processes count=1
+
+2026-08-06 23:07:07.72
+da0a4564
+System
+starting artifact process artifact=artifacts/api-server args=[bash -lc DATABASE_URL="$PROD_DATABASE_URL" exec node --enable-source-maps artifacts/api-server/dist/index.mjs] port=8080
+
+2026-08-06 23:07:07.75
+da0a4564
+System
+artifact process started artifact=artifacts/api-server pid=19
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Telemetry] OpenTelemetry SDK started (service=hims-api, exporter=noop)
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Cache] Using in-memory cache adapter (set REDIS_URL to enable Redis)
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Queue] Using in-process memory queue (set REDIS_URL to enable BullMQ)
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Backup] Scheduler armed: nightly database backup at 02:00 UTC (override with BACKUP_SCHEDULE_HOUR_UTC, disable with BACKUP_SCHEDULE_DISABLED=true)
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Jobs] Handlers registered: email:send, pdf:lab-report, abdm:deliver-hi (backend=memory)
+
+2026-08-06 23:07:10.99
+da0a4564
+User
+[Webhooks] periodic flusher armed (every 15000ms)
+
+2026-08-06 23:07:11.00
+da0a4564
+User
+[DoctorSeed] Starting medical doctors seed...
+
+2026-08-06 23:07:11.00
+da0a4564
+System
+artifact processes running, waiting for signal or process exit
+
+2026-08-06 23:07:11.00
+da0a4564
+System
+artifact port detected port=8080 detected=1 expected=1
+
+2026-08-06 23:07:11.00
+da0a4564
+System
+all artifact ports detected
+
+2026-08-06 23:07:19.67
+da0a4564
+System
+artifact mode enabled static=1 runnable=1
+
+2026-08-06 23:07:19.67
+da0a4564
+System
+starting artifact processes for monorepo deployment
+
+2026-08-06 23:07:19.67
+da0a4564
+System
+metasidecar: loaded enterprise status from environment is_enterprise=false
+
+2026-08-06 23:07:19.67
+da0a4564
+System
+starting up user application
+
+2026-08-06 23:07:19.68
+da0a4564
+System
+registered static handler for artifact path=/ publicDir=artifacts/hims/dist/public
+
+2026-08-06 23:07:19.68
+da0a4564
+System
+waiting for runnable artifact ports ports=[8080]
+
+2026-08-06 23:07:19.68
+da0a4564
+System
+forwarding local port 0 to external port 80 (mapped as 1104)
+
+2026-08-06 23:07:19.68
+da0a4564
+System
+starting artifact processes count=1
+
+2026-08-06 23:07:19.68
+da0a4564
+System
+starting artifact process artifact=artifacts/api-server args=[bash -lc DATABASE_URL="$PROD_DATABASE_URL" exec node --enable-source-maps artifacts/api-server/dist/index.mjs] port=8080
+
+Wrap
+
+Colors
