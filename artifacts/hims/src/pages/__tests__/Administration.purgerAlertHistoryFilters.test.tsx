@@ -53,6 +53,8 @@ interface HistRow {
 
 // Full unfiltered set the route would return when no purgerType/from/to
 // is supplied — one per purger type so we can prove filtering narrows it.
+// Dates are relative to "now" so the last-7-days preset keeps row 1 in range.
+const now = Date.now();
 const ALL_ROWS: HistRow[] = [
   {
     id: 1,
@@ -60,7 +62,7 @@ const ALL_ROWS: HistRow[] = [
     kind: "stall",
     message: "delivery body stalled",
     recipientsCount: 1,
-    sentAt: new Date("2026-06-25T12:00:00.000Z").toISOString(),
+    sentAt: new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString(),
   },
   {
     id: 2,
@@ -68,7 +70,7 @@ const ALL_ROWS: HistRow[] = [
     kind: "consecutive_failures",
     message: "shared view failures",
     recipientsCount: 2,
-    sentAt: new Date("2026-06-20T12:00:00.000Z").toISOString(),
+    sentAt: new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString(),
   },
   {
     id: 3,
@@ -76,7 +78,7 @@ const ALL_ROWS: HistRow[] = [
     kind: "recovery",
     message: "filter rescue recovered",
     recipientsCount: 1,
-    sentAt: new Date("2026-01-01T12:00:00.000Z").toISOString(),
+    sentAt: new Date(now - 200 * 24 * 60 * 60 * 1000).toISOString(),
   },
 ];
 

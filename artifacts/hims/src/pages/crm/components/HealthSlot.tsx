@@ -466,7 +466,7 @@ function RenewalBlock({
         {renewalDate ? (
           <span className="font-medium" data-testid="health-slot-renewal-date">
             {formatDate(renewalDate)}
-            {formatRelativeDays(renewalDate) && <>{" · "}<span data-testid="health-slot-renewal-countdown">{formatRelativeDays(renewalDate)}</span></>}
+            {formatRelativeDays(renewalDate) && <>{" · "}<span data-testid="health-slot-renewal-countdown" className={new Date(renewalDate) < new Date() ? "text-destructive" : "text-muted-foreground"}>{formatRelativeDays(renewalDate)}</span></>}
           </span>
         ) : <span className="font-medium">—</span>}
         {renewalStatus && <Badge variant="outline" className={`text-[10px] uppercase tracking-wide ${renewalAlertCanMute ? "" : "ml-auto"}`} data-testid="health-slot-renewal-status">{renewalStatus}</Badge>}

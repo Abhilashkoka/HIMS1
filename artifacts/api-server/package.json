@@ -12,12 +12,12 @@
     "test:branch-isolation": "vitest run src/__tests__/branch-scope.test.ts src/__tests__/branch-isolation.integration.test.ts"
   },
   "dependencies": {
-    "@google-cloud/storage": "^7.19.0",
+    "@google-cloud/storage": "^7.21.0",
     "@opentelemetry/api": "^1.9.1",
-    "@opentelemetry/auto-instrumentations-node": "^0.73.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.215.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.79.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.221.0",
     "@opentelemetry/resources": "^2.7.0",
-    "@opentelemetry/sdk-node": "^0.215.0",
+    "@opentelemetry/sdk-node": "^0.221.0",
     "@opentelemetry/semantic-conventions": "^1.40.0",
     "@otplib/preset-default": "^12.0.1",
     "@swc/helpers": "^0.5.21",
@@ -27,7 +27,7 @@
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
     "@workspace/shared": "workspace:*",
-    "axios": "^1.15.2",
+    "axios": "^1.19.0",
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.74.1",
     "bwip-js": "^4.9.0",
@@ -42,8 +42,8 @@
     "helmet": "^8.1.0",
     "ioredis": "^5.10.1",
     "jsonwebtoken": "^9.0.3",
-    "multer": "^2.1.1",
-    "nodemailer": "^8.0.5",
+    "multer": "^2.2.0",
+    "nodemailer": "^9.0.4",
     "otplib": "^13.4.0",
     "pdfkit": "^0.18.0",
     "pino": "^9",
@@ -70,6 +70,6 @@
     "pino-pretty": "^13",
     "supertest": "^7.2.2",
     "thread-stream": "3.1.0",
-    "vitest": "^3.0.0"
+    "vitest": "3.2.7"
   }
 }
